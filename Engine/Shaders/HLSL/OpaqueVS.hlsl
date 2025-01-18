@@ -7,7 +7,9 @@ struct FVSInput
 {
     float3 Position                 : POSITION;
     float3 Normal                   : NORMAL;
-    float2 TexCoord                 : TEXCOORD;
+    float2 TexCoord                 : TEXCOORD0;
+    float3 Tangent                  : TEXCOORD1;
+    float3 Bitangent                : TEXCOORD2;
 };
 
 struct FVSOutput
@@ -16,6 +18,9 @@ struct FVSOutput
     float3 WorldSpacePosition       : WORLD_POS;
     float3 Normal                   : NORMAL;
     float2 TexCoord                 : TEXCOORD0;
+    float3 Tangent                  : TEXCOORD1;
+    float3 Bitangent                : TEXCOORD2;
+    uint32 InstanceID               : COLOR0;
 };
 
 struct FGlobalStorageBuffer
@@ -33,8 +38,10 @@ struct FCameraStorageBuffer
 
 struct FMaterialStorageBuffer
 {
-    uint32 AlbedoTextureID;
-    uint32 NormalTextureID;
+    int32 AlbedoTextureID;
+    int32 NormalTextureID;
+    int32 RoughnessTextureID;
+    int32 MetallicTextureID;
 };
 
 struct FInstanceStorageBuffer
@@ -71,6 +78,9 @@ FVSOutput main(FVSInput Input, uint32 InstanceID : SV_InstanceID)
     Output.WorldSpacePosition   = WorldSpacePosition.xyz;
     Output.Normal               = normalize(WorldSpaceNormal);
     Output.TexCoord             = Input.TexCoord;
+    Output.Tangent              = Input.Tangent;
+    Output.Bitangent            = Input.Bitangent;
+    Output.InstanceID           = InstanceID;
 
     return Output;
 }
