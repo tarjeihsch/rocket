@@ -4,6 +4,7 @@
 #include <thread>
 #include <atomic>
 #include <memory>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -22,7 +23,7 @@ enum class ThreadState
 class Thread
 {
 public:
-    explicit Thread(const uint32_t P_Id, const char* P_Name = "Thread")
+    explicit Thread(const uint32_t P_Id, const std::string& P_Name = "Thread")
         : M_Id(P_Id)
         , M_Name(P_Name)
         , M_State(ThreadState::Stopped)
@@ -42,7 +43,7 @@ public:
         M_State.store(ThreadState::Starting, std::memory_order_release);
         M_Thread = std::thread([this]
         {
-            Platform::SetThreadName(M_Name);
+            Platform::SetThreadName(M_Name.c_str());
 
             M_State.store(ThreadState::Running, std::memory_order_release);
             OnStart();
@@ -78,7 +79,7 @@ public:
 
     inline const char* GetName() const
     {
-        return M_Name;
+        return M_Name.c_str();
     }
 
     inline bool IsRunning() const 
@@ -94,7 +95,7 @@ protected:
 
 private:
     const uint32_t              M_Id;
-    const char*                 M_Name;
+    std::string                 M_Name;
     std::atomic<ThreadState>    M_State;
     std::thread                 M_Thread;
 };

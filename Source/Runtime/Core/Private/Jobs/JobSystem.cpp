@@ -4,6 +4,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <format>
 #include <mutex>
 #include <thread>
 
@@ -26,7 +27,7 @@ class JobWorker : public Thread
 {
 public:
     JobWorker(const uint32_t P_Id, JobSystem& P_System)
-        : Thread(P_Id, "Job Worker")
+        : Thread(P_Id, std::format("Job Worker {}", P_Id))
         , M_System(P_System)
     {
     }
