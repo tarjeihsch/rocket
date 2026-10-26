@@ -1,0 +1,284 @@
+#pragma once
+
+#include <concepts>
+#include <string_view>
+#include <type_traits>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <Hash.h>
+#include <Jobs/Task.h>
+#include <Log.h>
+
+#include "AssetTypes.h"
+
+// An asset type with bulk data declares what makes it usable once its payload is
+// read, the way a component declares its Destroy. The hooks are members of the
+// type, so every translation unit that loads it agrees they exist. OnLoaded is a
+// task the load awaits on the main thread. It reads the bulk data into the memory
+// of what uses it, such as the upload ring of Graphics, without the main thread
+// waiting on the disk or the GPU, and it returns false when the data is not
+// usable, which fails the load.
+template<typename T>
+inline constexpr bool has_asset_on_loaded = requires(T& asset, const BulkReader& bulk) { { T::OnLoaded(AssetId(), asset, bulk) } -> std::same_as<Task<bool>>; };
+
+template<typename T>
+inline constexpr bool has_asset_on_unloaded = requires { T::OnUnloaded(AssetId()); };
+
+// Loads the assets of one type. The type declares the layout the cooked payload
+// has, so no loader is written per type. A trivially copyable type is the
+// payload itself, copied whole after the size it is checked against. Any other
+// type declares an operator<< for Archive, which is how Level and Mesh read
+// their arrays. The type declares its header as AssetMagic and AssetVersion.
+template<typename T>
+class AssetLoader final : public IAssetLoader
+{
+public:
+    u32 GetMagic() const override
+    {
+        return T::AssetMagic;
+    }
+
+    u32 GetVersion() const override
+    {
+        return T::AssetVersion;
+    }
+
+    Task<const void*> Load(AssetId id, Archive& archive, const BulkReader& bulk) override
+    {
+        // The payload leaves the large data to the bulk section, so it is read
+        // right here on the main thread, which the loader's assets belong to.
+        T value;
+
+        if (!Read(archive, value))
+        {
+            co_return nullptr;
+        }
+
+        Log::Printf("[Asset] Loaded %s on the CPU\n", bulk.path.c_str());
+
+        if constexpr (has_asset_on_loaded<T>)
+        {
+            if (!co_await T::OnLoaded(id, value, bulk))
+            {
+                co_return nullptr;
+            }
+        }
+
+        co_return &assets.insert_or_assign(id, std::move(value)).first->second;
+    }
+
+    void Unload(AssetId id) override
+    {
+        if constexpr (has_asset_on_unloaded<T>)
+        {
+            T::OnUnloaded(id);
+        }
+
+        assets.erase(id);
+    }
+
+private:
+    static bool Read(Archive& archive, T& value)
+    {
+        if constexpr (std::is_trivially_copyable_v<T>)
+        {
+            // Its size comes first, the way a component set in a level image is
+            // guarded, so a payload cooked against another layout is refused
+            // instead of misread.
+            u64 size = 0;
+            archive << size;
+
+            if (size != sizeof(T))
+            {
+                return false;
+            }
+
+            archive.Serialize(&value, sizeof(T));
+        }
+        else
+        {
+            archive << value;
+        }
+
+        return !archive.IsError();
+    }
+
+    std::unordered_map<AssetId, T> assets;
+};
+
+// The loader of a type. The typed calls check a loaded asset against it before
+// handing the asset out as a T.
+template<typename T>
+IAssetLoader& GetAssetLoader()
+{
+    static AssetLoader<T> loader;
+    return loader;
+}
+
+template<typename T>
+struct AssetFuture;
+
+// Owns the lifetime of every asset in the manifest. An asset loads on request,
+// either within the call with Load or in the background with LoadAsync, along
+// with the assets its cooked header depends on, and stays loaded until
+// UnloadUnused finds nothing holding it. The assets the header names to stream,
+// such as the bitmaps of a material, start loading with it but are not waited
+// for, so they arrive after it.
+//
+// A load moves between threads as it goes: its file and its bulk data are read
+// on a worker, and any upload runs on the GPU's transfer queue. Every other step
+// runs on the main thread, which the manager belongs to: every call, every
+// AssetRef and every coroutine awaiting a load runs there.
+class AssetManager
+{
+public:
+    static AssetManager& Get();
+
+    // Makes the assets of a cooked type loadable, including as the dependency
+    // of another asset, which names no type. AssetModule registers the types the
+    // engine reads.
+    template<typename T>
+    void RegisterAsset()
+    {
+        RegisterLoader(GetAssetLoader<T>());
+    }
+
+    // The asset cooked at path, or an invalid handle when the manifest does not
+    // list it. Never reads the asset.
+    template<typename T>
+    AssetHandle<T> Find(std::string_view path)
+    {
+        const AssetId id = HashName(path);
+
+        return FindEntry(id) != nullptr ? AssetHandle<T>{ id } : AssetHandle<T>{};
+    }
+
+    template<typename T>
+    AssetHandle<T> Load(std::string_view path)
+    {
+        return Load<T>(HashName(path));
+    }
+
+    // Loads the asset and its dependencies before returning. An asset already
+    // loading in the background finishes that load here, which resumes the
+    // coroutines of any other load that completes meanwhile. Returns an invalid
+    // handle when the asset is not in the manifest, fails to load or is not a T.
+    template<typename T>
+    AssetHandle<T> Load(AssetId id)
+    {
+        return LoadEntry(id, GetAssetLoader<T>()) ? AssetHandle<T>{ id } : AssetHandle<T>{};
+    }
+
+    // Pins the asset if it is loaded as a T, and returns an empty ref otherwise.
+    // Never loads.
+    template<typename T>
+    AssetRef<T> Get(AssetHandle<T> handle)
+    {
+        AssetEntry* entry = FindEntry(handle.id);
+
+        if (entry == nullptr || entry->state != AssetState::Loaded || entry->loader != &GetAssetLoader<T>())
+        {
+            return AssetRef<T>();
+        }
+
+        return AssetRef<T>(entry);
+    }
+
+    // Starts loading the asset and its dependencies in the background, or joins
+    // the load in progress. Awaiting the future resumes on the main thread with
+    // the asset pinned, or with an empty ref when it failed to load.
+    template<typename T>
+    AssetFuture<T> LoadAsync(AssetHandle<T> handle)
+    {
+        AssetEntry* entry = FindEntry(handle.id);
+
+        if (entry != nullptr)
+        {
+            StartLoad(*entry);
+        }
+
+        return AssetFuture<T>{ handle, entry };
+    }
+
+    // Unloads every loaded asset nothing pins, along with the dependencies only
+    // those assets pinned.
+    void UnloadUnused();
+
+    // Reads a loaded asset again and replaces it in place. An asset whose new
+    // file fails to load keeps the version it had.
+    void Reload(AssetId id);
+
+    // Finishes the loads in flight and unloads every asset. The coroutines awaiting a
+    // load have to have ended before this, and are not resumed.
+    void Shutdown();
+
+private:
+    friend class AssetModule;
+
+    void RegisterLoader(IAssetLoader& loader);
+    void Mount();
+
+    AssetEntry* FindEntry(AssetId id);
+
+    bool LoadEntry(AssetId id, IAssetLoader& loader);
+    // Starts the load, if the asset is not loading or loaded.
+    void StartLoad(AssetEntry& entry);
+    void Flush(AssetEntry& entry);
+
+    Task<void> LoadAsset(AssetEntry& entry);
+    void CompleteLoad(AssetEntry& entry, const void* payload);
+    IAssetLoader* ReadHeader(Archive& archive, std::vector<AssetEntry*>& dependencies, std::vector<AssetEntry*>& streamed_dependencies);
+
+    void UnloadAsset(AssetEntry& entry);
+
+    std::unordered_map<AssetId, AssetEntry> entries;
+
+    // The registered loaders by the magic of their format.
+    std::unordered_map<u32, IAssetLoader*> loaders;
+};
+
+// Awaits a LoadAsync. The awaiting coroutine resumes on the main thread, within
+// the frame's pump of the main thread, once the asset and its dependencies have
+// loaded.
+template<typename T>
+struct AssetFuture
+{
+    AssetHandle<T> handle;
+    AssetEntry* entry;
+
+    // The coroutine suspended on the load, while the entry holds it as a waiter.
+    std::coroutine_handle<> waiter;
+
+    // A coroutine whose frame ends before its load does is taken off the waiters,
+    // so the entry never resumes a frame that is gone.
+    ~AssetFuture()
+    {
+        if (waiter)
+        {
+            std::erase(entry->waiters, waiter);
+        }
+    }
+
+    bool await_ready() const noexcept
+    {
+        // An asset the manifest does not list has nothing to wait for, and
+        // resumes with an empty ref.
+        return entry == nullptr || entry->state != AssetState::Loading;
+    }
+
+    void await_suspend(std::coroutine_handle<> coroutine)
+    {
+        waiter = coroutine;
+        entry->waiters.push_back(coroutine);
+    }
+
+    AssetRef<T> await_resume()
+    {
+        waiter = nullptr;
+        return AssetManager::Get().Get(handle);
+    }
+};
+
+class IModule* GetAssetModule();

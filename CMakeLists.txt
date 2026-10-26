@@ -4,7 +4,7 @@ include(CMakePackageConfigHelpers)
 
 project(Rocket LANGUAGES C CXX)
 
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -37,6 +37,8 @@ add_subdirectory(Source/Runtime/Platform)
 add_subdirectory(Source/Runtime/RHI)
 add_subdirectory(Source/Runtime/Geometry)
 add_subdirectory(Source/Runtime/Graphics)
+add_subdirectory(Source/Runtime/Asset)
+add_subdirectory(Source/Runtime/Physics)
 
 enable_testing()
 add_subdirectory(Source/Tests/Core)
@@ -48,6 +50,9 @@ add_test(NAME FrameAllocator COMMAND FrameAllocatorTest)
 add_test(NAME Task COMMAND TaskTest)
 add_test(NAME ParallelFor COMMAND ParallelForTest)
 
+add_subdirectory(Source/Tests/World)
+add_test(NAME World COMMAND WorldTest)
+
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set_target_properties(glfw PROPERTIES FOLDER "ThirdParty/glfw")
 
@@ -56,7 +61,9 @@ set(ROCKET_EXPORT_LIBS
     Platform
     RHI
 	Geometry
-	Graphics
+    Graphics
+    Asset
+    Physics
 )
 
 configure_package_config_file(

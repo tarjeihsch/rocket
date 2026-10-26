@@ -40,9 +40,12 @@ target_include_directories(Graphics
 target_link_libraries(Graphics
     PUBLIC
         Rocket::Core
-        Rocket::Geometry
+        Rocket::Platform
+        Rocket::RHI
     PRIVATE
         Rocket::RHI
 )
 
 set_target_properties(Graphics PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+target_compile_definitions(Graphics PRIVATE SHADER_DIR="Shaders/")

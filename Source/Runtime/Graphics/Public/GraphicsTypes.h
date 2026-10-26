@@ -1,0 +1,623 @@
+#pragma once
+
+#include <memory>
+#include <span>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include <Archive.h>
+#include <BulkData.h>
+#include <Common/RHI.h>
+#include <Jobs/Task.h>
+#include <CoreTypes.h>
+#include <Color.h>
+
+inline constexpr u32 InvalidResourceIndex = 0xFFFFFFFFu;
+inline constexpr u32 MaxUserBufferEntries = 16;
+
+inline constexpr RHI::GPUFormat BackBufferFormat = RHI::GPUFormat::BGRA8_SRGB;
+
+struct TextureHandle
+{
+    u32 index = InvalidResourceIndex;
+
+    bool IsValid() const
+    {
+        return index != InvalidResourceIndex;
+    }
+
+    bool operator==(const TextureHandle&) const = default;
+};
+
+struct BufferHandle
+{
+    u32 index = InvalidResourceIndex;
+
+    bool IsValid() const
+    {
+        return index != InvalidResourceIndex;
+    }
+
+    bool operator==(const BufferHandle&) const = default;
+};
+
+enum class ResourceUsage : u8
+{
+    Read,
+    Write,
+    ReadWrite
+};
+
+struct TextureUse
+{
+    TextureHandle texture;
+    RHI::GPUTextureLayout layout = RHI::GPUTextureLayout::Undefined;
+    ResourceUsage usage = ResourceUsage::Read;
+};
+
+struct BufferUse
+{
+    BufferHandle buffer;
+    RHI::GPUAccessType access = RHI::GPUAccessType::Undefined;
+    ResourceUsage usage = ResourceUsage::Read;
+};
+
+struct PassInfo
+{
+    std::string_view name;
+    bool side_effect = false;
+};
+
+struct ColorAttachment
+{
+    TextureHandle texture;
+
+    RHI::GPULoadOp load_op = RHI::GPULoadOp::Load;
+    RHI::GPUStoreOp store_op = RHI::GPUStoreOp::Store;
+    RHI::GPUClearValue clear_value = RHI::GPUClearValue::Color();
+};
+
+struct DepthAttachment
+{
+    TextureHandle texture;
+
+    RHI::GPULoadOp load_op = RHI::GPULoadOp::Load;
+    RHI::GPUStoreOp store_op = RHI::GPUStoreOp::Store;
+    RHI::GPUClearValue clear_value = RHI::GPUClearValue::Depth();
+};
+
+struct RenderPassDesc
+{
+    PassInfo info;
+
+    ColorAttachment color_attachments[RHI::MAX_COLOR_ATTACHMENT_COUNT];
+    u32 color_attachment_count = 0;
+
+    DepthAttachment depth_attachment;
+
+    std::span<const TextureUse> textures;
+    std::span<const BufferUse> buffers;
+
+    u32 width = 0;
+    u32 height = 0;
+};
+
+struct PassDesc
+{
+    PassInfo info;
+
+    std::span<const TextureUse> textures;
+    std::span<const BufferUse> buffers;
+};
+
+struct UserBuffer
+{
+    std::vector<u64> addresses;
+
+    bool IsEmpty() const
+    {
+        return addresses.empty();
+    }
+
+    std::span<const u64> GetAddresses() const
+    {
+        return addresses;
+    }
+
+    void Clear()
+    {
+        addresses.clear();
+    }
+};
+
+struct DrawCommand
+{
+    const RHI::GPUGraphicsPipeline* pipeline = nullptr;
+
+    u32 vertex_count = 0;
+    u32 instance_count = 1;
+
+    u32 first_vertex = 0;
+    u32 first_instance = 0;
+
+    // The part of the pass the draw may write: x, y, width and height in pixels
+    // from the top left. A zero width leaves the whole pass.
+    Vector4i scissor;
+
+    // When indirect_buffer is set the draw is a multi draw indirect count over the
+    // geometry pool: up to max_draw_count indexed draws are read from
+    // indirect_buffer, and the 32 bit draw count is read from count_buffer.
+    const RHI::GPUBuffer* indirect_buffer = nullptr;
+    u64 indirect_offset = 0;
+
+    const RHI::GPUBuffer* count_buffer = nullptr;
+    u64 count_offset = 0;
+
+    u32 max_draw_count = 0;
+};
+
+// How a draw combines what it writes with what the target holds. Alpha blends by
+// the alpha of the draw, and Additive adds the draw to the target.
+enum class BlendMode : u8
+{
+    Opaque,
+    Alpha,
+    Additive
+};
+
+// TODO: Rename to GraphicsPipelineKey
+struct PipelineKey
+{
+    std::string_view vertex_shader;
+    std::string_view fragment_shader;
+    RHI::GPUCullMode cull = RHI::GPUCullMode::Back;
+    RHI::GPUCompareOp compare_op = RHI::GPUCompareOp::Greater;
+    BlendMode blend = BlendMode::Opaque;
+    bool depth_test = true;
+    bool depth_write = true;
+    bool wireframe = false;
+    bool line_list = false;
+    RHI::GPUFormat color_formats[RHI::MAX_COLOR_ATTACHMENT_COUNT] = {};
+    u32 color_format_count = 1;
+    RHI::GPUFormat depth_format = RHI::GPUFormat::Unknown;
+
+    bool operator==(const PipelineKey&) const = default;
+};
+
+// TODO: Rename to GraphicsPipelineKeyHash
+struct PipelineKeyHash
+{
+    size_t operator()(const PipelineKey& key) const
+    {
+        const std::hash<std::string_view> hash_string;
+
+        size_t hash = hash_string(key.vertex_shader);
+        hash = hash * 31u + hash_string(key.fragment_shader);
+        hash = hash * 31u + static_cast<size_t>(key.cull);
+        hash = hash * 31u + static_cast<size_t>(key.compare_op);
+        hash = hash * 31u + static_cast<size_t>(key.blend);
+        hash = hash * 31u + (key.depth_test ? 1u : 0u);
+        hash = hash * 31u + (key.depth_write ? 1u : 0u);
+        hash = hash * 31u + (key.wireframe ? 1u : 0u);
+        hash = hash * 31u + (key.line_list ? 1u : 0u);
+        for (u32 index = 0; index < key.color_format_count; ++index)
+        {
+            hash = hash * 31u + static_cast<size_t>(key.color_formats[index]);
+        }
+
+        hash = hash * 31u + static_cast<size_t>(key.depth_format);
+        return hash;
+    }
+};
+
+struct GraphicsPipeline
+{
+    std::unique_ptr<RHI::GPUShader> vertex_shader;
+    std::unique_ptr<RHI::GPUShader> fragment_shader;
+    std::unique_ptr<RHI::GPUGraphicsPipeline> pipeline;
+};
+
+struct ComputePipeline
+{
+    std::unique_ptr<RHI::GPUShader> shader;
+    std::unique_ptr<RHI::GPUComputePipeline> pipeline;
+};
+
+struct PipelineCache
+{
+    std::unordered_map<PipelineKey, GraphicsPipeline, PipelineKeyHash> entries;
+    // TODO: Use ComputePipelineKey as key, ComputePipelineKeyHash as hash
+    std::unordered_map<std::string_view, ComputePipeline> compute_entries;
+};
+
+struct DispatchCommand
+{
+    const RHI::GPUComputePipeline* pipeline = nullptr;
+
+    u32 group_count_x = 1;
+    u32 group_count_y = 1;
+    u32 group_count_z = 1;
+};
+
+// CPU-side image: the asset a texture is uploaded from.
+// How the texels of a bitmap are stored. Every cooked bitmap is block compressed
+// except a font atlas, whose distances block compression would break. Mirrors
+// BITMAP_FORMATS in AssetFormat.py.
+enum class BitmapFormat : u32
+{
+    // Four bytes per texel.
+    RGBA8 = 0,
+
+    // 4x4 blocks of 16 bytes holding red and green, such as the X and Y of a
+    // normal.
+    BC5 = 1,
+
+    // 4x4 blocks of 16 bytes holding all four channels.
+    BC7 = 2
+};
+
+// A cooked bitmap is this struct as laid out in memory, so it loads with one copy,
+// and its texels follow in the bulk section. AssetFormat.py writes the same layout.
+struct Bitmap
+{
+    // 'BMAP' read as a little-endian u32: the header of a cooked bitmap.
+    static constexpr u32 AssetMagic = 0x50414D42u;
+    static constexpr u32 AssetVersion = 4;
+
+    u32 width;
+
+    u32 height;
+
+    BitmapFormat format;
+
+    u32 mip_count;
+
+    // The texels of every mip, largest first, which load straight into the upload
+    // ring. A mip is half the size of the one before it, down to 1x1, and a block
+    // compressed mip is stored as whole 4x4 blocks. The bitmap has no color space:
+    // the material that samples it says how its texels are read.
+    BulkData texels;
+
+    // The texture of a loaded bitmap, which lives in Graphics under the ID of
+    // the asset.
+    static Task<bool> OnLoaded(u64 id, Bitmap& bitmap, const BulkReader& bulk);
+    static void OnUnloaded(u64 id);
+};
+
+static_assert(sizeof(Bitmap) == 32);
+
+// How a material map's texels are read: sRGB color is decoded to linear by the
+// sampler, and linear data such as normals is read as stored. Mirrors
+// ColorSpace in MaterialEncoder.py.
+enum class ColorSpace : u8
+{
+    Linear = 0,
+    SRGB = 1
+};
+
+// The parameters of a material as the G-buffer shader reads them: the head of
+// MaterialData in Common/Types.hlsl, so the std430 rules apply.
+struct MaterialParameters
+{
+    Vector4 base_color;
+    Vector3 emissive;
+    float metallic;
+    float roughness;
+    float normal_scale;
+    float occlusion_strength;
+    u32 padding;
+};
+
+// A texture a material samples, the UV set it samples it with, how often it repeats
+// over one unit of that set, and how its texels are read. A bitmap of 0 samples the
+// default texture of the map.
+struct MaterialMap
+{
+    u64 bitmap;
+    float uv_scale;
+    u8 uv_set;
+    ColorSpace color_space;
+};
+
+// A glTF metallic-roughness material. A cooked material is this struct as laid
+// out in memory, so it loads with one copy. MaterialEncoder.py writes the same
+// layout.
+struct Material
+{
+    // 'MATL' read as a little-endian u32: the header of a cooked material.
+    static constexpr u32 AssetMagic = 0x4C54414Du;
+    static constexpr u32 AssetVersion = 3;
+
+    MaterialParameters parameters;
+
+    MaterialMap base_color_map;
+
+    // Roughness in green and metallic in blue.
+    MaterialMap metallic_roughness_map;
+    MaterialMap normal_map;
+
+    // Occlusion in red.
+    MaterialMap occlusion_map;
+    MaterialMap emissive_map;
+};
+
+static_assert(sizeof(MaterialParameters) == 48);
+static_assert(sizeof(MaterialMap) == 16);
+static_assert(sizeof(Material) == 128);
+
+// What a slot without a material, and an instance without a parent, draws with: a
+// white dielectric with no maps.
+extern const Material DefaultMaterial;
+
+struct Texture2D
+{
+    std::unique_ptr<RHI::GPUTexture> image;
+    std::unique_ptr<RHI::GPUSampler> sampler;
+
+    // The slot of the texture in the bindless array. A texture with an sRGB view
+    // has it in the slot right after, so a material map reads texture_index + 1 to
+    // have the sampler decode sRGB to linear.
+    u32 texture_index = InvalidResourceIndex;
+    u32 sampler_index = InvalidResourceIndex;
+
+    // Storage image descriptor of every mip, for textures created with the UAV flag.
+    std::vector<u32> rw_texture_indices;
+
+    bool IsValid() const
+    {
+        return image != nullptr &&
+            sampler != nullptr &&
+            texture_index != InvalidResourceIndex &&
+            sampler_index != InvalidResourceIndex;
+    }
+};
+
+struct Vertex
+{
+    Vector3 position;
+    Vector3 normal;
+    Color32 color;
+
+    // TEXCOORD_0 and TEXCOORD_1 of the source model: a material map picks one by
+    // its UV set.
+    Vector2 uv0;
+    Vector2 uv1;
+
+    // xyz along +u of the UV set of the normal map, w the sign of the bitangent, as
+    // glTF stores TANGENT.
+    Vector4 tangent;
+};
+
+static_assert(sizeof(Vertex) == 60);
+
+struct Face
+{
+    uint32_t index_data[3];
+};
+
+struct AABB
+{
+    Vector3 min;
+    Vector3 max;
+};
+
+struct Ray
+{
+    // Origin point
+    Vector3 origin;
+
+    // Direction vector
+    Vector3 direction;
+};
+
+struct RayHit
+{
+    RayHit()
+        : hit(false)
+        , distance(FLT_MAX)
+        , position()
+        , normal()
+        , face(nullptr)
+    {
+    }
+
+    // Is this ray hit valid?
+    bool hit;
+
+    // Distance traversed by ray
+    float distance;
+
+    // Point of intersection with face
+    Vector3f position;
+
+    // Surface normal at the hit point
+    Vector3f normal;
+
+    // ID of face
+    const Face* face;
+};
+
+struct Plane
+{
+    // Outward normal
+    Vector3 normal;
+
+    // Signed distance from the world origin to the plane
+    float distance;
+};
+
+// A range of the indices of a mesh, drawn and culled on its own. The first index
+// is relative to the first index of the mesh.
+struct Submesh
+{
+    u32 first_index;
+    u32 index_count;
+
+    AABB aabb;
+
+    // Index into Mesh::material_slots.
+    u32 material_slot;
+};
+
+// A material of a mesh, which the submeshes that name its index are drawn with.
+struct MaterialSlot
+{
+    // HashName of the name of the material in the source model, so code and levels
+    // can name a slot.
+    u64 name;
+
+    // The asset ID of the material the slot draws with, or 0 for DefaultMaterial.
+    u64 material;
+};
+
+/**
+ * CPU-side triangle mesh data.
+ *
+ * The same mesh representation is used for models and transient UI geometry.
+ * UI vertices store their texture coordinates in the normal.xyz slot so their
+ * byte layout remains identical to model vertices.
+ */
+struct Mesh
+{
+    // 'MESH' read as a little-endian u32: the header of a cooked mesh.
+    static constexpr u32 AssetMagic = 0x4853454Du;
+    static constexpr u32 AssetVersion = 4;
+
+    // The geometry of a mesh built at runtime. Empty in a loaded mesh asset, whose
+    // vertices and indices load from its bulk section into the geometry pools.
+    std::vector<Vertex> vertices;
+    std::vector<Face> faces;
+    std::vector<Submesh> submeshes;
+    std::vector<MaterialSlot> material_slots;
+
+    AABB aabb;
+
+    // The vertices of a mesh asset, followed by its indices, which load straight
+    // into the upload ring.
+    u32 vertex_count;
+    u32 index_count;
+    BulkData geometry;
+
+    // The layout ModelEncoder.py writes: the bounds, the vertex and index counts and
+    // the range of the geometry, then the submeshes and the material slots as
+    // arrays of Submesh and MaterialSlot.
+    friend Archive& operator<<(Archive& archive, Mesh& mesh)
+    {
+        archive << mesh.aabb.min << mesh.aabb.max << mesh.vertex_count << mesh.index_count << mesh.geometry.offset << mesh.geometry.size << mesh.submeshes << mesh.material_slots;
+        return archive;
+    }
+
+    static Task<bool> OnLoaded(u64 id, Mesh& mesh, const BulkReader& bulk);
+    static void OnUnloaded(u64 id);
+};
+
+/**
+ * GPU-resident counterpart of a Mesh asset.
+ *
+ * The vertices and indices live in the shared geometry pools, so every model
+ * can be drawn from one index buffer. The vertex pool is addressed by the
+ * shaders through its buffer device address (vertex pulling); the submeshes are
+ * kept so drawing and culling do not need the CPU mesh.
+ */
+struct Model
+{
+    u32 vertex_offset = 0;
+    u32 vertex_count = 0;
+
+    u32 first_index = 0;
+    u32 index_count = 0;
+
+    AABB aabb;
+
+    std::vector<Submesh> submeshes;
+
+    // The asset ID of the material of each slot of the mesh, 0 for DefaultMaterial.
+    std::vector<u64> materials;
+};
+
+struct Frustum
+{
+    // Left, right, top, bottom, near, far
+    Plane planes[6];
+};
+
+// The part of the render target a view is drawn into, in pixels.
+struct Viewport
+{
+    Vector2i extent;
+};
+
+struct RayQuery
+{
+    Ray ray;
+    const uint32_t* ignored_actors;
+    uint32_t ignored_actor_count;
+    uint32_t collision_channels;
+    float max_distance;
+};
+
+struct FontGlyph
+{
+    u32 unicode;
+
+    float advance;
+
+    float plane_bounds_left;
+
+    float plane_bounds_bottom;
+
+    float plane_bounds_right;
+
+    float plane_bounds_top;
+
+    float atlas_bounds_left;
+
+    float atlas_bounds_bottom;
+
+    float atlas_bounds_right;
+
+    float atlas_bounds_top;
+};
+
+struct FontData
+{
+    float width = 0.0f;
+
+    float height = 0.0f;
+
+    float scale = 0.0f;
+
+    float range = 0.0f;
+
+    float line_height = 0.0f;
+
+    float ascender = 0.0f;
+
+    float descender = 0.0f;
+
+    float underline_y = 0.0f;
+
+    float underline_thickness = 0.0f;
+};
+
+// Every font is cooked with the printable ASCII characters, so a glyph is found
+// at its code point minus FontFirstGlyph.
+inline constexpr u32 FontFirstGlyph = 32;
+inline constexpr u32 FontGlyphCount = 95;
+
+// A cooked font is this struct as laid out in memory, so it loads with one copy.
+// FontEncoder.py writes the same layout.
+struct Font
+{
+    // 'FONT' read as a little-endian u32: the header of a cooked font.
+    static constexpr u32 AssetMagic = 0x544E4F46u;
+    static constexpr u32 AssetVersion = 2;
+
+    // The asset ID of the atlas bitmap, which is also the key of its texture.
+    u64 atlas;
+
+    FontData data;
+
+    FontGlyph glyphs[FontGlyphCount];
+};

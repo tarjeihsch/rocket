@@ -1,0 +1,2395 @@
+#include "Graphics.h"
+
+#include <algorithm>
+#include <array>
+#include <Assertion.h>
+#include <cstring>
+#include <deque>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <Application.h>
+#include <CommandLine.h>
+#include <Common/RHI.h>
+#include <Jobs/JobResume.h>
+#include <Jobs/JobSystem.h>
+#include <Jobs/Task.h>
+#include <Log.h>
+#include <Math/MathUtils.h>
+#include <Module.h>
+#include <Stats.h>
+#include <Utils/File.h>
+#include <Utils/Thread.h>
+#include <Window.h>
+
+#include "Macros.h"
+#include <GraphicsUtils.h>
+
+namespace
+{
+    // Every texture takes a pair of slots: its regular view and its sRGB view.
+    constexpr u32 TextureSlotStride = 2;
+
+    constexpr u32 PersistentTextureCount = 1984;
+    constexpr u32 TransientTextureCount = 64;
+
+    constexpr u32 PersistentSamplerCount = 992;
+    constexpr u32 TransientSamplerCount = 32;
+
+    constexpr float MaxAnisotropy = 16.0f;
+
+    constexpr u32 PersistentBufferCount = 8;
+    constexpr u32 TransientBufferCount = 8;
+
+    constexpr u32 TransientRWTextureCount = 16;
+
+    // The vertices and indices the geometry pools have room for at first. They
+    // grow by half whenever a mesh does not fit.
+    constexpr u32 VertexPoolCapacity = 1u << 19;
+    constexpr u32 IndexPoolCapacity = 1u << 21;
+
+    constexpr u64 UploadFrameCapacity = (GRAPHICS_TRANSIENT_BUFFER_CAPACITY + GRAPHICS_TRANSIENT_BUFFER_ALIGNMENT - 1) & ~(GRAPHICS_TRANSIENT_BUFFER_ALIGNMENT - 1);
+
+    // The staging memory of the uploads in flight. It holds the largest cooked
+    // bitmap twice over, so the next asset can fill its block while the last one
+    // copies.
+    constexpr u64 UploadRingCapacity = 64ull << 21;
+
+    // Every block of the ring starts where a copy of any texel format can read from.
+    constexpr u64 UploadAlignment = 16;
+
+    // The batches of uploads the transfer queue can have in flight, each recorded
+    // into a command list of its own.
+    constexpr u32 UploadCommandListCount = 3;
+
+    class DescriptorAllocator
+    {
+    public:
+        // Hands out every stride-th index of the range.
+        DescriptorAllocator(u32 begin, u32 count, u32 stride = 1)
+        {
+            in_use.reserve(count / stride);
+            free.reserve(count / stride);
+
+            for (u32 index = count / stride; index > 0; --index)
+            {
+                free.push_back(begin + (index - 1) * stride);
+            }
+        }
+
+        u32 Allocate()
+        {
+            if (free.empty())
+            {
+                return InvalidResourceIndex;
+            }
+
+            const u32 index = free.back();
+            free.pop_back();
+            in_use.push_back(index);
+
+            return index;
+        }
+
+        void Release(u32 index)
+        {
+            const auto position = std::find(in_use.begin(), in_use.end(), index);
+            ensure(position != in_use.end());
+
+            *position = in_use.back();
+            in_use.pop_back();
+            free.push_back(index);
+        }
+
+        u32 GetCapacity() const
+        {
+            return static_cast<u32>(in_use.size() + free.size());
+        }
+
+    private:
+        std::vector<u32> in_use;
+        std::vector<u32> free;
+    };
+
+    class RangeAllocator
+    {
+    public:
+        explicit RangeAllocator(u32 capacity)
+        {
+            free.push_back({ 0, capacity });
+        }
+
+        u32 Allocate(u32 count)
+        {
+            for (Range& range : free)
+            {
+                if (range.count >= count)
+                {
+                    const u32 offset = range.offset;
+
+                    range.offset += count;
+                    range.count -= count;
+
+                    return offset;
+                }
+            }
+
+            return InvalidResourceIndex;
+        }
+
+        void Free(u32 offset, u32 count)
+        {
+            auto next = std::find_if(free.begin(), free.end(), [offset](const Range& range)
+            {
+                return range.offset > offset;
+            });
+
+            next = free.insert(next, { offset, count });
+
+            const auto following = next + 1;
+            if (following != free.end() && next->offset + next->count == following->offset)
+            {
+                next->count += following->count;
+                next = free.erase(following) - 1;
+            }
+
+            if (next != free.begin() && (next - 1)->offset + (next - 1)->count == next->offset)
+            {
+                (next - 1)->count += next->count;
+                free.erase(next);
+            }
+        }
+
+    private:
+        struct Range
+        {
+            u32 offset;
+            u32 count;
+        };
+
+        std::vector<Range> free;
+    };
+
+    struct DescriptorRegistry
+    {
+        DescriptorAllocator persistent_textures{ 0, PersistentTextureCount, TextureSlotStride };
+        DescriptorAllocator transient_textures{ PersistentTextureCount, TransientTextureCount, TextureSlotStride };
+
+        DescriptorAllocator persistent_samplers{ 0, PersistentSamplerCount };
+        DescriptorAllocator transient_samplers{ PersistentSamplerCount, TransientSamplerCount };
+
+        DescriptorAllocator persistent_buffers{ 0, PersistentBufferCount };
+        DescriptorAllocator transient_buffers{ PersistentBufferCount, TransientBufferCount };
+
+        DescriptorAllocator transient_rw_textures{ 0, TransientRWTextureCount };
+    };
+
+    DescriptorRegistry& GetDescriptorRegistry()
+    {
+        static DescriptorRegistry registry;
+        return registry;
+    }
+
+    // The memory the resources of Graphics are created in, kept apart by what the
+    // resources are for.
+    struct MemoryPools
+    {
+        // The render graph's textures and buffers.
+        std::unique_ptr<RHI::GPUMemoryPool> render_graph;
+
+        // The buffers the CPU fills for the GPU to read: the upload ring and the
+        // frame upload buffer.
+        std::unique_ptr<RHI::GPUMemoryPool> upload;
+
+        // The vertex and index buffers of the geometry pools.
+        std::unique_ptr<RHI::GPUMemoryPool> geometry;
+
+        // The textures of bitmaps.
+        std::unique_ptr<RHI::GPUMemoryPool> textures;
+    };
+
+    MemoryPools s_memory_pools;
+
+    struct FrameUpload
+    {
+        RHI::GPUBuffer* buffer = nullptr;
+
+        std::array<u64, RHI::CONCURRENT_FRAME_COUNT> offsets = {};
+        u32 frame = InvalidResourceIndex;
+    };
+
+    FrameUpload s_frame_upload;
+
+    // A block of the upload ring and the copies that read it.
+    struct Upload
+    {
+        // Where the block starts in the ring.
+        u64 offset = 0;
+
+        // How far the ring is taken up to the end of the block.
+        u64 end = 0;
+
+        // The fence value the copies signal, 0 until a flush records them.
+        u64 value = 0;
+    };
+
+    // A texture being uploaded, and its block of the ring, which its texels are
+    // written into mip after mip, the way a bitmap holds them.
+    struct TextureUpload
+    {
+        Texture2D texture;
+        Upload* upload = nullptr;
+        u8* texels = nullptr;
+    };
+
+    // A coroutine waiting for the GPU to signal a fence value.
+    struct UploadWait
+    {
+        u64 value;
+        std::coroutine_handle<> coroutine;
+    };
+
+    // The uploads handed to the transfer queue. Their staging memory is one ring
+    // buffer, mapped for good: an upload takes a block of it, and gives the block
+    // back once the fence reaches the value its copies signal.
+    struct UploadQueue
+    {
+        std::unique_ptr<RHI::GPUBuffer> ring_buffer;
+        u8* ring_data = nullptr;
+
+        // How far blocks have been taken and given back, counted from the start of
+        // the first lap around the ring.
+        u64 head = 0;
+        u64 tail = 0;
+
+        std::unique_ptr<RHI::GPUFence> fence;
+        u64 last_value = 0;
+
+        // In the order their blocks were taken, which is the order the blocks are
+        // given back in, so an upload still being filled holds back the ones after
+        // it.
+        std::deque<Upload> uploads;
+
+        // The batch that signals a value records into the list at the value modulo
+        // the count, which the batch UploadCommandListCount values before it last
+        // recorded into.
+        std::array<std::unique_ptr<RHI::GPUCommandList>, UploadCommandListCount> command_lists;
+
+        // The uploads waiting for the next flush to record their copies.
+        std::vector<std::coroutine_handle<>> recorders;
+
+        // The textures the graphics queue has yet to acquire, and the newest fence
+        // value the next frame waits for before it draws what was uploaded.
+        std::vector<RHI::GPUTextureBarrier> acquires;
+        u64 acquire_value = 0;
+
+        // The coroutines waiting for the GPU to reach a value, and whether the job
+        // that polls the fence for them is queued.
+        std::vector<UploadWait> waits;
+        bool polling = false;
+    };
+
+    UploadQueue s_upload_queue;
+
+    struct GeometryPool
+    {
+        std::unique_ptr<RHI::GPUBuffer> vertex_buffer;
+        std::unique_ptr<RHI::GPUBuffer> index_buffer;
+
+        RangeAllocator vertices{ VertexPoolCapacity };
+        RangeAllocator indices{ IndexPoolCapacity };
+
+        u32 vertex_capacity = VertexPoolCapacity;
+        u32 index_capacity = IndexPoolCapacity;
+
+        // Signals the copy into a grown buffer, which the next frame waits for.
+        std::unique_ptr<RHI::GPUFence> fence;
+        u64 fence_value = 0;
+    };
+
+    GeometryPool s_geometry_pool;
+
+    // Moves a geometry buffer into a new one with room for the count past its
+    // capacity, which grows it by half at least. The GPU is idle first, so nothing
+    // reads or writes the buffer meanwhile, and the next frame waits for the copy.
+    // Frames and uploads find the new buffer, as they look it up as they record.
+    void GrowGeometryBuffer(std::unique_ptr<RHI::GPUBuffer>& buffer, RangeAllocator& ranges, u32& capacity, u32 count, u64 stride, RHI::GPUBufferDesc desc, const char* debug_name)
+    {
+        const u32 grown_capacity = Math::Max(capacity + capacity / 2, capacity + count);
+
+        RHI::GetRHI()->WaitIdle();
+
+        desc.size = static_cast<u64>(grown_capacity) * stride;
+        desc.pool = s_memory_pools.geometry.get();
+
+        std::unique_ptr<RHI::GPUBuffer> grown(RHI::GetRHI()->CreateBuffer(desc));
+        grown->SetDebugName(debug_name);
+
+        std::unique_ptr<RHI::GPUCommandList> command_list(RHI::GetRHI()->CreateCommandList({ RHI::GPUQueueFlag::Transfer }));
+        command_list->Begin();
+        command_list->CopyBufferToBuffer(buffer.get(), grown.get(), static_cast<u64>(capacity) * stride, 0, 0);
+        command_list->End();
+
+        const u64 value = ++s_geometry_pool.fence_value;
+        RHI::GetRHI()->Submit(command_list.get(), s_geometry_pool.fence.get(), value);
+        s_geometry_pool.fence->Wait(value);
+        RHI::GetRHI()->Wait(RHI::GPUQueueFlag::Graphics, s_geometry_pool.fence.get(), value);
+
+        buffer = std::move(grown);
+        ranges.Free(capacity, grown_capacity - capacity);
+
+        Log::Printf("[Graphics] %s grew from %u to %u\n", debug_name, capacity, grown_capacity);
+
+        capacity = grown_capacity;
+    }
+
+    struct FrameState
+    {
+        OSWindow* window = nullptr;
+        DelegateHandle resize_handle;
+
+        RHI::GPUSwapchain* swapchain = nullptr;
+        RHI::GPUCommandList* command_list = nullptr;
+        RenderGraph* graph = nullptr;
+
+        // The back buffers no longer match the surface: the window was resized, or
+        // the swapchain reported that it is out of date.
+        bool swapchain_stale = false;
+        bool active = false;
+    };
+
+    FrameState s_frame;
+
+    DECLARE_STAT_GROUP(GPU, "GPU (3 frames late)");
+
+    // A span of the frame between two of its timestamps, whose time goes to the stat
+    // once the GPU has finished the frame.
+    struct GPUTiming
+    {
+        StatCycle* stat;
+        u32 begin;
+        u32 end;
+    };
+
+    // One list per frame in flight, as the timestamps of a frame are read when its
+    // slot comes round again.
+    std::array<std::vector<GPUTiming>, RHI::CONCURRENT_FRAME_COUNT> s_gpu_timings;
+
+    // The key owns the name the stat points at.
+    std::unordered_map<std::string, std::unique_ptr<StatCycle>> s_gpu_stats;
+
+    std::vector<GPUTiming>& GetFrameGPUTimings()
+    {
+        return s_gpu_timings[RHI::g_frame_counter % RHI::CONCURRENT_FRAME_COUNT];
+    }
+
+    StatCycle* GetGPUStat(const std::string& name)
+    {
+        const auto [entry, inserted] = s_gpu_stats.try_emplace(name);
+
+        if (inserted)
+        {
+            entry->second = std::make_unique<StatCycle>(entry->first.c_str(), StatGroup_GPU);
+        }
+
+        return entry->second.get();
+    }
+
+    PipelineCache s_pipeline_cache;
+
+    std::unordered_map<u64, Texture2D> s_textures;
+    std::unordered_map<u64, Model> s_models;
+
+    enum class PassType : u8
+    {
+        Render,
+        Compute,
+        Copy
+    };
+
+    struct TextureResource
+    {
+        TextureHandle handle;
+
+        std::string name;
+
+        std::unique_ptr<Texture2D> owned_texture;
+        Texture2D* external_texture = nullptr;
+        RHI::GPUTexture* raw_texture = nullptr;
+
+        RHI::GPUTextureDesc desc;
+        RHI::GPUSamplerDesc sampler_desc;
+
+        RHI::GPUTextureLayout initial_layout = RHI::GPUTextureLayout::Undefined;
+        RHI::GPUTextureLayout final_layout = RHI::GPUTextureLayout::Undefined;
+        RHI::GPUTextureLayout current_layout = RHI::GPUTextureLayout::Undefined;
+
+        ResourceUsage last_usage = ResourceUsage::Read;
+
+        bool imported = false;
+        bool used = false;
+    };
+
+    struct BufferResource
+    {
+        BufferHandle handle;
+
+        std::string name;
+
+        std::unique_ptr<RHI::GPUBuffer> owned_buffer;
+        RHI::GPUBuffer* external_buffer = nullptr;
+
+        RHI::GPUBufferDesc desc;
+
+        RHI::GPUAccessType initial_access = RHI::GPUAccessType::Undefined;
+        RHI::GPUAccessType final_access = RHI::GPUAccessType::Undefined;
+        RHI::GPUAccessType current_access = RHI::GPUAccessType::Undefined;
+
+        ResourceUsage last_usage = ResourceUsage::Read;
+
+        u32 buffer_index = InvalidResourceIndex;
+
+        bool imported = false;
+        bool used = false;
+    };
+
+    struct PassRecord
+    {
+        PassType type = PassType::Render;
+
+        std::string name;
+        bool side_effect = false;
+
+        RenderPassDesc render_desc;
+
+        std::vector<TextureUse> textures;
+        std::vector<BufferUse> buffers;
+        std::vector<u32> dependencies;
+
+        DrawList draw_list;
+
+        RenderPassCallback render_callback;
+        ComputePassCallback compute_callback;
+        CopyPassCallback copy_callback;
+    };
+
+    bool TextureDescMatches(const RHI::GPUTextureDesc& left, const RHI::GPUTextureDesc& right)
+    {
+        return left.format == right.format &&
+            left.flags == right.flags &&
+            left.dimension == right.dimension &&
+            left.width == right.width &&
+            left.height == right.height &&
+            left.depth == right.depth &&
+            left.mip_level_count == right.mip_level_count &&
+            left.layer_count == right.layer_count &&
+            left.sample_count == right.sample_count;
+    }
+
+    bool SamplerDescMatches(const RHI::GPUSamplerDesc& left, const RHI::GPUSamplerDesc& right)
+    {
+        return left.minFilter == right.minFilter &&
+            left.magFilter == right.magFilter &&
+            left.mipFilter == right.mipFilter &&
+            left.addressU == right.addressU &&
+            left.addressV == right.addressV &&
+            left.addressW == right.addressW &&
+            left.mipLodBias == right.mipLodBias &&
+            left.minLod == right.minLod &&
+            left.maxLod == right.maxLod &&
+            left.maxAnisotropy == right.maxAnisotropy &&
+            left.compareOp == right.compareOp &&
+            left.borderColor == right.borderColor &&
+            left.anisotropyEnable == right.anisotropyEnable &&
+            left.compareEnable == right.compareEnable;
+    }
+
+    bool BufferDescMatches(const RHI::GPUBufferDesc& left, const RHI::GPUBufferDesc& right)
+    {
+        return left.size == right.size &&
+            left.heap_type == right.heap_type &&
+            left.flags == right.flags;
+    }
+
+    RHI::GPUTexture* GetTextureImage(const TextureResource& resource)
+    {
+        if (resource.owned_texture)
+        {
+            return resource.owned_texture->image.get();
+        }
+
+        if (resource.external_texture)
+        {
+            return resource.external_texture->image.get();
+        }
+
+        return resource.raw_texture;
+    }
+
+    RHI::GPUBuffer* GetBufferData(const BufferResource& resource)
+    {
+        return resource.owned_buffer ? resource.owned_buffer.get() : resource.external_buffer;
+    }
+
+    void ReleaseOwnedTexture(TextureResource& resource)
+    {
+        if (!resource.owned_texture)
+        {
+            return;
+        }
+
+        DescriptorRegistry& registry = GetDescriptorRegistry();
+
+        if (resource.owned_texture->texture_index != InvalidResourceIndex)
+        {
+            registry.transient_textures.Release(resource.owned_texture->texture_index);
+        }
+
+        if (resource.owned_texture->sampler_index != InvalidResourceIndex)
+        {
+            registry.transient_samplers.Release(resource.owned_texture->sampler_index);
+        }
+
+        for (const u32 rw_texture_index : resource.owned_texture->rw_texture_indices)
+        {
+            registry.transient_rw_textures.Release(rw_texture_index);
+        }
+
+        resource.owned_texture.reset();
+    }
+
+    void ClearTextureResource(TextureResource& resource)
+    {
+        ReleaseOwnedTexture(resource);
+
+        resource.external_texture = nullptr;
+        resource.raw_texture = nullptr;
+        resource.current_layout = RHI::GPUTextureLayout::Undefined;
+        resource.last_usage = ResourceUsage::Read;
+        resource.imported = false;
+        resource.used = false;
+    }
+
+    void ReleaseOwnedBuffer(BufferResource& resource)
+    {
+        if (!resource.owned_buffer)
+        {
+            return;
+        }
+
+        if (resource.buffer_index != InvalidResourceIndex)
+        {
+            GetDescriptorRegistry().transient_buffers.Release(resource.buffer_index);
+        }
+
+        resource.owned_buffer.reset();
+        resource.buffer_index = InvalidResourceIndex;
+    }
+
+    void ClearBufferResource(BufferResource& resource)
+    {
+        ReleaseOwnedBuffer(resource);
+
+        resource.external_buffer = nullptr;
+        resource.current_access = RHI::GPUAccessType::Undefined;
+        resource.last_usage = ResourceUsage::Read;
+        resource.imported = false;
+        resource.used = false;
+    }
+
+    void EnsureFrameUploadBuffer()
+    {
+        if (s_frame_upload.buffer != nullptr)
+        {
+            return;
+        }
+
+        RHI::GPUBufferDesc desc = RHI::GPUBufferDesc::StorageBuffer(UploadFrameCapacity * RHI::CONCURRENT_FRAME_COUNT);
+        desc.pool = s_memory_pools.upload.get();
+
+        s_frame_upload.buffer = RHI::GetRHI()->CreateBuffer(desc);
+        s_frame_upload.buffer->SetDebugName("Frame Upload Buffer");
+    }
+
+    void ResetFrameUpload()
+    {
+        const u32 frame = RHI::GetCurrentFrame();
+
+        s_frame_upload.offsets[frame] = 0;
+        s_frame_upload.frame = frame;
+    }
+
+    // Gives back the blocks of the uploads the GPU has finished, in the order they
+    // were taken.
+    void RetireUploads()
+    {
+        const u64 completed_value = s_upload_queue.fence->GetCompletedValue();
+
+        while (!s_upload_queue.uploads.empty() &&
+            s_upload_queue.uploads.front().value != 0 &&
+            s_upload_queue.uploads.front().value <= completed_value)
+        {
+            Upload& upload = s_upload_queue.uploads.front();
+
+            s_upload_queue.tail = upload.end;
+            s_upload_queue.uploads.pop_front();
+        }
+    }
+
+    // Resumes each coroutine waiting for a value the GPU has reached, and polls again
+    // while any are left. The poll is a job of the main lane, so it runs in the
+    // frame's pump, and in whatever waits on the main thread meanwhile.
+    void PollUploads(void*)
+    {
+        JobSystem& jobs = JobSystem::Get();
+        const u64 completed_value = s_upload_queue.fence->GetCompletedValue();
+
+        // A coroutine resumes as a job of its own, behind the jobs already queued, so
+        // one waiting for ring space lets the uploads holding the space make progress.
+        std::erase_if(s_upload_queue.waits, [&](const UploadWait& wait)
+        {
+            if (wait.value > completed_value)
+            {
+                return false;
+            }
+
+            jobs.Schedule(MakeResumeJob(wait.coroutine), JobLane::Main);
+            return true;
+        });
+
+        s_upload_queue.polling = !s_upload_queue.waits.empty();
+
+        if (s_upload_queue.polling)
+        {
+            jobs.Schedule(Job{ PollUploads, nullptr }, JobLane::Main);
+        }
+    }
+
+    // Suspends a coroutine until the GPU has signalled the value. It resumes in a
+    // later pump of the main thread, never in place, so a coroutine waiting for
+    // ring space lets the uploads that hold the space make progress first.
+    struct WaitForUpload
+    {
+        u64 value;
+
+        bool await_ready() const noexcept
+        {
+            return false;
+        }
+
+        void await_suspend(std::coroutine_handle<> coroutine) const
+        {
+            s_upload_queue.waits.push_back({ value, coroutine });
+
+            if (!s_upload_queue.polling)
+            {
+                s_upload_queue.polling = true;
+                JobSystem::Get().Schedule(Job{ PollUploads, nullptr }, JobLane::Main);
+            }
+        }
+
+        void await_resume() const
+        {
+            RetireUploads();
+        }
+    };
+
+    // Takes a block of the upload ring. While the uploads in flight hold the space,
+    // it waits for the newest of them, so the ring frees up as the GPU finishes
+    // instead of the main thread waiting on it.
+    Task<Upload*> AllocateUpload(u64 size)
+    {
+        ensure(size <= UploadRingCapacity);
+
+        while (true)
+        {
+            u64 start = (s_upload_queue.head + UploadAlignment - 1) & ~(UploadAlignment - 1);
+
+            // A block never wraps around the end of the ring, so one that would
+            // starts the next lap instead.
+            if (start % UploadRingCapacity + size > UploadRingCapacity)
+            {
+                start += UploadRingCapacity - start % UploadRingCapacity;
+            }
+
+            if (start + size - s_upload_queue.tail <= UploadRingCapacity)
+            {
+                s_upload_queue.head = start + size;
+
+                Upload& upload = s_upload_queue.uploads.emplace_back();
+                upload.offset = start % UploadRingCapacity;
+                upload.end = s_upload_queue.head;
+
+                co_return &upload;
+            }
+
+            co_await WaitForUpload{ s_upload_queue.last_value };
+        }
+    }
+
+    // Records the uploads waiting for it into one command list of the transfer queue
+    // and submits them together. It runs in the next pump of the main thread, so the
+    // uploads that reach the main thread before then share the list, and Begin
+    // through Submit run within one frame, which picks the command buffer the list
+    // records into.
+    Task<void> FlushUploads()
+    {
+        const u64 value = s_upload_queue.last_value + 1;
+
+        // The list was last submitted by the batch UploadCommandListCount values
+        // before. Waiting resumes in a later pump even when that batch is done, so
+        // the wait is skipped then. The uploads that reach the main thread
+        // meanwhile join this batch.
+        if (value > UploadCommandListCount && s_upload_queue.fence->GetCompletedValue() < value - UploadCommandListCount)
+        {
+            co_await WaitForUpload{ value - UploadCommandListCount };
+        }
+
+        // The uploads are taken before any of them resumes, so the next one to reach
+        // the main thread posts the next flush.
+        const std::vector<std::coroutine_handle<>> recorders = std::exchange(s_upload_queue.recorders, {});
+        RHI::GPUCommandList* command_list = s_upload_queue.command_lists[value % UploadCommandListCount].get();
+
+        s_upload_queue.last_value = value;
+        command_list->Begin();
+
+        // Each records its copies and suspends waiting for the value, which the GPU
+        // signals once it has run the list.
+        for (std::coroutine_handle<> recorder : recorders)
+        {
+            recorder.resume();
+        }
+
+        command_list->End();
+
+        RHI::GetRHI()->Submit(command_list, s_upload_queue.fence.get(), value);
+    }
+
+    // Suspends an upload until a flush records it, and resumes it with the command
+    // list to record its copies into. The upload awaits the GPU right after
+    // recording, without suspending in between, so the flush submits its copies.
+    struct RecordUpload
+    {
+        Upload& upload;
+
+        bool await_ready() const noexcept
+        {
+            return false;
+        }
+
+        void await_suspend(std::coroutine_handle<> coroutine) const
+        {
+            // The first upload of a batch spawns the flush that records it.
+            if (s_upload_queue.recorders.empty())
+            {
+                Spawn(FlushUploads(), JobLane::Main);
+            }
+
+            s_upload_queue.recorders.push_back(coroutine);
+        }
+
+        RHI::GPUCommandList* await_resume() const
+        {
+            upload.value = s_upload_queue.last_value;
+
+            return s_upload_queue.command_lists[upload.value % UploadCommandListCount].get();
+        }
+    };
+
+    // The image format the texels of a bitmap upload into as they are.
+    RHI::GPUFormat GetBitmapGPUFormat(BitmapFormat format)
+    {
+        switch (format)
+        {
+            case BitmapFormat::RGBA8:   return RHI::GPUFormat::RGBA8_UNORM;
+            case BitmapFormat::BC5:     return RHI::GPUFormat::BC5_UNORM;
+            case BitmapFormat::BC7:     return RHI::GPUFormat::BC7_UNORM;
+        }
+
+        return RHI::GPUFormat::Unknown;
+    }
+
+    // The texture of a bitmap, with room for its mips. Its image is UNORM and, where
+    // the format has one, also has an sRGB view, so the material that samples it
+    // picks how its texels are read.
+    Texture2D CreateBitmapTexture(const Bitmap& bitmap)
+    {
+        RHI::GPUTextureDesc desc = RHI::GPUTextureDesc::Texture2D(
+            GetBitmapGPUFormat(bitmap.format),
+            bitmap.width,
+            bitmap.height,
+            RHI::GPUTextureFlag::TransferDst | RHI::GPUTextureFlag::SRV | RHI::GPUTextureFlag::SRGBView,
+            bitmap.mip_count);
+        desc.pool = s_memory_pools.textures.get();
+
+        Texture2D texture;
+        texture.image.reset(RHI::GetRHI()->CreateTexture(desc));
+        texture.image->SetDebugName("Texture2D");
+
+        RHI::GPUSamplerDesc sampler_desc = RHI::GPUSamplerDesc::LinearRepeat();
+        sampler_desc.maxLod = static_cast<float>(bitmap.mip_count);
+        sampler_desc.maxAnisotropy = MaxAnisotropy;
+        sampler_desc.anisotropyEnable = true;
+        texture.sampler.reset(RHI::GetRHI()->CreateSampler(sampler_desc));
+
+        return texture;
+    }
+
+    GraphicsPipeline CreateGraphicsPipeline(const PipelineKey& key)
+    {
+        const std::filesystem::path shader_dir = CommandLine::GetProgramPath().parent_path() / SHADER_DIR;
+        const std::vector<u8> vertex_data = LoadFile((shader_dir / key.vertex_shader).string().c_str());
+        const std::vector<u8> fragment_data = LoadFile((shader_dir / key.fragment_shader).string().c_str());
+
+        GraphicsPipeline result;
+
+        RHI::GPUShaderDesc vertex_shader_desc;
+        vertex_shader_desc.bytecode = vertex_data.data();
+        vertex_shader_desc.bytecode_size = vertex_data.size();
+        vertex_shader_desc.stage_flag = RHI::GPUShaderStageFlag::Vertex;
+        result.vertex_shader.reset(RHI::GetRHI()->CreateShader(vertex_shader_desc));
+
+        RHI::GPUShaderDesc fragment_shader_desc;
+        fragment_shader_desc.bytecode = fragment_data.data();
+        fragment_shader_desc.bytecode_size = fragment_data.size();
+        fragment_shader_desc.stage_flag = RHI::GPUShaderStageFlag::Fragment;
+        result.fragment_shader.reset(RHI::GetRHI()->CreateShader(fragment_shader_desc));
+
+        RHI::GPUGraphicsPipelineDesc desc;
+        desc.vertex_shader = result.vertex_shader.get();
+        desc.fragment_shader = result.fragment_shader.get();
+        desc.topology = key.line_list ? RHI::GPUPrimitiveTopology::LineList : RHI::GPUPrimitiveTopology::TriangleList;
+        desc.polygon_mode = key.line_list || key.wireframe ? RHI::GPUPolygonMode::Line : RHI::GPUPolygonMode::Fill;
+        desc.cull_mode = key.cull;
+        desc.front_face = RHI::GPUFrontFace::Clockwise;
+        memcpy(desc.color_formats, key.color_formats, sizeof(desc.color_formats));
+        desc.color_format_count = key.color_format_count;
+        desc.depth_format = key.depth_format;
+        desc.depth_compare_op = key.compare_op;
+        desc.depth_test_enable = key.depth_test;
+        desc.depth_write_enable = key.depth_write;
+        desc.blend_enable = key.blend != BlendMode::Opaque;
+
+        if (key.blend == BlendMode::Alpha)
+        {
+            desc.src_blend_factor_color = RHI::GPUBlendFactor::SrcAlpha;
+            desc.dst_blend_factor_color = RHI::GPUBlendFactor::OneMinusSrcAlpha;
+            desc.src_blend_factor_alpha = RHI::GPUBlendFactor::One;
+            desc.dst_blend_factor_alpha = RHI::GPUBlendFactor::Zero;
+        }
+        else if (key.blend == BlendMode::Additive)
+        {
+            desc.src_blend_factor_color = RHI::GPUBlendFactor::One;
+            desc.dst_blend_factor_color = RHI::GPUBlendFactor::One;
+            desc.src_blend_factor_alpha = RHI::GPUBlendFactor::One;
+            desc.dst_blend_factor_alpha = RHI::GPUBlendFactor::Zero;
+        }
+
+        result.pipeline.reset(RHI::GetRHI()->CreateGraphicsPipeline(desc));
+
+        return result;
+    }
+
+    ComputePipeline CreateComputePipeline(std::string_view compute_shader)
+    {
+        const std::filesystem::path shader_dir = CommandLine::GetProgramPath().parent_path() / SHADER_DIR;
+        const std::vector<u8> compute_data = LoadFile((shader_dir / compute_shader).string().c_str());
+
+        ComputePipeline result;
+
+        RHI::GPUShaderDesc compute_shader_desc;
+        compute_shader_desc.bytecode = compute_data.data();
+        compute_shader_desc.bytecode_size = compute_data.size();
+        compute_shader_desc.stage_flag = RHI::GPUShaderStageFlag::Compute;
+        result.shader.reset(RHI::GetRHI()->CreateShader(compute_shader_desc));
+
+        RHI::GPUComputePipelineDesc desc;
+        desc.computeShader = result.shader.get();
+        result.pipeline.reset(RHI::GetRHI()->CreateComputePipeline(desc));
+
+        return result;
+    }
+
+    void ApplyTextureUse(
+        BarrierBatch<>& barriers,
+        TextureResource& resource,
+        RHI::GPUTextureLayout layout,
+        ResourceUsage usage)
+    {
+        const bool needs_barrier =
+            resource.current_layout != layout ||
+            usage != ResourceUsage::Read ||
+            resource.last_usage != ResourceUsage::Read;
+
+        if (needs_barrier)
+        {
+            barriers.Add(GetTextureImage(resource), resource.current_layout, layout);
+        }
+
+        resource.current_layout = layout;
+        resource.last_usage = usage;
+    }
+    void ApplyBufferUse(
+        BarrierBatch<>& barriers,
+        BufferResource& resource,
+        RHI::GPUAccessType access,
+        ResourceUsage usage)
+    {
+        const bool needs_barrier =
+            resource.current_access != access ||
+            usage != ResourceUsage::Read ||
+            resource.last_usage != ResourceUsage::Read;
+
+        if (needs_barrier)
+        {
+            barriers.Add(GetBufferData(resource), resource.current_access, access);
+        }
+
+        resource.current_access = access;
+        resource.last_usage = usage;
+    }
+
+}
+
+struct RenderGraphState
+{
+    explicit RenderGraphState(RHI::GPUCommandList* command_list)
+        : command_list(command_list)
+    {
+    }
+
+    ~RenderGraphState()
+    {
+        for (TextureResource& texture : textures)
+        {
+            ClearTextureResource(texture);
+        }
+
+        for (BufferResource& buffer : buffers)
+        {
+            ClearBufferResource(buffer);
+        }
+    }
+
+    TextureResource* FindTexture(std::string_view name)
+    {
+        for (TextureResource& texture : textures)
+        {
+            if (texture.name == name)
+            {
+                return &texture;
+            }
+        }
+
+        return nullptr;
+    }
+
+    BufferResource* FindBuffer(std::string_view name)
+    {
+        for (BufferResource& buffer : buffers)
+        {
+            if (buffer.name == name)
+            {
+                return &buffer;
+            }
+        }
+
+        return nullptr;
+    }
+
+    RHI::GPUCommandList* command_list = nullptr;
+
+    std::vector<TextureResource> textures;
+    std::vector<BufferResource> buffers;
+    std::vector<PassRecord> passes;
+};
+
+namespace GraphicsInternal
+{
+    u64 UploadFrameData(const void* data, u64 size, u64 alignment)
+    {
+        EnsureFrameUploadBuffer();
+
+        const u32 frame = RHI::GetCurrentFrame();
+
+        if (s_frame_upload.frame != frame)
+        {
+            s_frame_upload.offsets[frame] = 0;
+            s_frame_upload.frame = frame;
+        }
+
+        const u64 offset = (s_frame_upload.offsets[frame] + alignment - 1) & ~(alignment - 1);
+        const u64 byte_offset = static_cast<u64>(frame) * UploadFrameCapacity + offset;
+
+        ensure(offset + size <= UploadFrameCapacity);
+
+        s_frame_upload.offsets[frame] = offset + size;
+
+        void* mapped = s_frame_upload.buffer->Lock();
+        memcpy(static_cast<u8*>(mapped) + byte_offset, data, size);
+        s_frame_upload.buffer->Unlock();
+
+        return s_frame_upload.buffer->GetVirtualAddress() + byte_offset;
+    }
+}
+
+void DrawList::Clear()
+{
+    entries.clear();
+    addresses.clear();
+}
+
+void DrawList::Reserve(u32 draw_count)
+{
+    entries.reserve(draw_count);
+    addresses.reserve(static_cast<size_t>(draw_count) * MaxUserBufferEntries);
+}
+
+void DrawList::Add(const DrawCommand& command)
+{
+    Entry entry;
+    entry.command = command;
+    entry.address_offset = static_cast<u32>(addresses.size());
+    entry.address_count = 0;
+    entries.push_back(entry);
+}
+
+void DrawList::Add(const DrawCommand& command, const UserBuffer& user_buffer)
+{
+    ensure(user_buffer.addresses.size() <= MaxUserBufferEntries);
+
+    Entry entry;
+    entry.command = command;
+    entry.address_offset = static_cast<u32>(addresses.size());
+    entry.address_count = static_cast<u32>(user_buffer.addresses.size());
+
+    entries.push_back(entry);
+    addresses.insert(addresses.end(), user_buffer.addresses.begin(), user_buffer.addresses.end());
+}
+
+u32 DrawList::GetDrawCount() const
+{
+    return static_cast<u32>(entries.size());
+}
+
+bool DrawList::IsEmpty() const
+{
+    return entries.empty();
+}
+
+RenderPassContext::RenderPassContext(
+    RenderGraph& graph,
+    RHI::GPUCommandList& command_list,
+    DrawList& draw_list)
+    : graph(&graph)
+    , command_list(&command_list)
+    , draw_list(&draw_list)
+{
+}
+
+RHI::GPUCommandList* RenderPassContext::GetCommandList() const
+{
+    return command_list;
+}
+
+DrawList& RenderPassContext::GetDrawList()
+{
+    return *draw_list;
+}
+
+const Texture2D& RenderPassContext::GetTexture(TextureHandle texture) const
+{
+    return graph->ResolveTexture(texture);
+}
+
+RHI::GPUBuffer* RenderPassContext::GetBuffer(BufferHandle buffer) const
+{
+    return graph->ResolveBuffer(buffer);
+}
+
+ComputePassContext::ComputePassContext(
+    RenderGraph& graph,
+    RHI::GPUCommandList& command_list)
+    : graph(&graph)
+    , command_list(&command_list)
+{
+}
+
+RHI::GPUCommandList* ComputePassContext::GetCommandList() const
+{
+    return command_list;
+}
+
+void ComputePassContext::Dispatch(
+    const DispatchCommand& command,
+    const UserBuffer& user_buffer)
+{
+    ensure(user_buffer.addresses.size() <= MaxUserBufferEntries);
+
+    command_list->SetComputePipeline(command.pipeline);
+
+    if (!user_buffer.addresses.empty())
+    {
+        command_list->SetPushConstants(
+            user_buffer.addresses.data(),
+            static_cast<u32>(user_buffer.addresses.size() * sizeof(u64)));
+    }
+
+    command_list->Dispatch(
+        command.group_count_x,
+        command.group_count_y,
+        command.group_count_z);
+}
+
+const Texture2D& ComputePassContext::GetTexture(TextureHandle texture) const
+{
+    return graph->ResolveTexture(texture);
+}
+
+RHI::GPUBuffer* ComputePassContext::GetBuffer(BufferHandle buffer) const
+{
+    return graph->ResolveBuffer(buffer);
+}
+
+CopyPassContext::CopyPassContext(
+    RenderGraph& graph,
+    RHI::GPUCommandList& command_list)
+    : graph(&graph)
+    , command_list(&command_list)
+{
+}
+
+RHI::GPUCommandList* CopyPassContext::GetCommandList() const
+{
+    return command_list;
+}
+
+const Texture2D& CopyPassContext::GetTexture(TextureHandle texture) const
+{
+    return graph->ResolveTexture(texture);
+}
+
+RHI::GPUBuffer* CopyPassContext::GetBuffer(BufferHandle buffer) const
+{
+    return graph->ResolveBuffer(buffer);
+}
+
+RenderGraph& RenderGraph::Get()
+{
+    return *s_frame.graph;
+}
+
+RenderGraph::RenderGraph(RHI::GPUCommandList* command_list)
+    : state(std::make_unique<RenderGraphState>(command_list))
+{
+}
+
+RenderGraph::~RenderGraph() = default;
+
+void RenderGraph::Reset()
+{
+    state->passes.clear();
+
+    for (TextureResource& texture : state->textures)
+    {
+        texture.used = false;
+    }
+
+    for (BufferResource& buffer : state->buffers)
+    {
+        buffer.used = false;
+    }
+}
+
+TextureHandle RenderGraph::CreateTexture(
+    std::string_view name,
+    const RHI::GPUTextureDesc& texture_desc,
+    const RHI::GPUSamplerDesc& sampler_desc)
+{
+    TextureResource* resource = state->FindTexture(name);
+
+    if (resource != nullptr &&
+        resource->owned_texture &&
+        TextureDescMatches(resource->desc, texture_desc) &&
+        SamplerDescMatches(resource->sampler_desc, sampler_desc))
+    {
+        return resource->handle;
+    }
+
+    const TextureHandle handle = resource != nullptr
+        ? resource->handle
+        : TextureHandle{ static_cast<u32>(state->textures.size()) };
+
+    if (resource == nullptr)
+    {
+        TextureResource texture;
+        texture.handle = handle;
+        state->textures.push_back(std::move(texture));
+        resource = &state->textures.back();
+    }
+    else
+    {
+        RHI::GetRHI()->WaitIdle();
+
+        ClearTextureResource(*resource);
+    }
+
+    DescriptorRegistry& registry = GetDescriptorRegistry();
+
+    const u32 texture_index = registry.transient_textures.Allocate();
+    if (texture_index == InvalidResourceIndex)
+    {
+        return TextureHandle();
+    }
+
+    const u32 sampler_index = registry.transient_samplers.Allocate();
+    if (sampler_index == InvalidResourceIndex)
+    {
+        registry.transient_textures.Release(texture_index);
+        return TextureHandle();
+    }
+
+    std::vector<u32> rw_texture_indices;
+
+    if (texture_desc.flags & RHI::GPUTextureFlag::UAV)
+    {
+        for (u32 mip = 0; mip < texture_desc.mip_level_count; ++mip)
+        {
+            const u32 rw_texture_index = registry.transient_rw_textures.Allocate();
+            if (rw_texture_index == InvalidResourceIndex)
+            {
+                for (const u32 allocated_index : rw_texture_indices)
+                {
+                    registry.transient_rw_textures.Release(allocated_index);
+                }
+
+                registry.transient_samplers.Release(sampler_index);
+                registry.transient_textures.Release(texture_index);
+                return TextureHandle();
+            }
+
+            rw_texture_indices.push_back(rw_texture_index);
+        }
+    }
+
+    RHI::GPUTextureDesc pooled_desc = texture_desc;
+    pooled_desc.pool = s_memory_pools.render_graph.get();
+
+    std::unique_ptr<Texture2D> texture = std::make_unique<Texture2D>();
+    texture->image.reset(RHI::GetRHI()->CreateTexture(pooled_desc));
+    texture->sampler.reset(RHI::GetRHI()->CreateSampler(sampler_desc));
+    texture->texture_index = texture_index;
+    texture->sampler_index = sampler_index;
+    texture->rw_texture_indices = std::move(rw_texture_indices);
+
+    RHI::GetRHI()->SetTexture(texture_index, texture->image.get());
+    RHI::GetRHI()->SetSampler(sampler_index, texture->sampler.get());
+
+    for (u32 mip = 0; mip < texture->rw_texture_indices.size(); ++mip)
+    {
+        RHI::GetRHI()->SetRWTexture(texture->rw_texture_indices[mip], texture->image.get(), mip);
+    }
+
+    resource->name = std::string(name);
+    resource->owned_texture = std::move(texture);
+    resource->external_texture = nullptr;
+    resource->raw_texture = nullptr;
+    resource->desc = texture_desc;
+    resource->sampler_desc = sampler_desc;
+    resource->initial_layout = RHI::GPUTextureLayout::Undefined;
+    resource->final_layout = RHI::GPUTextureLayout::Undefined;
+    resource->current_layout = RHI::GPUTextureLayout::Undefined;
+    resource->last_usage = ResourceUsage::Read;
+    resource->imported = false;
+    resource->used = false;
+
+    return handle;
+}
+
+BufferHandle RenderGraph::CreateBuffer(
+    std::string_view name,
+    const RHI::GPUBufferDesc& buffer_desc)
+{
+    BufferResource* resource = state->FindBuffer(name);
+
+    if (resource != nullptr &&
+        resource->owned_buffer &&
+        BufferDescMatches(resource->desc, buffer_desc))
+    {
+        return resource->handle;
+    }
+
+    const BufferHandle handle = resource != nullptr
+        ? resource->handle
+        : BufferHandle{ static_cast<u32>(state->buffers.size()) };
+
+    if (resource == nullptr)
+    {
+        BufferResource buffer;
+        buffer.handle = handle;
+        state->buffers.push_back(std::move(buffer));
+        resource = &state->buffers.back();
+    }
+    else
+    {
+        RHI::GetRHI()->WaitIdle();
+
+        ClearBufferResource(*resource);
+    }
+
+    const u32 buffer_index = GetDescriptorRegistry().transient_buffers.Allocate();
+    if (buffer_index == InvalidResourceIndex)
+    {
+        return BufferHandle();
+    }
+
+    RHI::GPUBufferDesc pooled_desc = buffer_desc;
+    pooled_desc.pool = s_memory_pools.render_graph.get();
+
+    std::unique_ptr<RHI::GPUBuffer> buffer(RHI::GetRHI()->CreateBuffer(pooled_desc));
+    RHI::GetRHI()->SetBuffer(buffer_index, buffer.get());
+
+    resource->name = std::string(name);
+    resource->owned_buffer = std::move(buffer);
+    resource->external_buffer = nullptr;
+    resource->desc = buffer_desc;
+    resource->initial_access = RHI::GPUAccessType::Undefined;
+    resource->final_access = RHI::GPUAccessType::Undefined;
+    resource->current_access = RHI::GPUAccessType::Undefined;
+    resource->last_usage = ResourceUsage::Read;
+    resource->buffer_index = buffer_index;
+    resource->imported = false;
+    resource->used = false;
+
+    return handle;
+}
+
+TextureHandle RenderGraph::ImportTexture(
+    std::string_view name,
+    Texture2D& texture,
+    RHI::GPUTextureLayout initial_layout,
+    RHI::GPUTextureLayout final_layout)
+{
+    TextureResource* resource = state->FindTexture(name);
+
+    const TextureHandle handle = resource != nullptr
+        ? resource->handle
+        : TextureHandle{ static_cast<u32>(state->textures.size()) };
+
+    if (resource == nullptr)
+    {
+        TextureResource texture_resource;
+        texture_resource.handle = handle;
+        state->textures.push_back(std::move(texture_resource));
+        resource = &state->textures.back();
+    }
+    else
+    {
+        ClearTextureResource(*resource);
+    }
+
+    resource->name = std::string(name);
+    resource->owned_texture.reset();
+    resource->external_texture = &texture;
+    resource->raw_texture = nullptr;
+    resource->initial_layout = initial_layout;
+    resource->final_layout = final_layout;
+    resource->current_layout = initial_layout;
+    resource->last_usage = ResourceUsage::Read;
+    resource->imported = true;
+    resource->used = false;
+
+    return handle;
+}
+
+TextureHandle RenderGraph::ImportTexture(
+    std::string_view name,
+    RHI::GPUTexture* texture,
+    RHI::GPUTextureLayout initial_layout,
+    RHI::GPUTextureLayout final_layout)
+{
+    TextureResource* resource = state->FindTexture(name);
+
+    const TextureHandle handle = resource != nullptr
+        ? resource->handle
+        : TextureHandle{ static_cast<u32>(state->textures.size()) };
+
+    if (resource == nullptr)
+    {
+        TextureResource texture_resource;
+        texture_resource.handle = handle;
+        state->textures.push_back(std::move(texture_resource));
+        resource = &state->textures.back();
+    }
+    else
+    {
+        ClearTextureResource(*resource);
+    }
+
+    resource->name = std::string(name);
+    resource->owned_texture.reset();
+    resource->external_texture = nullptr;
+    resource->raw_texture = texture;
+    resource->initial_layout = initial_layout;
+    resource->final_layout = final_layout;
+    resource->current_layout = initial_layout;
+    resource->last_usage = ResourceUsage::Read;
+    resource->imported = true;
+    resource->used = false;
+
+    return handle;
+}
+
+BufferHandle RenderGraph::ImportBuffer(
+    std::string_view name,
+    RHI::GPUBuffer* buffer,
+    RHI::GPUAccessType initial_access,
+    RHI::GPUAccessType final_access)
+{
+    BufferResource* resource = state->FindBuffer(name);
+
+    const BufferHandle handle = resource != nullptr
+        ? resource->handle
+        : BufferHandle{ static_cast<u32>(state->buffers.size()) };
+
+    if (resource == nullptr)
+    {
+        BufferResource buffer_resource;
+        buffer_resource.handle = handle;
+        state->buffers.push_back(std::move(buffer_resource));
+        resource = &state->buffers.back();
+    }
+    else
+    {
+        ClearBufferResource(*resource);
+    }
+
+    resource->name = std::string(name);
+    resource->owned_buffer.reset();
+    resource->external_buffer = buffer;
+    resource->initial_access = initial_access;
+    resource->final_access = final_access;
+    resource->current_access = initial_access;
+    resource->last_usage = ResourceUsage::Read;
+    resource->buffer_index = InvalidResourceIndex;
+    resource->imported = true;
+    resource->used = false;
+
+    return handle;
+}
+
+void RenderGraph::AddRenderPass(
+    const RenderPassDesc& desc,
+    RenderPassCallback callback)
+{
+    PassRecord pass;
+    pass.type = PassType::Render;
+    pass.name = std::string(desc.info.name);
+    pass.side_effect = desc.info.side_effect;
+    pass.render_desc = desc;
+    pass.render_desc.textures = std::span<const TextureUse>();
+    pass.render_desc.buffers = std::span<const BufferUse>();
+    pass.textures.assign(desc.textures.begin(), desc.textures.end());
+    pass.buffers.assign(desc.buffers.begin(), desc.buffers.end());
+
+    for (u32 index = 0; index < desc.color_attachment_count; ++index)
+    {
+        const ColorAttachment& attachment = desc.color_attachments[index];
+
+        if (attachment.texture.IsValid())
+        {
+            pass.textures.push_back({
+                attachment.texture,
+                RHI::GPUTextureLayout::ColorAttachment,
+                attachment.load_op == RHI::GPULoadOp::Load ? ResourceUsage::ReadWrite : ResourceUsage::Write
+            });
+        }
+    }
+
+    if (desc.depth_attachment.texture.IsValid())
+    {
+        pass.textures.push_back({
+            desc.depth_attachment.texture,
+            RHI::GPUTextureLayout::DepthAttachment,
+            desc.depth_attachment.load_op == RHI::GPULoadOp::Load ? ResourceUsage::ReadWrite : ResourceUsage::Write
+        });
+    }
+
+    pass.render_callback = std::move(callback);
+    state->passes.push_back(std::move(pass));
+}
+
+void RenderGraph::AddComputePass(
+    const PassDesc& desc,
+    ComputePassCallback callback)
+{
+    PassRecord pass;
+    pass.type = PassType::Compute;
+    pass.name = std::string(desc.info.name);
+    pass.side_effect = desc.info.side_effect;
+    pass.textures.assign(desc.textures.begin(), desc.textures.end());
+    pass.buffers.assign(desc.buffers.begin(), desc.buffers.end());
+    pass.compute_callback = std::move(callback);
+    state->passes.push_back(std::move(pass));
+}
+
+void RenderGraph::AddCopyPass(
+    const PassDesc& desc,
+    CopyPassCallback callback)
+{
+    PassRecord pass;
+    pass.type = PassType::Copy;
+    pass.name = std::string(desc.info.name);
+    pass.side_effect = desc.info.side_effect;
+    pass.textures.assign(desc.textures.begin(), desc.textures.end());
+    pass.buffers.assign(desc.buffers.begin(), desc.buffers.end());
+    pass.copy_callback = std::move(callback);
+    state->passes.push_back(std::move(pass));
+}
+
+void RenderGraph::Execute()
+{
+    for (TextureResource& texture : state->textures)
+    {
+        texture.used = false;
+
+        if (texture.imported)
+        {
+            texture.current_layout = texture.initial_layout;
+            texture.last_usage = ResourceUsage::Read;
+        }
+    }
+
+    for (BufferResource& buffer : state->buffers)
+    {
+        buffer.used = false;
+
+        if (buffer.imported)
+        {
+            buffer.current_access = buffer.initial_access;
+            buffer.last_usage = ResourceUsage::Read;
+        }
+    }
+
+    const u32 pass_count = static_cast<u32>(state->passes.size());
+
+    std::vector<u32> texture_writers(state->textures.size(), InvalidResourceIndex);
+    std::vector<u32> buffer_writers(state->buffers.size(), InvalidResourceIndex);
+    std::vector<u8> live(pass_count, 0);
+
+    for (u32 pass_index = 0; pass_index < pass_count; ++pass_index)
+    {
+        PassRecord& pass = state->passes[pass_index];
+
+        pass.dependencies.clear();
+
+        if (pass.side_effect)
+        {
+            live[pass_index] = 1;
+        }
+
+        for (const TextureUse& use : pass.textures)
+        {
+            TextureResource& resource = state->textures[use.texture.index];
+            resource.used = true;
+
+            const u32 writer = texture_writers[use.texture.index];
+
+            if (use.usage != ResourceUsage::Write && writer != InvalidResourceIndex)
+            {
+                pass.dependencies.push_back(writer);
+            }
+
+            if (use.usage != ResourceUsage::Read)
+            {
+                texture_writers[use.texture.index] = pass_index;
+
+                if (resource.imported)
+                {
+                    live[pass_index] = 1;
+                }
+            }
+        }
+
+        for (const BufferUse& use : pass.buffers)
+        {
+            BufferResource& resource = state->buffers[use.buffer.index];
+            resource.used = true;
+
+            const u32 writer = buffer_writers[use.buffer.index];
+
+            if (use.usage != ResourceUsage::Write && writer != InvalidResourceIndex)
+            {
+                pass.dependencies.push_back(writer);
+            }
+
+            if (use.usage != ResourceUsage::Read)
+            {
+                buffer_writers[use.buffer.index] = pass_index;
+
+                if (resource.imported)
+                {
+                    live[pass_index] = 1;
+                }
+            }
+        }
+    }
+
+    for (u32 pass_index = pass_count; pass_index > 0; --pass_index)
+    {
+        const u32 index = pass_index - 1;
+
+        if (live[index] == 0)
+        {
+            continue;
+        }
+
+        for (const u32 dependency : state->passes[index].dependencies)
+        {
+            live[dependency] = 1;
+        }
+    }
+
+    for (u32 pass_index = 0; pass_index < pass_count; ++pass_index)
+    {
+        if (live[pass_index] == 0)
+        {
+            continue;
+        }
+
+        PassRecord& pass = state->passes[pass_index];
+
+        const bool timed = StatGroup_GPU.IsEnabled();
+        const u32 timing_begin = timed ? state->command_list->BeginTimelineQuery() : 0;
+
+        BarrierBatch<> barriers;
+
+        for (const TextureUse& use : pass.textures)
+        {
+            ApplyTextureUse(barriers, state->textures[use.texture.index], use.layout, use.usage);
+        }
+
+        for (const BufferUse& use : pass.buffers)
+        {
+            ApplyBufferUse(barriers, state->buffers[use.buffer.index], use.access, use.usage);
+        }
+
+        barriers.Submit(state->command_list);
+
+        if (pass.type == PassType::Render)
+        {
+            std::array<RHI::GPUColorAttachment, RHI::MAX_COLOR_ATTACHMENT_COUNT> color_attachments = {};
+            std::array<const RHI::GPUColorAttachment*, RHI::MAX_COLOR_ATTACHMENT_COUNT> color_attachment_ptrs = {};
+
+            for (u32 index = 0; index < pass.render_desc.color_attachment_count; ++index)
+            {
+                const ColorAttachment& attachment = pass.render_desc.color_attachments[index];
+                const TextureResource& resource = state->textures[attachment.texture.index];
+
+                color_attachments[index] = {
+                    GetTextureImage(resource),
+                    attachment.clear_value,
+                    attachment.load_op,
+                    attachment.store_op
+                };
+
+                color_attachment_ptrs[index] = &color_attachments[index];
+            }
+
+            RHI::GPUDepthAttachment depth_attachment = {};
+
+            if (pass.render_desc.depth_attachment.texture.IsValid())
+            {
+                const DepthAttachment& attachment = pass.render_desc.depth_attachment;
+                const TextureResource& resource = state->textures[attachment.texture.index];
+
+                depth_attachment.texture = GetTextureImage(resource);
+                depth_attachment.clear_value = attachment.clear_value;
+                depth_attachment.load_op = attachment.load_op;
+                depth_attachment.store_op = attachment.store_op;
+            }
+
+            RHI::GPURenderPass render_pass = {};
+            render_pass.color_attachment_count = pass.render_desc.color_attachment_count;
+
+            for (u32 index = 0; index < pass.render_desc.color_attachment_count; ++index)
+            {
+                render_pass.color_attachments[index] = color_attachment_ptrs[index];
+            }
+
+            render_pass.depth_attachment =
+                pass.render_desc.depth_attachment.texture.IsValid() ? &depth_attachment : nullptr;
+            render_pass.render_width = pass.render_desc.width;
+            render_pass.render_height = pass.render_desc.height;
+
+            state->command_list->BeginRenderPass(&render_pass);
+            state->command_list->SetViewport(
+                0.0f,
+                static_cast<float>(pass.render_desc.height),
+                static_cast<float>(pass.render_desc.width),
+                -static_cast<float>(pass.render_desc.height),
+                0.0f,
+                1.0f);
+            state->command_list->SetScissor(0, 0, pass.render_desc.width, pass.render_desc.height);
+
+            pass.draw_list.Clear();
+            RenderPassContext context(*this, *state->command_list, pass.draw_list);
+            pass.render_callback(context);
+
+            const RHI::GPUGraphicsPipeline* bound_pipeline = nullptr;
+            Vector4i bound_scissor(0, 0, static_cast<i32>(pass.render_desc.width), static_cast<i32>(pass.render_desc.height));
+
+            for (const DrawList::Entry& entry : pass.draw_list.entries)
+            {
+                const DrawCommand& command = entry.command;
+
+                if (command.pipeline != bound_pipeline)
+                {
+                    state->command_list->SetGraphicsPipeline(command.pipeline);
+                    bound_pipeline = command.pipeline;
+                }
+
+                const Vector4i scissor = command.scissor.z > 0
+                    ? command.scissor
+                    : Vector4i(0, 0, static_cast<i32>(pass.render_desc.width), static_cast<i32>(pass.render_desc.height));
+
+                if (scissor.x != bound_scissor.x || scissor.y != bound_scissor.y || scissor.z != bound_scissor.z || scissor.w != bound_scissor.w)
+                {
+                    state->command_list->SetScissor(scissor.x, scissor.y, static_cast<u32>(scissor.z), static_cast<u32>(scissor.w));
+                    bound_scissor = scissor;
+                }
+
+                if (entry.address_count > 0)
+                {
+                    state->command_list->SetPushConstants(
+                        pass.draw_list.addresses.data() + entry.address_offset,
+                        static_cast<u32>(entry.address_count * sizeof(u64)));
+                }
+
+                if (command.indirect_buffer != nullptr)
+                {
+                    state->command_list->SetIndexBuffer(s_geometry_pool.index_buffer.get(), 0);
+                    state->command_list->DrawIndexedIndirectCount(
+                        command.indirect_buffer,
+                        command.indirect_offset,
+                        command.count_buffer,
+                        command.count_offset,
+                        command.max_draw_count);
+                }
+                else
+                {
+                    state->command_list->Draw(
+                        command.vertex_count,
+                        command.instance_count,
+                        command.first_vertex,
+                        command.first_instance);
+                }
+            }
+
+            state->command_list->EndRenderPass();
+        }
+        else if (pass.type == PassType::Compute)
+        {
+            ComputePassContext context(*this, *state->command_list);
+            pass.compute_callback(context);
+        }
+        else
+        {
+            CopyPassContext context(*this, *state->command_list);
+            pass.copy_callback(context);
+        }
+
+        if (timed)
+        {
+            GetFrameGPUTimings().push_back({ GetGPUStat(pass.name), timing_begin, state->command_list->EndTimelineQuery() });
+        }
+    }
+
+    BarrierBatch<> final_barriers;
+
+    for (TextureResource& texture : state->textures)
+    {
+        if (!texture.imported)
+        {
+            continue;
+        }
+
+        if (texture.current_layout != texture.final_layout)
+        {
+            final_barriers.Add(
+                GetTextureImage(texture),
+                texture.current_layout,
+                texture.final_layout);
+            texture.current_layout = texture.final_layout;
+        }
+    }
+
+    for (BufferResource& resource : state->buffers)
+    {
+        if (!resource.imported)
+        {
+            continue;
+        }
+
+        if (resource.current_access != resource.final_access)
+        {
+            final_barriers.Add(
+                GetBufferData(resource),
+                resource.current_access,
+                resource.final_access);
+            resource.current_access = resource.final_access;
+        }
+    }
+
+    final_barriers.Submit(state->command_list);
+}
+
+const Texture2D& RenderGraph::ResolveTexture(TextureHandle texture) const
+{
+    const TextureResource& resource = state->textures[texture.index];
+
+    return resource.owned_texture ? *resource.owned_texture : *resource.external_texture;
+}
+
+RHI::GPUBuffer* RenderGraph::ResolveBuffer(BufferHandle buffer) const
+{
+    const BufferResource& resource = state->buffers[buffer.index];
+    return GetBufferData(resource);
+}
+
+bool BeginFrame()
+{
+    if (s_frame.swapchain_stale)
+    {
+        // A minimized window has no surface to draw to. The swapchain stays stale
+        // until the window is restored, and the frame is skipped meanwhile.
+        const Vector2i framebuffer_size = s_frame.window->GetFramebufferSize();
+        if (framebuffer_size.x == 0 || framebuffer_size.y == 0)
+        {
+            return false;
+        }
+
+        s_frame.swapchain->ResizeBackBuffers();
+        s_frame.swapchain_stale = false;
+    }
+
+    if (!s_frame.swapchain->AcquireNextBackBuffer())
+    {
+        s_frame.swapchain_stale = true;
+        return false;
+    }
+
+    ResetFrameUpload();
+
+    std::vector<GPUTiming>& timings = GetFrameGPUTimings();
+
+    if (!timings.empty())
+    {
+        double timestamps[RHI::MAX_TIMESTAMP_COUNT];
+        RHI::GetRHI()->GetTimestampResults(timestamps, RHI::MAX_TIMESTAMP_COUNT);
+
+        for (const GPUTiming& timing : timings)
+        {
+            timing.stat->Add(Timespan(static_cast<u64>((timestamps[timing.end] - timestamps[timing.begin]) * TICK_MS)));
+        }
+
+        timings.clear();
+    }
+
+    s_frame.command_list->Begin();
+    s_frame.command_list->BeginTimelineQuery();
+    s_frame.command_list->BeginPipelineQuery();
+
+    s_frame.graph->Reset();
+    s_frame.active = true;
+
+    return true;
+}
+
+bool EndFrame()
+{
+    if (!s_frame.active)
+    {
+        return false;
+    }
+
+    // The frame draws what the transfer queue uploaded since the last one. Each
+    // texture changes hands with the barrier its upload released it with, and the
+    // frame waits for the newest upload's fence value, which the GPU has reached
+    // already, so its reads see the copies.
+    if (s_upload_queue.acquire_value != 0)
+    {
+        for (const RHI::GPUTextureBarrier& acquire : s_upload_queue.acquires)
+        {
+            s_frame.command_list->Barrier(acquire);
+        }
+
+        RHI::GetRHI()->Wait(RHI::GPUQueueFlag::Graphics, s_upload_queue.fence.get(), s_upload_queue.acquire_value);
+
+        s_upload_queue.acquires.clear();
+        s_upload_queue.acquire_value = 0;
+    }
+
+    s_frame.graph->Execute();
+
+    BarrierBatch<0, 1> barrier;
+    barrier.Add(s_frame.swapchain->GetBackBufferTexture(), RHI::GPUTextureLayout::Undefined, RHI::GPUTextureLayout::Present);
+    barrier.Submit(s_frame.command_list);
+
+    const u32 frame_end = s_frame.command_list->EndTimelineQuery();
+
+    if (StatGroup_GPU.IsEnabled())
+    {
+        GetFrameGPUTimings().push_back({ GetGPUStat("Frame"), 0, frame_end });
+    }
+
+    s_frame.command_list->EndPipelineQuery();
+    s_frame.command_list->End();
+
+    RHI::GetRHI()->Submit(s_frame.command_list, s_frame.swapchain);
+
+    s_frame.active = false;
+
+    const bool presented = s_frame.swapchain->PresentBackBuffer();
+    if (!presented)
+    {
+        s_frame.swapchain_stale = true;
+    }
+
+    return presented;
+}
+
+static bool RegisterTexture2D(Texture2D* texture)
+{
+    if (texture->IsValid())
+    {
+        return true;
+    }
+
+    DescriptorRegistry& registry = GetDescriptorRegistry();
+
+    const u32 texture_index = registry.persistent_textures.Allocate();
+    if (texture_index == InvalidResourceIndex)
+    {
+        return false;
+    }
+
+    const u32 sampler_index = registry.persistent_samplers.Allocate();
+    if (sampler_index == InvalidResourceIndex)
+    {
+        registry.persistent_textures.Release(texture_index);
+        return false;
+    }
+
+    texture->texture_index = texture_index;
+    texture->sampler_index = sampler_index;
+
+    RHI::GetRHI()->SetTexture(texture_index, texture->image.get());
+    RHI::GetRHI()->SetSampler(sampler_index, texture->sampler.get());
+
+    return true;
+}
+
+static void UnregisterTexture2D(Texture2D* texture)
+{
+    DescriptorRegistry& registry = GetDescriptorRegistry();
+
+    if (texture->texture_index != InvalidResourceIndex)
+    {
+        registry.persistent_textures.Release(texture->texture_index);
+    }
+
+    if (texture->sampler_index != InvalidResourceIndex)
+    {
+        registry.persistent_samplers.Release(texture->sampler_index);
+    }
+
+    texture->texture_index = InvalidResourceIndex;
+    texture->sampler_index = InvalidResourceIndex;
+    texture->image.reset();
+    texture->sampler.reset();
+}
+
+RHI::GPUSwapchain* GetSwapchain()
+{
+    return s_frame.swapchain;
+}
+
+Viewport GetViewport()
+{
+    return { Application::Get().GetMainWindow()->GetFramebufferSize() };
+}
+
+const GraphicsPipeline& GetPipeline(const PipelineKey& key)
+{
+    const auto existing = s_pipeline_cache.entries.find(key);
+    if (existing != s_pipeline_cache.entries.end())
+    {
+        return existing->second;
+    }
+
+    return s_pipeline_cache.entries.emplace(key, CreateGraphicsPipeline(key)).first->second;
+}
+
+const ComputePipeline& GetComputePipeline(std::string_view compute_shader)
+{
+    const auto existing = s_pipeline_cache.compute_entries.find(compute_shader);
+    if (existing != s_pipeline_cache.compute_entries.end())
+    {
+        return existing->second;
+    }
+
+    return s_pipeline_cache.compute_entries.emplace(compute_shader, CreateComputePipeline(compute_shader)).first->second;
+}
+
+// Creates the texture of the bitmap and takes the block of the ring its texels are
+// written into before the upload ends.
+static Task<TextureUpload> BeginTextureUpload(const Bitmap& bitmap)
+{
+    TextureUpload texture_upload;
+    texture_upload.texture = CreateBitmapTexture(bitmap);
+    texture_upload.upload = co_await AllocateUpload(bitmap.texels.size);
+    texture_upload.texels = s_upload_queue.ring_data + texture_upload.upload->offset;
+
+    co_return std::move(texture_upload);
+}
+
+// Copies the texels written into the block into the texture on the transfer
+// queue. The task finishes once the GPU has the texture, which is only found under
+// the key from then on.
+static Task<bool> EndTextureUpload(u64 key, const Bitmap& bitmap, TextureUpload texture_upload)
+{
+    RHI::GPUTexture* image = texture_upload.texture.image.get();
+    Upload* upload = texture_upload.upload;
+
+    RHI::GPUCommandList* command_list = co_await RecordUpload{ *upload };
+    command_list->Barrier(RHI::GPUTextureBarrier{ image, RHI::GPUTextureLayout::Undefined, RHI::GPUTextureLayout::TransferDst });
+
+    u64 offset = upload->offset;
+
+    for (u32 mip = 0; mip < bitmap.mip_count; ++mip)
+    {
+        const u32 width = Math::Max(bitmap.width >> mip, 1u);
+        const u32 height = Math::Max(bitmap.height >> mip, 1u);
+
+        command_list->CopyBufferToTexture(s_upload_queue.ring_buffer.get(), offset, image, width, height, mip, 0);
+
+        // A block compressed mip is stored as whole 4x4 blocks of 16 bytes, which
+        // keeps every mip as aligned in the ring as the blocks need.
+        offset += bitmap.format == BitmapFormat::RGBA8 ? static_cast<u64>(width) * height * 4 : static_cast<u64>((width + 3) / 4) * ((height + 3) / 4) * 16;
+    }
+
+    // The transfer queue releases the texture to the graphics queue, which
+    // acquires it with the same barrier before the first frame that can draw it.
+    const RHI::GPUTextureBarrier handover{ image, RHI::GPUTextureLayout::TransferDst, RHI::GPUTextureLayout::ShaderReadOnly, RHI::GPUQueueFlag::Transfer, RHI::GPUQueueFlag::Graphics };
+    command_list->Barrier(handover);
+
+    co_await WaitForUpload{ upload->value };
+
+    s_upload_queue.acquires.push_back(handover);
+
+    // The next frame waits for all the GPU has uploaded so far, which includes
+    // this upload.
+    s_upload_queue.acquire_value = s_upload_queue.fence->GetCompletedValue();
+
+    // A texture already loaded under the key gives back its image and
+    // descriptors before it is replaced, once the GPU is done reading it.
+    UnloadTexture(key);
+
+    Texture2D& entry = s_textures.emplace(key, std::move(texture_upload.texture)).first->second;
+
+    co_return RegisterTexture2D(&entry);
+}
+
+void UnloadTexture(u64 key)
+{
+    const auto existing = s_textures.find(key);
+    if (existing == s_textures.end())
+    {
+        return;
+    }
+
+    RHI::GetRHI()->WaitIdle();
+
+    // A texture unloaded before a frame acquired it is never acquired.
+    std::erase_if(s_upload_queue.acquires, [&existing](const RHI::GPUTextureBarrier& acquire)
+    {
+        return acquire.texture == existing->second.image.get();
+    });
+
+    UnregisterTexture2D(&existing->second);
+    s_textures.erase(existing);
+}
+
+const Texture2D* FindTexture(u64 key)
+{
+    const auto existing = s_textures.find(key);
+
+    return existing != s_textures.end() ? &existing->second : nullptr;
+}
+
+// Uploads the mesh asset into the geometry pools on the transfer queue. The task
+// finishes once the GPU has the model, which is only found under the key from
+// then on.
+static Task<void> LoadModel(u64 key, const Mesh& mesh, const BulkReader& bulk)
+{
+    Model model;
+    model.vertex_count = mesh.vertex_count;
+    model.index_count = mesh.index_count;
+    model.vertex_offset = s_geometry_pool.vertices.Allocate(model.vertex_count);
+
+    if (model.vertex_offset == InvalidResourceIndex)
+    {
+        GrowGeometryBuffer(s_geometry_pool.vertex_buffer, s_geometry_pool.vertices, s_geometry_pool.vertex_capacity, model.vertex_count, sizeof(Vertex),
+            RHI::GPUBufferDesc::DefaultBuffer(0, RHI::GPUBufferFlag::Storage), "Vertex Pool");
+        model.vertex_offset = s_geometry_pool.vertices.Allocate(model.vertex_count);
+    }
+
+    model.first_index = s_geometry_pool.indices.Allocate(model.index_count);
+
+    if (model.first_index == InvalidResourceIndex)
+    {
+        GrowGeometryBuffer(s_geometry_pool.index_buffer, s_geometry_pool.indices, s_geometry_pool.index_capacity, model.index_count, sizeof(u32),
+            RHI::GPUBufferDesc::IndexBuffer(0), "Index Pool");
+        model.first_index = s_geometry_pool.indices.Allocate(model.index_count);
+    }
+
+    model.aabb = mesh.aabb;
+    model.submeshes = mesh.submeshes;
+
+    for (const MaterialSlot& slot : mesh.material_slots)
+    {
+        model.materials.push_back(slot.material);
+    }
+
+    ensure(model.vertex_offset != InvalidResourceIndex && model.first_index != InvalidResourceIndex);
+
+    const u64 vertex_size = static_cast<u64>(mesh.vertex_count) * sizeof(Vertex);
+    const u64 index_size = static_cast<u64>(mesh.index_count) * sizeof(u32);
+
+    // The vertices and indices are read from the file straight into the ring.
+    Upload* upload = co_await AllocateUpload(mesh.geometry.size);
+    co_await bulk.Read(mesh.geometry, s_upload_queue.ring_data + upload->offset);
+
+    // The pools are shared by both queues, so the copies need no handover. The
+    // frame waiting for the fence is what orders its draws after them.
+    RHI::GPUCommandList* command_list = co_await RecordUpload{ *upload };
+    command_list->CopyBufferToBuffer(s_upload_queue.ring_buffer.get(), s_geometry_pool.vertex_buffer.get(), vertex_size, upload->offset, static_cast<u64>(model.vertex_offset) * sizeof(Vertex));
+    command_list->CopyBufferToBuffer(s_upload_queue.ring_buffer.get(), s_geometry_pool.index_buffer.get(), index_size, upload->offset + vertex_size, static_cast<u64>(model.first_index) * sizeof(u32));
+
+    co_await WaitForUpload{ upload->value };
+
+    // The next frame waits for all the GPU has uploaded so far, which includes
+    // this upload.
+    s_upload_queue.acquire_value = s_upload_queue.fence->GetCompletedValue();
+
+    // A model already loaded under the key gives back its ranges of the pools
+    // before it is replaced, once the GPU is done reading them.
+    UnloadModel(key);
+
+    s_models.emplace(key, std::move(model));
+}
+
+void UnloadModel(u64 key)
+{
+    const auto existing = s_models.find(key);
+    if (existing == s_models.end())
+    {
+        return;
+    }
+
+    RHI::GetRHI()->WaitIdle();
+
+    s_geometry_pool.vertices.Free(existing->second.vertex_offset, existing->second.vertex_count);
+    s_geometry_pool.indices.Free(existing->second.first_index, existing->second.index_count);
+
+    s_models.erase(existing);
+}
+
+u64 GetIndexPoolAddress()
+{
+    return s_geometry_pool.index_buffer->GetVirtualAddress();
+}
+
+u64 GetVertexPoolAddress()
+{
+    return s_geometry_pool.vertex_buffer->GetVirtualAddress();
+}
+
+void ShutdownGraphics()
+{
+    RHI::GetRHI()->WaitIdle();
+
+    if (s_frame.window != nullptr)
+    {
+        s_frame.window->on_window_resize_multicast.Remove(s_frame.resize_handle);
+    }
+
+    delete s_frame.graph;
+    delete s_frame.command_list;
+    delete s_frame.swapchain;
+    delete s_frame_upload.buffer;
+    s_upload_queue.ring_buffer->Unlock();
+
+    s_models.clear();
+    s_textures.clear();
+
+    // The stats leave the registry here, while it is still alive.
+    s_gpu_timings = {};
+    s_gpu_stats.clear();
+
+    s_frame = FrameState();
+    s_frame_upload = FrameUpload();
+    s_upload_queue = UploadQueue();
+    s_pipeline_cache = PipelineCache();
+    s_geometry_pool = GeometryPool();
+
+    // Every resource in the pools is gone by now, which they have to be first.
+    s_memory_pools = MemoryPools();
+}
+
+const Model* FindModel(u64 key)
+{
+    const auto existing = s_models.find(key);
+
+    return existing != s_models.end() ? &existing->second : nullptr;
+}
+
+Task<bool> Bitmap::OnLoaded(u64 id, Bitmap& bitmap, const BulkReader& bulk)
+{
+    // The texels are read from the file straight into the ring.
+    TextureUpload texture_upload = co_await BeginTextureUpload(bitmap);
+    co_await bulk.Read(bitmap.texels, texture_upload.texels);
+
+    const bool loaded = co_await EndTextureUpload(id, bitmap, std::move(texture_upload));
+
+    if (loaded)
+    {
+        Log::Printf("[Asset] Loaded %s on the GPU\n", bulk.path.c_str());
+    }
+
+    co_return loaded;
+}
+
+void Bitmap::OnUnloaded(u64 id)
+{
+    UnloadTexture(id);
+}
+
+Task<bool> Mesh::OnLoaded(u64 id, Mesh& mesh, const BulkReader& bulk)
+{
+    co_await LoadModel(id, mesh, bulk);
+
+    Log::Printf("[Asset] Loaded %s on the GPU\n", bulk.path.c_str());
+
+    co_return true;
+}
+
+void Mesh::OnUnloaded(u64 id)
+{
+    UnloadModel(id);
+}
+
+class GraphicsModule final : public IModule
+{
+public:
+    std::string_view GetName() const override
+    {
+        return "GraphicsModule";
+    }
+
+    void Init() override
+    {
+        OSWindow* window = Application::Get().GetMainWindow();
+        const Vector2i extent = window->GetFramebufferSize();
+
+        RHI::GPUSwapchainDesc swapchain_desc;
+        swapchain_desc.backbuffer_count = RHI::CONCURRENT_FRAME_COUNT;
+        swapchain_desc.backbuffer_format = BackBufferFormat;
+        swapchain_desc.backbuffer_width = static_cast<u32>(extent.x);
+        swapchain_desc.backbuffer_height = static_cast<u32>(extent.y);
+        swapchain_desc.present_mode = RHI::GPUPresentMode::FIFO;
+        swapchain_desc.window_platform.hwnd = static_cast<HWND>(window->GetNativeWindowHandle());
+
+        s_frame.window = window;
+        s_frame.resize_handle = window->on_window_resize_multicast.Add([](Vector2i size)
+        {
+            s_frame.swapchain_stale = true;
+        });
+
+        s_frame.swapchain = RHI::GetRHI()->CreateSwapchain(swapchain_desc);
+        s_frame.command_list = RHI::GetRHI()->CreateCommandList({ RHI::GPUQueueFlag::Graphics });
+        s_frame.graph = new RenderGraph(s_frame.command_list);
+
+        s_memory_pools.render_graph.reset(RHI::GetRHI()->CreateMemoryPool(RHI::GPUMemoryPoolDesc::Blocks(RHI::GPUHeapType::Default)));
+        s_memory_pools.upload.reset(RHI::GetRHI()->CreateMemoryPool(RHI::GPUMemoryPoolDesc::Dedicated(RHI::GPUHeapType::Upload)));
+        s_memory_pools.geometry.reset(RHI::GetRHI()->CreateMemoryPool(RHI::GPUMemoryPoolDesc::Dedicated(RHI::GPUHeapType::Default)));
+        s_memory_pools.textures.reset(RHI::GetRHI()->CreateMemoryPool(RHI::GPUMemoryPoolDesc::Blocks(RHI::GPUHeapType::Default)));
+
+        RHI::GPUBufferDesc vertex_buffer_desc = RHI::GPUBufferDesc::DefaultBuffer(static_cast<u64>(VertexPoolCapacity) * sizeof(Vertex), RHI::GPUBufferFlag::Storage);
+        vertex_buffer_desc.pool = s_memory_pools.geometry.get();
+
+        s_geometry_pool.vertex_buffer.reset(RHI::GetRHI()->CreateBuffer(vertex_buffer_desc));
+        s_geometry_pool.vertex_buffer->SetDebugName("Vertex Pool");
+
+        RHI::GPUBufferDesc index_buffer_desc = RHI::GPUBufferDesc::IndexBuffer(static_cast<u64>(IndexPoolCapacity) * sizeof(u32));
+        index_buffer_desc.pool = s_memory_pools.geometry.get();
+
+        s_geometry_pool.index_buffer.reset(RHI::GetRHI()->CreateBuffer(index_buffer_desc));
+        s_geometry_pool.index_buffer->SetDebugName("Index Pool");
+
+        s_geometry_pool.fence.reset(RHI::GetRHI()->CreateFence());
+        s_geometry_pool.fence->SetDebugName("Geometry Pool Fence");
+
+        RHI::GPUBufferDesc ring_buffer_desc = RHI::GPUBufferDesc::UploadBuffer(UploadRingCapacity);
+        ring_buffer_desc.pool = s_memory_pools.upload.get();
+
+        s_upload_queue.ring_buffer.reset(RHI::GetRHI()->CreateBuffer(ring_buffer_desc));
+        s_upload_queue.ring_buffer->SetDebugName("Upload Ring");
+        s_upload_queue.ring_data = static_cast<u8*>(s_upload_queue.ring_buffer->Lock());
+
+        s_upload_queue.fence.reset(RHI::GetRHI()->CreateFence());
+        s_upload_queue.fence->SetDebugName("Upload Fence");
+
+        for (std::unique_ptr<RHI::GPUCommandList>& command_list : s_upload_queue.command_lists)
+        {
+            command_list.reset(RHI::GetRHI()->CreateCommandList({ RHI::GPUQueueFlag::Transfer }));
+        }
+
+        // White leaves a material's factor as it is, and the flat normal points straight
+        // out of the surface in tangent space. Their one texel is written into the
+        // ring where a bitmap asset reads its texels from the file.
+        Bitmap bitmap;
+        bitmap.width = 1;
+        bitmap.height = 1;
+        bitmap.format = BitmapFormat::RGBA8;
+        bitmap.mip_count = 1;
+        bitmap.texels.size = 4;
+
+        const u8 white[] = { 255, 255, 255, 255 };
+        const u8 flat_normal[] = { 128, 128, 255, 255 };
+
+        // The defaults are loaded before any frame, so every material finds them.
+        TextureUpload white_upload = RunBlocking(BeginTextureUpload(bitmap), JobLane::Main);
+        memcpy(white_upload.texels, white, sizeof(white));
+        RunBlocking(EndTextureUpload(DefaultTextureKey, bitmap, std::move(white_upload)), JobLane::Main);
+
+        TextureUpload flat_normal_upload = RunBlocking(BeginTextureUpload(bitmap), JobLane::Main);
+        memcpy(flat_normal_upload.texels, flat_normal, sizeof(flat_normal));
+        RunBlocking(EndTextureUpload(DefaultNormalTextureKey, bitmap, std::move(flat_normal_upload)), JobLane::Main);
+    }
+
+    void Shutdown() override
+    {
+        ShutdownGraphics();
+    }
+};
+
+IModule* GetGraphicsModule()
+{
+    static GraphicsModule module;
+    return &module;
+}
