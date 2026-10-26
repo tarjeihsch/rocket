@@ -30,6 +30,7 @@ add_compile_definitions(ROCKET_CONTENT=\"${CMAKE_CURRENT_SOURCE_DIR}/Content\")
 # Third Party modules
 add_subdirectory(Source/ThirdParty/glfw EXCLUDE_FROM_ALL)
 add_subdirectory(Source/ThirdParty/vulkan EXCLUDE_FROM_ALL)
+add_subdirectory(Source/ThirdParty/luajit EXCLUDE_FROM_ALL)
 
 # Rocket modules
 add_subdirectory(Source/Runtime/Core)
@@ -39,6 +40,7 @@ add_subdirectory(Source/Runtime/Geometry)
 add_subdirectory(Source/Runtime/Graphics)
 add_subdirectory(Source/Runtime/Asset)
 add_subdirectory(Source/Runtime/Physics)
+add_subdirectory(Source/Runtime/VM)
 
 enable_testing()
 add_subdirectory(Source/Tests/Core)
@@ -53,6 +55,9 @@ add_test(NAME ParallelFor COMMAND ParallelForTest)
 add_subdirectory(Source/Tests/World)
 add_test(NAME World COMMAND WorldTest)
 
+add_subdirectory(Source/Tests/VM)
+add_test(NAME VM COMMAND VMTest)
+
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set_target_properties(glfw PROPERTIES FOLDER "ThirdParty/glfw")
 
@@ -64,6 +69,7 @@ set(ROCKET_EXPORT_LIBS
     Graphics
     Asset
     Physics
+    VM
 )
 
 configure_package_config_file(
@@ -72,7 +78,7 @@ configure_package_config_file(
     INSTALL_DESTINATION cmake
 )
 
-install(TARGETS ${ROCKET_EXPORT_LIBS} glfw
+install(TARGETS ${ROCKET_EXPORT_LIBS} glfw luajit
     EXPORT RocketTargets
     ARCHIVE DESTINATION lib/$<CONFIG>
     LIBRARY DESTINATION lib/$<CONFIG>
