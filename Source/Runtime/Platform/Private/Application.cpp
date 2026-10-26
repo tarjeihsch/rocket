@@ -2,6 +2,7 @@
 
 #include "CoreTypes.h"
 #include "Event.h"
+#include "Input/Input.hpp"
 #include "Window.h"
 #include "EventSink.h"
 
@@ -170,82 +171,57 @@ void Application::ProcessDeferredEvent(const Event &event)
 
         case EventType::KeyDown:
         {
-            if (window->on_key_down)
-            {
-                window->on_key_down(event.key.value, event.key.repeat);
+            Input::Internal::HandleKeyDown(event.key.value, event.key.repeat);
 
-                if (event.key.value == Key::Backspace)
-                {
-                    //message_controller->OnKeyChar('\b', repeat);
-                }
-                else if (event.key.value == Key::Enter) 
-                {
-                    //message_controller->OnKeyChar('\r', repeat);
-                }
+            if (event.key.value == Key::Backspace)
+            {
+                //message_controller->OnKeyChar('\b', repeat);
+            }
+            else if (event.key.value == Key::Enter)
+            {
+                //message_controller->OnKeyChar('\r', repeat);
             }
             break;
         }
 
         case EventType::KeyUp:
         {
-            if (window->on_key_up)
-            {
-                const uint32_t charcode = 0;
-                //message_controller->OnKeyUp(event.key.value, charcode, false);
-                window->on_key_up(event.key.value);
-            }
+            const uint32_t charcode = 0;
+            //message_controller->OnKeyUp(event.key.value, charcode, false);
+            Input::Internal::HandleKeyUp(event.key.value);
             break;
         }
 
         case EventType::TextInput:
         {
-            if (window->on_text_input)
-            {
-                window->on_text_input(event.text.value.buffer);
-            }
+            Input::Internal::HandleTextInput(event.text.value.buffer);
             break;
         }
 
         case EventType::MouseMove:
         {
-            if (window->on_mouse_move)
-            {
-                window->on_mouse_move(Vector2(event.axis.position.x, event.axis.position.y));
-            }
-
-            if (window->on_mouse_move_delta)
-            {
-                window->on_mouse_move_delta(Vector2(event.axis.delta.x, event.axis.delta.y));
-            }
+            Input::Internal::HandleMoveEvent(Vector2(event.axis.position.x, event.axis.position.y));
+            Input::Internal::HandleMoveDeltaEvent(Vector2(event.axis.delta.x, event.axis.delta.y));
             break;
         }
 
         case EventType::MouseButtonDown:
         {
-            if (window->on_mouse_button_down)
-            {
-                window->on_mouse_button_down(event.button.value, event.button.repeat);
-            }
+            Input::Internal::HandleButtonDownEvent(event.button.value, event.button.repeat);
             //message_controller->OnMouseDown(window, event.button.value);
             break;
         }
 
         case EventType::MouseButtonUp:
         {
-            if (window->on_mouse_button_up)
-            {
-                window->on_mouse_button_up(event.button.value);
-            }
+            Input::Internal::HandleButtonUpEvent(event.button.value);
             //message_controller->OnMouseUp(window, event.button.value);
             break;
         }
 
         case EventType::MouseWheel:
         {
-            if (window->on_mouse_scroll)
-            {
-                window->on_mouse_scroll(Vector2(event.wheel.value.x, event.wheel.value.y));
-            }
+            Input::Internal::HandleScrollEvent(Vector2(event.wheel.value.x, event.wheel.value.y));
             break;
         }
 

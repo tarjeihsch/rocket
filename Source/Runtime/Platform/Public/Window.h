@@ -18,14 +18,6 @@ struct WindowCreateInfo
 
 using OnWindowResize = Delegate<void(Vector2i)>;
 using OnWindowResizeMulticast = MulticastDelegate<void(Vector2i)>;
-DECLARE_DELEGATE_OneParam(OnMouseMove, void, Vector2);
-DECLARE_DELEGATE_OneParam(OnMouseMoveDelta, void, Vector2);
-DECLARE_DELEGATE_OneParam(OnMouseScroll, void, Vector2);
-DECLARE_DELEGATE_TwoParams(OnMouseButtonDown, void, Button, bool);
-DECLARE_DELEGATE_OneParam(OnMouseButtonUp, void, Button);
-DECLARE_DELEGATE_TwoParams(OnKeyDown, void, Key, bool);
-DECLARE_DELEGATE_OneParam(OnKeyUp, void, Key);
-DECLARE_DELEGATE_OneParam(OnTextInput, void, const ANSICHAR*);
 DECLARE_DELEGATE(OnWindowClose, void);
 
 class OSWindow
@@ -34,14 +26,6 @@ public:
     /* Both are called with the new size of the window when it is resized, the single delegate first */
     OnWindowResize on_window_resize;
     OnWindowResizeMulticast on_window_resize_multicast;
-    OnMouseMove on_mouse_move;
-    OnMouseMoveDelta on_mouse_move_delta;
-    OnMouseScroll on_mouse_scroll;
-    OnMouseButtonDown on_mouse_button_down;
-    OnMouseButtonUp on_mouse_button_up;
-    OnKeyDown on_key_down;
-    OnKeyUp on_key_up;
-    OnTextInput on_text_input;
     OnWindowClose on_window_close;
 
     OSWindow();
