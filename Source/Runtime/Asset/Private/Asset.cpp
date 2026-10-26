@@ -4,21 +4,40 @@
 #include <Assertion.h>
 #include <cstdio>
 #include <filesystem>
+#include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 #include <Utils/File.h>
+#include <Utils/Time.h>
 
 #include <Archive.h>
 #include <CommandLine.h>
+#include <CVar.h>
+#include <DirectoryWatcher.h>
 #include <GraphicsTypes.h>
 #include <Jobs/JobSystem.h>
 #include <Log.h>
 #include <Module.h>
+#include <TickScheduler.h>
 #include <World.hpp>
 
 // The index of cooked assets ManifestEncoder.py writes next to them.
 static constexpr const char* ManifestPath = ASSET_DIR "Assets.manifest";
+
+// A cooked file that changed is reloaded once it has been quiet for this long. An
+// encoder writes a file in a burst of changes, and the reload should meet the end of it.
+static constexpr Timespan HotReloadDelay(TICK_MS * 100);
+
+// Reloads the assets whose cooked files change while the game runs.
+static CVar<bool> CVarHotReload("asset_hot_reload", true);
+
+// Watches the directory the assets were cooked into, from the mount to the shutdown.
+static std::unique_ptr<DirectoryWatcher> s_watcher;
+
+// When each cooked file that changed last changed, by the ID of its asset.
+static std::unordered_map<AssetId, u64> s_changes;
 
 // 'MNFT' read as a little-endian u32.
 static constexpr u32 ManifestMagic = 0x54464E4Du;
@@ -198,6 +217,9 @@ void AssetManager::Reload(AssetId id)
 
 void AssetManager::Shutdown()
 {
+    s_watcher.reset();
+    s_changes.clear();
+
     // The loads in flight are finished rather than dropped. Each can be partway
     // through its file, its bulk data or its upload, and an upload can only be
     // let go once the GPU is done with it. The coroutines awaiting a load have
@@ -255,6 +277,8 @@ void AssetManager::Mount()
         entry.id = record.id;
         entry.path = (root / record.path).string();
     }
+
+    s_watcher = std::make_unique<DirectoryWatcher>(root);
 }
 
 AssetEntry* AssetManager::FindEntry(AssetId id)
@@ -440,6 +464,41 @@ void AssetManager::UnloadAsset(AssetEntry& entry)
     ReleaseDependencies(entry.streamed_dependencies);
 }
 
+// Reloads the loaded assets whose cooked files changed and have stayed quiet.
+static void TickHotReload(float delta_time)
+{
+    // A manifest that did not mount leaves no watcher, and no assets to reload.
+    if (s_watcher == nullptr)
+    {
+        return;
+    }
+
+    const u64 now = Clock::GetTicks();
+
+    // The watcher is emptied whether reloading is on or not, so changes do not pile up.
+    for (const std::string& path : s_watcher->TakeChanges())
+    {
+        s_changes[HashName(path)] = now;
+    }
+
+    for (auto change = s_changes.begin(); change != s_changes.end();)
+    {
+        if (Clock::GetDelta(change->second, now) < HotReloadDelay)
+        {
+            ++change;
+            continue;
+        }
+
+        // A file that is no asset, or an asset that is not loaded, has nothing to replace.
+        if (CVarHotReload.Get())
+        {
+            AssetManager::Get().Reload(change->first);
+        }
+
+        change = s_changes.erase(change);
+    }
+}
+
 class AssetModule final : public IModule
 {
 public:
@@ -458,10 +517,16 @@ public:
         asset_manager.RegisterAsset<Material>();
         asset_manager.RegisterAsset<Level>();
         asset_manager.Mount();
+
+        // After the coroutines of the loads have been pumped, so a reload does not
+        // start in the middle of one.
+        TickScheduler::Register(TickScheduler::Stage::PreSimulation, 12, "AssetHotReload", TickHotReload);
     }
 
     void Shutdown() override
     {
+        TickScheduler::Unregister("AssetHotReload");
+
         AssetManager::Get().Shutdown();
     }
 };
