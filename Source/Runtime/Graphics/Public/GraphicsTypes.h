@@ -620,4 +620,9 @@ struct Font
     FontData data;
 
     FontGlyph glyphs[FontGlyphCount];
+
+    // A loaded font is found in Graphics under the ID of its asset, which is what
+    // the UI reads its glyphs from.
+    static Task<bool> OnLoaded(u64 id, Font& font, const BulkReader& bulk);
+    static void OnUnloaded(u64 id);
 };

@@ -201,6 +201,9 @@ constexpr u64 DefaultNormalTextureKey = HashName("DefaultNormalTexture");
 void UnloadModel(u64 key);
 const Model* FindModel(u64 key);
 
+// The fonts of loaded font assets, under the IDs of their assets.
+const Font* FindFont(u64 key);
+
 u64 GetIndexPoolAddress();
 u64 GetVertexPoolAddress();
 

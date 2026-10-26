@@ -402,6 +402,7 @@ namespace
 
     std::unordered_map<u64, Texture2D> s_textures;
     std::unordered_map<u64, Model> s_models;
+    std::unordered_map<u64, Font> s_fonts;
 
     enum class PassType : u8
     {
@@ -2291,6 +2292,27 @@ Task<bool> Mesh::OnLoaded(u64 id, Mesh& mesh, const BulkReader& bulk)
 void Mesh::OnUnloaded(u64 id)
 {
     UnloadModel(id);
+}
+
+Task<bool> Font::OnLoaded(u64 id, Font& font, const BulkReader& bulk)
+{
+    // The loader moves the font into its own storage once this returns, so the
+    // font is kept by value. A font loaded again is replaced where it lies.
+    s_fonts.insert_or_assign(id, font);
+
+    co_return true;
+}
+
+void Font::OnUnloaded(u64 id)
+{
+    s_fonts.erase(id);
+}
+
+const Font* FindFont(u64 key)
+{
+    const auto existing = s_fonts.find(key);
+
+    return existing != s_fonts.end() ? &existing->second : nullptr;
 }
 
 class GraphicsModule final : public IModule
