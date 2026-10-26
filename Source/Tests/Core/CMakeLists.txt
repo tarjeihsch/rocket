@@ -3,3 +3,18 @@ target_link_libraries(ColorTest PUBLIC Core)
 
 add_executable(DelegateTest Delegate.cpp)
 target_link_libraries(DelegateTest PUBLIC Core)
+
+add_executable(JobSystemTest JobSystem.cpp)
+target_link_libraries(JobSystemTest PUBLIC Core)
+
+add_executable(JobCounterTest JobCounter.cpp)
+target_link_libraries(JobCounterTest PUBLIC Core)
+
+add_executable(FrameAllocatorTest FrameAllocator.cpp)
+target_link_libraries(FrameAllocatorTest PUBLIC Core)
+
+add_executable(TaskTest Task.cpp)
+target_link_libraries(TaskTest PUBLIC Core)
+
+add_executable(ParallelForTest ParallelFor.cpp)
+target_link_libraries(ParallelForTest PUBLIC Core)

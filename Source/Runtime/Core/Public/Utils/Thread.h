@@ -3,7 +3,10 @@
 #include <cstdint>
 #include <thread>
 #include <atomic>
+#include <memory>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
 #include "Platform.h"
 #include "Math/MathTypes.h"
@@ -56,12 +59,9 @@ public:
             std::this_thread::yield();
         }
 
-        ThreadState Current = M_State.load(std::memory_order_acquire);
-
-        if (Current == ThreadState::Running)
-        {
-            M_State.store(ThreadState::Stopping, std::memory_order_release);
-        }
+        // A plain store here could overwrite Stopped if Run returns right now.
+        ThreadState Expected = ThreadState::Running;
+        M_State.compare_exchange_strong(Expected, ThreadState::Stopping, std::memory_order_acq_rel);
 
         // A thread whose Run returned on its own is Stopped already, but it still
         // has to be joined before it is destroyed.
@@ -105,34 +105,34 @@ class ThreadPool
     static_assert(std::is_base_of_v<Thread, Thread_T>, "T must derive from Thread class");
 
 public:
-    ThreadPool(const uint32_t P_Thread_Count)
+    // Any extra arguments are passed to every Thread_T after its index.
+    template<typename... Args>
+    explicit ThreadPool(const uint32_t P_Thread_Count, Args&&... P_Args)
     {
-        Resize(P_Thread_Count);
+        Resize(P_Thread_Count, P_Args...);
     }
 
     ~ThreadPool()
     {
-        Resize(0);
+        Shrink(0);
     }
 
     ThreadPool(const ThreadPool&) = delete;
     ThreadPool& operator=(const ThreadPool&) = delete;
 
-    void Resize(const uint32_t P_Thread_Count)
+    // The count is capped at the number of hardware threads. The arguments are
+    // passed as lvalues because every new thread gets the same ones.
+    template<typename... Args>
+    void Resize(const uint32_t P_Thread_Count, Args&&... P_Args)
     {
-        const uint32_t Current_Thread_Count = static_cast<uint32_t>(M_Thread_Data.size());
-        const uint32_t Max_Thread_Count = std::thread::hardware_concurrency();
+        // hardware_concurrency is allowed to report 0 when it cannot tell.
+        const uint32_t Max_Thread_Count = Math::Max(1u, std::thread::hardware_concurrency());
         const uint32_t New_Thread_Count = Math::Min(P_Thread_Count, Max_Thread_Count);
+        const uint32_t Current_Thread_Count = Size();
 
         if (New_Thread_Count < Current_Thread_Count)
         {
-            for (uint32_t Index = New_Thread_Count; Index < Current_Thread_Count; ++Index)
-            {
-                std::unique_ptr<Thread_T>& Old_Thread = M_Thread_Data[Index];
-                Old_Thread->Stop();
-            }
-
-            M_Thread_Data.resize(New_Thread_Count);
+            Shrink(New_Thread_Count);
         }
         else
         {
@@ -140,12 +140,33 @@ public:
 
             for (uint32_t Index = Current_Thread_Count; Index < New_Thread_Count; ++Index)
             {
-                std::unique_ptr<Thread_T>& New_Thread = M_Thread_Data.emplace_back(std::make_unique<Thread_T>(Index));
+                std::unique_ptr<Thread_T>& New_Thread = M_Thread_Data.emplace_back(std::make_unique<Thread_T>(Index, P_Args...));
                 New_Thread->Start();
             }
         }
     }
 
+    inline uint32_t Size() const
+    {
+        return static_cast<uint32_t>(M_Thread_Data.size());
+    }
+
+    inline Thread_T& operator[](const uint32_t P_Index) const
+    {
+        return *M_Thread_Data[P_Index];
+    }
+
 private:
+    // Kept apart from Resize so that shutting down never needs to construct a thread.
+    void Shrink(const uint32_t P_Thread_Count)
+    {
+        for (uint32_t Index = P_Thread_Count; Index < Size(); ++Index)
+        {
+            M_Thread_Data[Index]->Stop();
+        }
+
+        M_Thread_Data.resize(P_Thread_Count);
+    }
+
     std::vector<std::unique_ptr<Thread_T>> M_Thread_Data;
 };
