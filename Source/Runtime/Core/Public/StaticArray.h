@@ -29,8 +29,9 @@ public:
 
     void Pop()
     {
-        static_assert(count > 0);
-        
+        ensure(count > 0);
+        --count;
+
         if constexpr (std::is_trivial_v<T>)
         {
             data[count] = T{};
