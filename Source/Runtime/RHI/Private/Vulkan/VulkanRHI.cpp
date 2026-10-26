@@ -6,6 +6,7 @@
 
 #include <vector>
 #include <Assertion.h>
+#include <Log.h>
 #include <unordered_set>
 #include <string_view>
 #include <algorithm>
@@ -188,6 +189,43 @@ namespace RHI
         return true;
     }
 
+    // VMA calls it after each vkAllocateMemory, on whichever thread allocated, so
+    // every block of memory taken from the driver shows in the log.
+    static void VKAPI_PTR LogDeviceMemoryAllocation(VmaAllocator allocator, uint32_t memory_type, VkDeviceMemory memory, VkDeviceSize size, void* user_data)
+    {
+        Log::Printf("[RHI] Allocated %llu bytes (%.2f MB) of memory type %u\n", size, size / (1024.0 * 1024.0), memory_type);
+    }
+
+    // The host access VMA picks the memory of a heap type by. Memory the host
+    // accesses stays mapped for its whole life, so Lock never reaches the driver,
+    // whose mapping waits on any memory another thread is allocating meanwhile.
+    static VmaAllocationCreateFlags GetAllocationFlags(GPUHeapType heap_type)
+    {
+        switch (heap_type)
+        {
+            case GPUHeapType::Upload:   return VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+            case GPUHeapType::Readback: return VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+            default:                    return 0;
+        }
+    }
+
+    // Points the allocation at the memory pool, if the resource is created in one.
+    static void SetMemoryPool(VmaAllocationCreateInfo& memory_allocation_info, const GPUMemoryPool* pool)
+    {
+        if (pool == nullptr)
+        {
+            return;
+        }
+
+        const VulkanGPUMemoryPool* memory_pool = static_cast<const VulkanGPUMemoryPool*>(pool);
+        memory_allocation_info.pool = memory_pool->pool;
+
+        if (memory_pool->dedicated)
+        {
+            memory_allocation_info.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+        }
+    }
+
     VulkanGPUBuffer::~VulkanGPUBuffer()
     {
         vmaDestroyBuffer(g_memory_allocator, buffer, allocation);
@@ -236,6 +274,11 @@ namespace RHI
     void VulkanGPUFence::SetDebugName(const char* debug_name)
     {
         SetDebugNameInternal(VK_OBJECT_TYPE_SEMAPHORE, reinterpret_cast<uint64_t>(semaphore), debug_name);
+    }
+
+    VulkanGPUMemoryPool::~VulkanGPUMemoryPool()
+    {
+        vmaDestroyPool(g_memory_allocator, pool);
     }
 
     uint64_t VulkanGPUFence::GetCompletedValue() const
@@ -833,6 +876,17 @@ namespace RHI
         memory_allocator_create_info.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
         memory_allocator_create_info.pVulkanFunctions = &allocator_functions;
 
+        // A block costs the driver time in proportion to its size, as the memory is
+        // committed and zeroed when it is allocated, so blocks are kept small enough
+        // to take while a frame runs. VMA gives a resource larger than half a block
+        // dedicated memory.
+        memory_allocator_create_info.preferredLargeHeapBlockSize = 64ull << 20;
+
+        // VMA keeps its own copy of the callbacks.
+        VmaDeviceMemoryCallbacks device_memory_callbacks = {};
+        device_memory_callbacks.pfnAllocate = LogDeviceMemoryAllocation;
+        memory_allocator_create_info.pDeviceMemoryCallbacks = &device_memory_callbacks;
+
         result = vmaCreateAllocator(&memory_allocator_create_info, &g_memory_allocator);
         ensure(result == VK_SUCCESS);
 
@@ -1131,14 +1185,6 @@ namespace RHI
         if (buffer_desc.flags & GPUBufferFlag::Uniform) buffer_usage_flags |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
         if (buffer_desc.flags & GPUBufferFlag::Indirect) buffer_usage_flags |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
 
-        VmaAllocationCreateFlags memory_allocation_flags = 0;
-        switch (buffer_desc.heap_type)
-        {
-            case GPUHeapType::Upload: memory_allocation_flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT; break;
-            case GPUHeapType::Readback: memory_allocation_flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT; break;
-            default: break;
-        }
-
         VkBufferCreateInfo buffer_create_info = {};
         buffer_create_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         buffer_create_info.size = buffer_desc.size;
@@ -1159,7 +1205,8 @@ namespace RHI
 
         VmaAllocationCreateInfo memory_allocation_info = {};
         memory_allocation_info.usage = VMA_MEMORY_USAGE_AUTO;
-        memory_allocation_info.flags = memory_allocation_flags;
+        memory_allocation_info.flags = GetAllocationFlags(buffer_desc.heap_type);
+        SetMemoryPool(memory_allocation_info, buffer_desc.pool);
 
         VkResult result = vmaCreateBuffer(g_memory_allocator, &buffer_create_info, &memory_allocation_info, &buffer->buffer, &buffer->allocation, nullptr);
         ensure(result == VK_SUCCESS);
@@ -1244,6 +1291,7 @@ namespace RHI
 
         VmaAllocationCreateInfo memory_allocation_info = {};
         memory_allocation_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        SetMemoryPool(memory_allocation_info, texture_desc.pool);
 
         VkResult result = vmaCreateImage(g_memory_allocator, &texture_create_info, &memory_allocation_info, &texture->texture, &texture->allocation, nullptr);
         ensure(result == VK_SUCCESS);
@@ -1636,6 +1684,37 @@ namespace RHI
         ensure(result == VK_SUCCESS);
 
         return fence;
+    }
+
+    GPUMemoryPool* VulkanRHI::CreateMemoryPool(const GPUMemoryPoolDesc& desc)
+    {
+        VulkanGPUMemoryPool* memory_pool = new VulkanGPUMemoryPool();
+
+        // The pool's memory type is the one a buffer of its heap type gets outside
+        // a pool. A Default heap's type holds images as well on the GPUs Rocket runs
+        // on, and VMA refuses a resource that the type cannot hold.
+        VkBufferCreateInfo buffer_create_info = {};
+        buffer_create_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        buffer_create_info.size = 1;
+        buffer_create_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+            VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+
+        VmaAllocationCreateInfo memory_allocation_info = {};
+        memory_allocation_info.usage = VMA_MEMORY_USAGE_AUTO;
+        memory_allocation_info.flags = GetAllocationFlags(desc.heap_type);
+
+        VmaPoolCreateInfo pool_create_info = {};
+
+        VkResult result = vmaFindMemoryTypeIndexForBufferInfo(g_memory_allocator, &buffer_create_info, &memory_allocation_info, &pool_create_info.memoryTypeIndex);
+        ensure(result == VK_SUCCESS);
+
+        result = vmaCreatePool(g_memory_allocator, &pool_create_info, &memory_pool->pool);
+        ensure(result == VK_SUCCESS);
+
+        memory_pool->dedicated = desc.dedicated;
+
+        return memory_pool;
     }
     
     void VulkanRHI::SetTexture(uint32_t index, const GPUTexture* texture)

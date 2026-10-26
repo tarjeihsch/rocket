@@ -93,6 +93,18 @@ namespace RHI
         VkSemaphore semaphore = nullptr;
     };
 
+    // A VMA pool without a block size of its own, so VMA takes blocks of its
+    // preferred size as they fill and gives a large resource dedicated memory, as
+    // it does outside a pool. A dedicated pool asks VMA for dedicated memory for
+    // every resource.
+    struct VulkanGPUMemoryPool : GPUMemoryPool
+    {
+        ~VulkanGPUMemoryPool();
+
+        VmaPool pool = nullptr;
+        bool dedicated = false;
+    };
+
     struct VulkanGPUSwapchain : GPUSwapchain
     {
         ~VulkanGPUSwapchain();
@@ -167,6 +179,7 @@ namespace RHI
         GPUSwapchain* CreateSwapchain(const GPUSwapchainDesc& desc) override;
         GPUCommandList* CreateCommandList(const GPUCommandListDesc& desc) override;
         GPUFence* CreateFence() override;
+        GPUMemoryPool* CreateMemoryPool(const GPUMemoryPoolDesc& desc) override;
 
         void SetTexture(uint32_t index, const GPUTexture* texture) override;
         void SetRWTexture(uint32_t index, const GPUTexture* texture, uint32_t mip) override;

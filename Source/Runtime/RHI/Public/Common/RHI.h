@@ -82,6 +82,13 @@ namespace RHI
         virtual void Wait(uint64_t value) const = 0;
     };
 
+    // Memory resources are created in by naming the pool in their desc. Every
+    // resource created in the pool is destroyed before the pool.
+    struct GPUMemoryPool
+    {
+        virtual ~GPUMemoryPool() = default;
+    };
+
     struct GPUSwapchain
     {
         virtual ~GPUSwapchain() = default;
@@ -151,6 +158,7 @@ namespace RHI
         virtual GPUSwapchain* CreateSwapchain(const GPUSwapchainDesc& desc) = 0;
         virtual GPUCommandList* CreateCommandList(const GPUCommandListDesc& desc) = 0;
         virtual GPUFence* CreateFence() = 0;
+        virtual GPUMemoryPool* CreateMemoryPool(const GPUMemoryPoolDesc& desc) = 0;
 
         virtual void SetTexture(uint32_t index, const GPUTexture* texture) = 0;
         virtual void SetRWTexture(uint32_t index, const GPUTexture* texture, uint32_t mip) = 0;

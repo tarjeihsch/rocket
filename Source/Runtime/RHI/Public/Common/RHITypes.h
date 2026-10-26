@@ -16,6 +16,7 @@ namespace RHI
     struct GPUShader;
     struct GPUTexture;
     struct GPUBuffer;
+    struct GPUMemoryPool;
 
     enum class GPUDriver
     {
@@ -483,11 +484,40 @@ namespace RHI
         GPUQueueFlags dst_queue = GPUQueueFlag::None;
     };
 
+    // Memory that resources are created in together, apart from the memory the
+    // other resources share. A block pool places its resources in blocks it takes
+    // as the ones it has fill, and gives a resource too large for a block memory
+    // of its own. A dedicated pool gives every resource memory of exactly its size.
+    struct GPUMemoryPoolDesc
+    {
+        GPUHeapType heap_type = GPUHeapType::Unknown;
+        bool dedicated = false;
+
+        static GPUMemoryPoolDesc Blocks(GPUHeapType heap_type)
+        {
+            GPUMemoryPoolDesc desc;
+            desc.heap_type = heap_type;
+            return desc;
+        }
+
+        static GPUMemoryPoolDesc Dedicated(GPUHeapType heap_type)
+        {
+            GPUMemoryPoolDesc desc;
+            desc.heap_type = heap_type;
+            desc.dedicated = true;
+            return desc;
+        }
+    };
+
     struct GPUBufferDesc
     {
         uint64_t size = 0;
         GPUHeapType heap_type = GPUHeapType::Unknown;
         GPUBufferFlags flags = GPUBufferFlag::None;
+
+        // The pool the buffer is created in, which has the buffer's heap type, or
+        // none for the memory the other resources share.
+        GPUMemoryPool* pool = nullptr;
 
         static GPUBufferDesc DefaultBuffer(uint64_t size, GPUBufferFlags flags = GPUBufferFlag::None)
         {
@@ -556,6 +586,10 @@ namespace RHI
         uint32_t mip_level_count = 1;
         uint32_t layer_count = 1;
         uint32_t sample_count = 1;
+
+        // The pool the texture is created in, which has the Default heap type, or
+        // none for the memory the other resources share.
+        GPUMemoryPool* pool = nullptr;
 
         static GPUTextureDesc Texture1D(GPUFormat format, uint32_t width, GPUTextureFlags flags = GPUTextureFlag::SRV, uint32_t mip_level_count = 1)
         {
