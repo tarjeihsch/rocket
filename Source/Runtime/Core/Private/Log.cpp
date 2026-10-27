@@ -3,6 +3,16 @@
 #include <cstdarg>
 #include <cstdio>
 
+#if defined(_WIN32)
+    #include <io.h>
+    #define IsTerminal _isatty
+    #define FileDescriptor _fileno
+#else
+    #include <unistd.h>
+    #define IsTerminal isatty
+    #define FileDescriptor fileno
+#endif
+
 namespace
 {
     constexpr u32 kMessageLength = 2048;
@@ -12,7 +22,13 @@ namespace
 
     void DefaultSink(Log::Level level, const char* message)
     {
-        std::fputs(message, level == Log::Level::Info ? stdout : stderr);
+        FILE* stream = level == Log::Level::Info ? stdout : stderr;
+
+        // The escape codes that make an error red go to a terminal only, so that a log
+        // written to a file stays plain.
+        const bool colored = level == Log::Level::Error && IsTerminal(FileDescriptor(stream));
+
+        std::fprintf(stream, "%s%s%s", colored ? "\x1b[31m" : "", message, colored ? "\x1b[0m" : "");
     }
 
     bool IsSet(Log::Sinks sinks, Log::Sinks sink)

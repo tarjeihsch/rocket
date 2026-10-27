@@ -169,6 +169,21 @@ INPUT_API float Input_GetButtonHoldTime(uint32_t button, uint32_t context)
 }
 }
 
+#if RK_PLATFORM_WINDOWS
+// A console reads the escape codes of the log only once it is told to, which the log of an
+// error in red needs.
+static void EnableEscapeCodes()
+{
+    const HANDLE console = GetStdHandle(STD_ERROR_HANDLE);
+    DWORD mode = 0;
+
+    if (GetConsoleMode(console, &mode))
+    {
+        SetConsoleMode(console, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    }
+}
+#endif
+
 class PlatformModule final : public IModule
 {
 public:
@@ -179,6 +194,10 @@ public:
 
     void Init() override
     {
+#if RK_PLATFORM_WINDOWS
+        EnableEscapeCodes();
+#endif
+
         Application::Get().Initialize();
 
         // The platform owns the queue, so it is pumped before anything reads the frame.
