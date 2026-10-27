@@ -18,44 +18,10 @@ class IModule* GetCoreModule();
 #endif
 #endif
 
-namespace CoreMath
-{
-    // A vector is three floats, a quaternion four floats as w, x, y, z, and a matrix sixteen
-    // floats, as the C bridge takes and returns them.
-    inline Vector3f LoadVector3(const float* v)
-    {
-        return Vector3f(v[0], v[1], v[2]);
-    }
-
-    inline void StoreVector3(const Vector3f& v, float* result)
-    {
-        result[0] = v.x;
-        result[1] = v.y;
-        result[2] = v.z;
-    }
-
-    inline Math::Quaternion<float> LoadQuaternion(const float* q)
-    {
-        return Math::Quaternion<float>(q[0], q[1], q[2], q[3]);
-    }
-
-    inline void StoreQuaternion(const Math::Quaternion<float>& q, float* result)
-    {
-        result[0] = q.w;
-        result[1] = q.wi;
-        result[2] = q.wj;
-        result[3] = q.wk;
-    }
-
-    inline void StoreMatrix(const Math::Matrix<float, 4, 4>& m, float* result)
-    {
-        std::memcpy(result, m.Data, sizeof(float) * 16);
-    }
-}
-
 // The C bridge: the math helpers a script calls in the engine. The FFI trusts what it is
-// told, so a script declares each function it uses. The math is in single precision, and
-// each function that returns a vector, quaternion or matrix writes it to the pointer given last.
+// told, so a script declares each function it uses. The math is in single precision. A
+// vector is three floats, a quaternion four floats as w, x, y, z, and a matrix sixteen
+// floats, and each function that returns one writes it to the pointer given last.
 extern "C"
 {
     CORE_API inline float Math_Clamp(float value, float low, float high)
@@ -70,66 +36,123 @@ extern "C"
 
     CORE_API inline float Math_Vec3Dot(const float* a, const float* b)
     {
-        return Math::DotProduct(CoreMath::LoadVector3(a), CoreMath::LoadVector3(b));
+        return Math::DotProduct(Vector3f(a[0], a[1], a[2]), Vector3f(b[0], b[1], b[2]));
     }
 
     CORE_API inline void Math_Vec3Cross(const float* a, const float* b, float* result)
     {
-        CoreMath::StoreVector3(Math::CrossProduct(CoreMath::LoadVector3(a), CoreMath::LoadVector3(b)), result);
+        const Vector3f cross = Math::CrossProduct(Vector3f(a[0], a[1], a[2]), Vector3f(b[0], b[1], b[2]));
+
+        result[0] = cross.x;
+        result[1] = cross.y;
+        result[2] = cross.z;
     }
 
     CORE_API inline float Math_Vec3Length(const float* v)
     {
-        return CoreMath::LoadVector3(v).Length();
+        return Vector3f(v[0], v[1], v[2]).Length();
     }
 
     CORE_API inline void Math_Vec3Normalize(const float* v, float* result)
     {
-        CoreMath::StoreVector3(CoreMath::LoadVector3(v).Normalize(), result);
+        const Vector3f normal = Vector3f(v[0], v[1], v[2]).Normalize();
+
+        result[0] = normal.x;
+        result[1] = normal.y;
+        result[2] = normal.z;
     }
 
     CORE_API inline void Math_Vec3Lerp(const float* a, const float* b, float t, float* result)
     {
-        CoreMath::StoreVector3(Math::Lerp(CoreMath::LoadVector3(a), CoreMath::LoadVector3(b), t), result);
+        const Vector3f lerped = Math::Lerp(Vector3f(a[0], a[1], a[2]), Vector3f(b[0], b[1], b[2]), t);
+
+        result[0] = lerped.x;
+        result[1] = lerped.y;
+        result[2] = lerped.z;
     }
 
     CORE_API inline float Math_Vec3Angle(const float* a, const float* b)
     {
-        return Math::AngleBetween(CoreMath::LoadVector3(a), CoreMath::LoadVector3(b));
+        return Math::AngleBetween(Vector3f(a[0], a[1], a[2]), Vector3f(b[0], b[1], b[2]));
     }
 
     CORE_API inline void Math_QuatFromAxisAngle(const float* axis, float angle, float* result)
     {
-        CoreMath::StoreQuaternion(Math::Quaternion<float>::FromAxisAngle(CoreMath::LoadVector3(axis), angle), result);
+        const Math::Quaternion<float> q = Math::Quaternion<float>::FromAxisAngle(Vector3f(axis[0], axis[1], axis[2]), angle);
+
+        result[0] = q.w;
+        result[1] = q.wi;
+        result[2] = q.wj;
+        result[3] = q.wk;
     }
 
     CORE_API inline void Math_QuatFromEuler(const float* euler, float* result)
     {
-        CoreMath::StoreQuaternion(Math::Quaternion<float>::FromEulerAngles(CoreMath::LoadVector3(euler)), result);
+        const Math::Quaternion<float> q = Math::Quaternion<float>::FromEulerAngles(Vector3f(euler[0], euler[1], euler[2]));
+
+        result[0] = q.w;
+        result[1] = q.wi;
+        result[2] = q.wj;
+        result[3] = q.wk;
     }
 
     CORE_API inline void Math_QuatMultiply(const float* a, const float* b, float* result)
     {
-        CoreMath::StoreQuaternion(CoreMath::LoadQuaternion(a) * CoreMath::LoadQuaternion(b), result);
+        const Math::Quaternion<float> product = Math::Quaternion<float>(a[0], a[1], a[2], a[3]) * Math::Quaternion<float>(b[0], b[1], b[2], b[3]);
+
+        result[0] = product.w;
+        result[1] = product.wi;
+        result[2] = product.wj;
+        result[3] = product.wk;
     }
 
     CORE_API inline void Math_QuatRotate(const float* q, const float* v, float* result)
     {
-        CoreMath::StoreVector3(CoreMath::LoadQuaternion(q).Rotate(CoreMath::LoadVector3(v)), result);
+        const Vector3f rotated = Math::Quaternion<float>(q[0], q[1], q[2], q[3]).Rotate(Vector3f(v[0], v[1], v[2]));
+
+        result[0] = rotated.x;
+        result[1] = rotated.y;
+        result[2] = rotated.z;
     }
 
     CORE_API inline void Math_QuatToMatrix(const float* q, float* result)
     {
-        CoreMath::StoreMatrix(CoreMath::LoadQuaternion(q).ToMatrix(), result);
+        const Math::Matrix<float, 4, 4> matrix = Math::Quaternion<float>(q[0], q[1], q[2], q[3]).ToMatrix();
+
+        std::memcpy(result, matrix.Data, sizeof(float) * 16);
     }
 
     CORE_API inline void Math_Perspective(float fov_y, float aspect_ratio, float near_plane, float far_plane, float* result)
     {
-        CoreMath::StoreMatrix(Math::Perspective(fov_y, aspect_ratio, near_plane, far_plane), result);
+        const Math::Matrix<float, 4, 4> matrix = Math::Perspective(fov_y, aspect_ratio, near_plane, far_plane);
+
+        std::memcpy(result, matrix.Data, sizeof(float) * 16);
     }
 
     CORE_API inline void Math_Orthographic(float left, float right, float bottom, float top, float near_plane, float far_plane, float* result)
     {
-        CoreMath::StoreMatrix(Math::Orthographic(left, right, bottom, top, near_plane, far_plane), result);
+        const Math::Matrix<float, 4, 4> matrix = Math::Orthographic(left, right, bottom, top, near_plane, far_plane);
+
+        std::memcpy(result, matrix.Data, sizeof(float) * 16);
+    }
+
+    CORE_API inline void Math_TRS(const float* location, const float* rotation, const float* scale, float* result)
+    {
+        const Math::Matrix<float, 4, 4> matrix = Math::TRS(
+            Vector3f(location[0], location[1], location[2]),
+            Math::Quaternion<float>(rotation[0], rotation[1], rotation[2], rotation[3]),
+            Vector3f(scale[0], scale[1], scale[2]));
+
+        std::memcpy(result, matrix.Data, sizeof(float) * 16);
+    }
+
+    CORE_API inline void Math_TRSEuler(const float* location, const float* euler, const float* scale, float* result)
+    {
+        const Math::Matrix<float, 4, 4> matrix = Math::TRSEuler(
+            Vector3f(location[0], location[1], location[2]),
+            Vector3f(euler[0], euler[1], euler[2]),
+            Vector3f(scale[0], scale[1], scale[2]));
+
+        std::memcpy(result, matrix.Data, sizeof(float) * 16);
     }
 }

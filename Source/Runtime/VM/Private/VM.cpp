@@ -59,6 +59,9 @@ void Math_QuatToMatrix(const float* q, float* result);
 void Math_Perspective(float fov_y, float aspect_ratio, float near_plane, float far_plane, float* result);
 void Math_Orthographic(float left, float right, float bottom, float top, float near_plane, float far_plane, float* result);
 
+void Math_TRS(const float* location, const float* rotation, const float* scale, float* result);
+void Math_TRSEuler(const float* location, const float* euler, const float* scale, float* result);
+
 void Input_GetAxis2D(float* axis);
 void Input_GetAxis2DDelta(float* axis, uint32_t context);
 float Input_GetMouseWheelDelta(uint32_t context);

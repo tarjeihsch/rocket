@@ -116,4 +116,18 @@ namespace Math
         // Uses the inverse model matrix, ignores translation (w = 0), and normalizes to strip object scale
         return TransformDirection(world_dir, model_matrix.Inverse()).Normalize();
     }
+
+    // The matrix of a transform: the point is scaled, then rotated, then moved to the location.
+    template<typename T>
+    inline Matrix<T, 4, 4> TRS(const Vector<T, 3>& location, const Quaternion<T>& rotation, const Vector<T, 3>& scale)
+    {
+        return Matrix<T, 4, 4>::Translate(location) * rotation.ToMatrix() * Matrix<T, 4, 4>::Scale(scale);
+    }
+
+    // The rotation is given as Euler angles in radians, in the order of Quaternion::FromEulerAngles.
+    template<typename T>
+    inline Matrix<T, 4, 4> TRSEuler(const Vector<T, 3>& location, const Vector<T, 3>& euler, const Vector<T, 3>& scale)
+    {
+        return TRS(location, Quaternion<T>::FromEulerAngles(euler), scale);
+    }
 }
