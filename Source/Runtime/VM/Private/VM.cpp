@@ -93,6 +93,49 @@ bool ECS_RemoveComponent(uint32_t actor, uint32_t component);
 uint32_t ECS_GetComponentCount(uint32_t component);
 uint32_t ECS_GetComponentActors(uint32_t component, uint32_t* actors, uint32_t capacity);
 
+typedef struct { uint8_t sizing; float value; } UISize;
+typedef struct {
+    uint8_t position;
+    UISize width;
+    UISize height;
+    Vector2 anchor;
+    Vector2 pivot;
+    Vector2 offset;
+    uint8_t direction;
+    uint8_t justify;
+    uint8_t align;
+    Vector4 padding;
+    float gap;
+    uint8_t overflow;
+} UILayout;
+
+bool UI_BeginWindow(const char* title, bool* open);
+void UI_EndWindow();
+void UI_BeginRow();
+void UI_EndRow();
+void UI_BeginColumn();
+void UI_EndColumn();
+void UI_BeginPanel(const char* id, const UILayout* layout);
+void UI_EndPanel();
+void UI_BeginWorldPanel(const char* id, const float* transform, const UILayout* layout);
+void UI_BeginScrollView(const char* id, float height);
+void UI_EndScrollView();
+void UI_SetNextSize(const UISize* width, const UISize* height);
+void UI_GetDefaultLayout(UILayout* layout);
+bool UI_Button(const char* label);
+bool UI_Checkbox(const char* label, bool* value);
+bool UI_SliderFloat(const char* label, float* value, float min, float max);
+bool UI_InputText(const char* label, char* text, uint32_t capacity);
+bool UI_TreeNode(const char* label);
+void UI_EndTreeNode();
+void UI_Text(const char* text);
+void UI_SetTextColor(const float* color, float* previous);
+void UI_Image(uint64_t image, float width, float height);
+void UI_ProgressBar(float fraction, const char* overlay);
+void UI_PushID(const char* id);
+void UI_PushIDInt(int32_t id);
+void UI_PopID();
+
 ]]
 )lua";
 
@@ -425,6 +468,191 @@ end
 package.loaded[name] = new
 )lua";
 
+// The UI: the widgets of the UI, over the functions of the bridge declared in UI.h, declared
+// every frame from the Update of a script. What C++ takes by pointer a script gives and gets
+// back: a widget returns whether it changed and then the value. Layouts and sizes are tables
+// of the members of UILayout and UISize, laid over the layout C++ starts from, so a script
+// names only what it sets. The button widget is UIButton, as Button is the enum of the input.
+static constexpr std::string_view UISource = R"lua(
+local ffi = require("ffi")
+local C = ffi.C
+
+
+
+Position = { Relative = 0, Absolute = 1 }
+Sizing = { Fit = 0, Grow = 1, Fixed = 2, Percent = 3 }
+Direction = { Row = 0, Column = 1 }
+Justify = { Start = 0, Center = 1, End = 2, SpaceBetween = 3 }
+Align = { Start = 0, Center = 1, End = 2 }
+Overflow = { Visible = 0, Clip = 1, Scroll = 2 }
+
+-- The longest text a field holds, with the terminator.
+local TextCapacity = 256
+
+local flag = ffi.new("bool[1]")
+local number = ffi.new("float[1]")
+local text = ffi.new("char[?]", TextCapacity)
+local layout = ffi.new("UILayout[1]")
+local sizes = ffi.new("UISize[2]")
+local color = ffi.new("float[4]")
+local previous = ffi.new("float[4]")
+
+-- Sets the members a table names, in the struct and in the structs it holds. A name the
+-- struct does not have is an error.
+local function assign(target, fields)
+    for key, value in pairs(fields) do
+        if type(value) == "table" then
+            assign(target[key], value)
+        else
+            target[key] = value
+        end
+    end
+end
+
+-- The layout of a table, over the one C++ starts from.
+local function getLayout(fields)
+    C.UI_GetDefaultLayout(layout)
+    assign(layout[0], fields or {})
+
+    return layout
+end
+
+-- Returns whether the window is open, and the flag that closing it clears when given one.
+function BeginWindow(title, open)
+    if open == nil then
+        return C.UI_BeginWindow(title, nil)
+    end
+
+    flag[0] = open
+
+    local visible = C.UI_BeginWindow(title, flag)
+
+    return visible, flag[0]
+end
+
+function EndWindow()
+    C.UI_EndWindow()
+end
+
+function BeginRow()
+    C.UI_BeginRow()
+end
+
+function EndRow()
+    C.UI_EndRow()
+end
+
+function BeginColumn()
+    C.UI_BeginColumn()
+end
+
+function EndColumn()
+    C.UI_EndColumn()
+end
+
+function BeginPanel(id, fields)
+    C.UI_BeginPanel(id, getLayout(fields))
+end
+
+function EndPanel()
+    C.UI_EndPanel()
+end
+
+-- The transform is the 16 numbers of a Matrix4x4f, in the order they lie in memory.
+function BeginWorldPanel(id, transform, fields)
+    C.UI_BeginWorldPanel(id, ffi.new("float[16]", transform), getLayout(fields))
+end
+
+function BeginScrollView(id, height)
+    C.UI_BeginScrollView(id, height)
+end
+
+function EndScrollView()
+    C.UI_EndScrollView()
+end
+
+function SetNextSize(width, height)
+    ffi.fill(sizes, ffi.sizeof(sizes))
+    assign(sizes[0], width)
+    assign(sizes[1], height)
+
+    C.UI_SetNextSize(sizes, sizes + 1)
+end
+
+function UIButton(label)
+    return C.UI_Button(label)
+end
+
+function Checkbox(label, value)
+    flag[0] = value
+
+    local changed = C.UI_Checkbox(label, flag)
+
+    return changed, flag[0]
+end
+
+function SliderFloat(label, value, min, max)
+    number[0] = value
+
+    local changed = C.UI_SliderFloat(label, number, min, max)
+
+    return changed, number[0]
+end
+
+-- A string longer than the field holds is cut to it.
+function InputText(label, value)
+    ffi.fill(text, TextCapacity)
+    ffi.copy(text, value, math.min(#value, TextCapacity - 1))
+
+    local changed = C.UI_InputText(label, text, TextCapacity)
+
+    return changed, ffi.string(text)
+end
+
+-- Returns whether the node is open, in which case EndTreeNode closes it.
+function TreeNode(label)
+    return C.UI_TreeNode(label)
+end
+
+function EndTreeNode()
+    C.UI_EndTreeNode()
+end
+
+function Text(format, ...)
+    C.UI_Text(string.format(format, ...))
+end
+
+-- Sets the color of the text that comes after it, and returns the color it replaced.
+function SetTextColor(r, g, b, a)
+    color[0], color[1], color[2], color[3] = r, g, b, a
+
+    C.UI_SetTextColor(color, previous)
+
+    return previous[0], previous[1], previous[2], previous[3]
+end
+
+function Image(image, width, height)
+    C.UI_Image(image, width, height)
+end
+
+function ProgressBar(fraction, overlay)
+    C.UI_ProgressBar(fraction, overlay)
+end
+
+function PushID(id)
+    if type(id) == "number" then
+        C.UI_PushIDInt(id)
+    else
+        C.UI_PushID(id)
+    end
+end
+
+function PopID()
+    C.UI_PopID()
+end
+
+)lua";
+
 // The searcher of require, in place of the ones that look for files: the module a.b is
 // the script asset Scripts/a/b.script. Returns the chunk of the module, or the reason
 // there is none, as a searcher does.
@@ -569,6 +797,7 @@ namespace VM
         RunString(BridgeSource, "=VM");
         RunString(InputSource, "=input");
         RunString(ECSSource, "=ecs");
+        RunString(UISource, "=ui");
     }
 
     void Shutdown()

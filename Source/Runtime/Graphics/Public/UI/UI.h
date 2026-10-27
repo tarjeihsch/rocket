@@ -94,3 +94,46 @@ namespace UI
 
 // Begins and ends the frames of the UI around the Simulation stage.
 class IModule* GetUIModule();
+
+// Marks a function of the C bridge as exported from the executable, so that the FFI of
+// a script finds it by name in ffi.C.
+#ifndef UI_API
+#if defined(_WIN32)
+#define UI_API __declspec(dllexport)
+#else
+#define UI_API __attribute__((visibility("default")))
+#endif
+#endif
+
+// The C bridge of the ui module, the functions the scripts call through ffi.C. They are
+// defined in UI.cpp, and they call the functions of the namespace as C++ does: every Begin
+// is closed by its End, inside a frame.
+extern "C"
+{
+    UI_API bool UI_BeginWindow(const char* title, bool* open);
+    UI_API void UI_EndWindow();
+    UI_API void UI_BeginRow();
+    UI_API void UI_EndRow();
+    UI_API void UI_BeginColumn();
+    UI_API void UI_EndColumn();
+    UI_API void UI_BeginPanel(const char* id, const UILayout* layout);
+    UI_API void UI_EndPanel();
+    UI_API void UI_BeginWorldPanel(const char* id, const float* transform, const UILayout* layout);
+    UI_API void UI_BeginScrollView(const char* id, float height);
+    UI_API void UI_EndScrollView();
+    UI_API void UI_SetNextSize(const UISize* width, const UISize* height);
+    UI_API void UI_GetDefaultLayout(UILayout* layout);
+    UI_API bool UI_Button(const char* label);
+    UI_API bool UI_Checkbox(const char* label, bool* value);
+    UI_API bool UI_SliderFloat(const char* label, float* value, float min, float max);
+    UI_API bool UI_InputText(const char* label, char* text, uint32_t capacity);
+    UI_API bool UI_TreeNode(const char* label);
+    UI_API void UI_EndTreeNode();
+    UI_API void UI_Text(const char* text);
+    UI_API void UI_SetTextColor(const float* color, float* previous);
+    UI_API void UI_Image(uint64_t image, float width, float height);
+    UI_API void UI_ProgressBar(float fraction, const char* overlay);
+    UI_API void UI_PushID(const char* id);
+    UI_API void UI_PushIDInt(int32_t id);
+    UI_API void UI_PopID();
+}

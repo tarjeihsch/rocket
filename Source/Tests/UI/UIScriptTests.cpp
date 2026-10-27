@@ -98,28 +98,27 @@ static void CheckLayout()
     BeginFrame();
 
     assert(VM::RunString(R"(
-        local ui = require('ui')
 
-        assert(ui.Sizing.Fixed == 2 and ui.Direction.Row == 0 and ui.Overflow.Scroll == 2)
+        assert(Sizing.Fixed == 2 and Direction.Row == 0 and Overflow.Scroll == 2)
 
-        ui.BeginPanel('set', {
-            position = ui.Position.Absolute,
-            width = { sizing = ui.Sizing.Fixed, value = 200 },
-            direction = ui.Direction.Row,
-            justify = ui.Justify.SpaceBetween,
-            align = ui.Align.End,
+        BeginPanel('set', {
+            position = Position.Absolute,
+            width = { sizing = Sizing.Fixed, value = 200 },
+            direction = Direction.Row,
+            justify = Justify.SpaceBetween,
+            align = Align.End,
             anchor = { x = 0.5, y = 1 },
             padding = { x = 1, y = 2, z = 3, w = 4 },
             gap = 5,
-            overflow = ui.Overflow.Clip,
+            overflow = Overflow.Clip,
         })
-        ui.EndPanel()
+        EndPanel()
 
-        ui.BeginPanel('default')
-        ui.EndPanel()
+        BeginPanel('default')
+        EndPanel()
 
         -- A member the layout does not have is an error of the script, and declares nothing.
-        assert(not pcall(ui.BeginPanel, 'bad', { wdth = { value = 1 } }))
+        assert(not pcall(BeginPanel, 'bad', { wdth = { value = 1 } }))
     )", "=layout"));
 
     CheckBalanced();
@@ -148,18 +147,17 @@ static void CheckNextSize()
     BeginFrame();
 
     assert(VM::RunString(R"(
-        local ui = require('ui')
 
-        ui.SetNextSize({ sizing = ui.Sizing.Fixed, value = 120 }, { sizing = ui.Sizing.Grow, value = 1 })
-        ui.BeginPanel('first')
-        ui.EndPanel()
+        SetNextSize({ sizing = Sizing.Fixed, value = 120 }, { sizing = Sizing.Grow, value = 1 })
+        BeginPanel('first')
+        EndPanel()
 
-        ui.SetNextSize({ sizing = ui.Sizing.Percent, value = 0.5 }, {})
-        ui.BeginPanel('second')
-        ui.EndPanel()
+        SetNextSize({ sizing = Sizing.Percent, value = 0.5 }, {})
+        BeginPanel('second')
+        EndPanel()
 
-        ui.BeginPanel('third')
-        ui.EndPanel()
+        BeginPanel('third')
+        EndPanel()
     )", "=size"));
 
     CheckBalanced();
@@ -188,60 +186,59 @@ static void CheckWidgets()
         BeginFrame();
 
         assert(VM::RunString(R"(
-            local ui = require('ui')
 
-            local visible, open = ui.BeginWindow('Window', true)
+            local visible, open = BeginWindow('Window', true)
             assert(visible and open == true)
 
-            ui.BeginRow()
-            assert(ui.Button('Go') == false)
-            local changed, checked = ui.Checkbox('Check', true)
+            BeginRow()
+            assert(UIButton('Go') == false)
+            local changed, checked = Checkbox('Check', true)
             assert(changed == false and checked == true)
-            ui.EndRow()
+            EndRow()
 
-            ui.BeginColumn()
-            local changed, value = ui.SliderFloat('Slide', 0.5, 0, 1)
+            BeginColumn()
+            local changed, value = SliderFloat('Slide', 0.5, 0, 1)
             assert(changed == false and value == 0.5)
-            ui.EndColumn()
+            EndColumn()
 
-            local changed, name = ui.InputText('Name', 'abc')
+            local changed, name = InputText('Name', 'abc')
             assert(changed == false and name == 'abc')
 
             -- A text longer than the field holds is cut to it.
-            local _, long = ui.InputText('Long', string.rep('x', 1000))
+            local _, long = InputText('Long', string.rep('x', 1000))
             assert(#long == 255)
 
-            ui.BeginScrollView('Scroll', 100)
-            ui.Text('%d items, %s', 3, 'ok')
-            ui.EndScrollView()
+            BeginScrollView('Scroll', 100)
+            Text('%d items, %s', 3, 'ok')
+            EndScrollView()
 
-            assert(ui.TreeNode('Closed') == false)
+            assert(TreeNode('Closed') == false)
 
-            if ui.TreeNode('Open') then
-                ui.ProgressBar(0.5)
-                ui.ProgressBar(0.25, 'quarter')
-                ui.EndTreeNode()
+            if TreeNode('Open') then
+                ProgressBar(0.5)
+                ProgressBar(0.25, 'quarter')
+                EndTreeNode()
             end
 
-            ui.Image(0, 16, 24)
+            Image(0, 16, 24)
 
             -- The same label names two widgets in two scopes.
-            ui.PushID('a')
-            ui.Button('same')
-            ui.PopID()
-            ui.PushID(7)
-            ui.Button('same')
-            ui.PopID()
+            PushID('a')
+            UIButton('same')
+            PopID()
+            PushID(7)
+            UIButton('same')
+            PopID()
 
-            ui.EndWindow()
+            EndWindow()
 
             -- A window that is not open is not declared open, and is closed all the same.
-            local visible, open = ui.BeginWindow('Hidden', false)
+            local visible, open = BeginWindow('Hidden', false)
             assert(visible == false and open == false)
-            ui.EndWindow()
+            EndWindow()
 
-            assert(ui.BeginWindow('Plain') == true)
-            ui.EndWindow()
+            assert(BeginWindow('Plain') == true)
+            EndWindow()
         )", "=widgets"));
 
         CheckBalanced();
@@ -270,16 +267,15 @@ static void CheckWorldPanel()
     BeginFrame();
 
     assert(VM::RunString(R"(
-        local ui = require('ui')
 
-        ui.BeginWorldPanel('world', {
+        BeginWorldPanel('world', {
             2, 0, 0, 0,
             0, 3, 0, 0,
             0, 0, 4, 0,
             0, 0, 0, 1,
-        }, { width = { sizing = ui.Sizing.Fixed, value = 10 } })
-        ui.Text('in the level')
-        ui.EndPanel()
+        }, { width = { sizing = Sizing.Fixed, value = 10 } })
+        Text('in the level')
+        EndPanel()
     )", "=world"));
 
     CheckBalanced();
@@ -304,7 +300,7 @@ int main(int argc, char** argv)
 
     Log::SetSink(CaptureLog);
 
-    // The UI comes up before the VM, and registers its ui module with a VM that has not started.
+    // The UI comes up before the VM, which runs the Lua of the UI when it starts.
     Module::Register(GetCoreModule());
     Module::Register(GetAssetModule());
     Module::Register(GetUIModule());
