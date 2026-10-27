@@ -25,7 +25,7 @@
 // loaded again.
 //
 // The modules that scripts require besides the scripts are registered by the modules
-// that provide them, with RegisterModule. The ecs module is one of them.
+// that provide them, with RegisterModule. The ecs and input modules are two of them.
 namespace VM
 {
     // Creates the Lua state and opens its libraries, the FFI and the JIT among them,
@@ -56,8 +56,9 @@ namespace VM
 
     // Makes a Lua module visible to require under a name, as the chunk of its source. The
     // module runs the first time it is required, and then keeps its value, as any module
-    // does. The VM has to be initialized, which the VM module does, before a module is
-    // registered.
+    // does. A module can be registered before the VM is initialized, which loads it as it
+    // starts, or after, which loads it at once. The VM keeps the name and the source until
+    // it shuts down, so they are string literals.
     void RegisterModule(std::string_view name, std::string_view source);
 }
 

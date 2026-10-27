@@ -37,11 +37,14 @@ target_include_directories(Platform
         ${CMAKE_CURRENT_SOURCE_DIR}/Private
 )
 
+# The platform registers the input module with the VM, which depends on the platform
+# through the assets: static libraries may depend on each other in a cycle.
 target_link_libraries(Platform
     PUBLIC 
         Rocket::Core
     PRIVATE
         glfw
+        Rocket::VM
 )
 
 set_target_properties(Platform PROPERTIES POSITION_INDEPENDENT_CODE ON)

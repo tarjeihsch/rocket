@@ -110,6 +110,23 @@ static int SearchScripts(lua_State* state)
     return 1;
 }
 
+// Makes a module of the VM's registry visible to require.
+static void PreloadModule(std::string_view name, std::string_view source)
+{
+    lua_State* state = g_vm_context.state;
+
+    // The chunk is named after the module, so its errors show where it is.
+    const std::string module(name);
+    const std::string chunk = "=" + module;
+
+    lua_getglobal(state, "package");
+    lua_getfield(state, -1, "preload");
+    luaL_loadbuffer(state, source.data(), source.size(), chunk.c_str());
+    lua_setfield(state, -2, module.c_str());
+
+    lua_pop(state, 2);
+}
+
 namespace VM
 {
     void Initialize()
@@ -140,6 +157,11 @@ namespace VM
         }
 
         lua_pop(context.state, 2);
+
+        for (const VMPreload& module : context.modules)
+        {
+            PreloadModule(module.name, module.source);
+        }
 
         RunString(BridgeSource, "=VM");
     }
@@ -218,18 +240,12 @@ namespace VM
 
     void RegisterModule(std::string_view name, std::string_view source)
     {
-        lua_State* state = g_vm_context.state;
+        g_vm_context.modules.push_back({ name, source });
 
-        // The chunk is named after the module, so its errors show where it is.
-        const std::string module(name);
-        const std::string chunk = "=" + module;
-
-        lua_getglobal(state, "package");
-        lua_getfield(state, -1, "preload");
-        luaL_loadbuffer(state, source.data(), source.size(), chunk.c_str());
-        lua_setfield(state, -2, module.c_str());
-
-        lua_pop(state, 2);
+        if (g_vm_context.state != nullptr)
+        {
+            PreloadModule(name, source);
+        }
     }
 }
 

@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <variant>
+#include <vector>
 
 #include <Archive.h>
 #include <AssetTypes.h>
@@ -87,10 +88,21 @@ struct VMScript
     std::string module;
 };
 
+// A Lua module a module of the engine registered with the VM. Both are string literals.
+struct VMPreload
+{
+    std::string_view name;
+    std::string_view source;
+};
+
 // The state of the VM. The VM functions run scripts against it. See VM.h.
 struct VMContext
 {
     lua_State* state = nullptr;
+
+    // The modules registered with the VM, which it preloads as it starts, or as they
+    // are registered when it has.
+    std::vector<VMPreload> modules;
 
     // The scripts the VM ran, by asset.
     std::unordered_map<AssetId, VMScript> scripts;
