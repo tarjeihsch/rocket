@@ -57,6 +57,12 @@ namespace Input::Internal
             g_key_hold_times[idx] = g_current_key_state_data[idx] ? g_key_hold_times[idx] + delta_time : 0.0f;
         }
 
+        // And so has a button.
+        for (size_t idx = 0; idx < g_button_hold_times.size(); ++idx)
+        {
+            g_button_hold_times[idx] = g_current_button_state_data[idx] ? g_button_hold_times[idx] + delta_time : 0.0f;
+        }
+
         g_delta_mouse_position = {};
         g_mouse_wheel_delta = 0.0f;
         g_text_input.clear();
