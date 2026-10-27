@@ -118,8 +118,10 @@ namespace RHI
             access = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
             break;
 
+        // A structure is read by the build of the one that holds it, as well as by the
+        // shaders that trace.
         case GPUAccessType::AccelerationStructureRead:
-            stage = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            stage = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
             access = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
             break;
 

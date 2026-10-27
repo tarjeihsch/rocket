@@ -538,12 +538,11 @@ struct Model
 
 // An instance of a model in the top level acceleration structure. The custom
 // index is read back from a hit by a shader, and has 24 bits.
-struct RaytracingInstance
+struct TopLevelInstance
 {
     Matrix4x4f transform;
     u64 model = 0;
     u32 custom_index = 0;
-    u8 mask = 0xFF;
 };
 
 // The top level acceleration structure of a frame: the buffer it is built in,

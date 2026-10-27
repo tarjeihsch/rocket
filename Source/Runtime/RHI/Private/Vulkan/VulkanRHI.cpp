@@ -228,92 +228,6 @@ namespace RHI
         }
     }
 
-    // The extensions that the physical device does not have.
-    static std::unordered_set<std::string_view> GetMissingExtensions(VkPhysicalDevice physical_device, const std::vector<const char*>& extensions)
-    {
-        uint32_t extension_count;
-        RHI::vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &extension_count, nullptr);
-
-        std::vector<VkExtensionProperties> device_extensions(extension_count);
-        RHI::vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &extension_count, device_extensions.data());
-
-        std::unordered_set<std::string_view> missing_extensions(extensions.begin(), extensions.end());
-
-        for (const VkExtensionProperties& extension : device_extensions)
-        {
-            missing_extensions.erase(extension.extensionName);
-        }
-
-        return missing_extensions;
-    }
-
-    // The geometry of an acceleration structure build as Vulkan takes it, which sizing
-    // the structure and building it both read.
-    struct VulkanAccelerationStructureBuildInfo
-    {
-        VulkanAccelerationStructureBuildInfo(const GPUAccelerationStructureBuildDesc& build_desc)
-        {
-            geometry_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-            geometry_info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-
-            if (build_desc.type == GPUAccelerationStructureType::TopLevel)
-            {
-                geometry_info.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-                geometry_info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
-
-                VkAccelerationStructureGeometryKHR geometry = {};
-                geometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-                geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
-                geometry.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
-                geometry.geometry.instances.data.deviceAddress = build_desc.instance_buffer->GetVirtualAddress() + build_desc.instance_offset;
-
-                geometries.push_back(geometry);
-                primitive_counts.push_back(build_desc.instance_count);
-            }
-            else
-            {
-                geometry_info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-                geometry_info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
-
-                for (uint32_t index = 0; index < build_desc.triangle_count; ++index)
-                {
-                    const GPUAccelerationStructureTriangles& triangles = build_desc.triangles[index];
-
-                    VkAccelerationStructureGeometryKHR geometry = {};
-                    geometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-                    geometry.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-                    geometry.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
-                    geometry.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
-                    geometry.geometry.triangles.vertexFormat = GetVkFormat(triangles.vertex_format);
-                    geometry.geometry.triangles.vertexData.deviceAddress = triangles.vertex_buffer->GetVirtualAddress() + triangles.vertex_offset;
-                    geometry.geometry.triangles.vertexStride = triangles.vertex_stride;
-                    geometry.geometry.triangles.maxVertex = triangles.vertex_count - 1;
-                    geometry.geometry.triangles.indexType = VK_INDEX_TYPE_UINT32;
-                    geometry.geometry.triangles.indexData.deviceAddress = triangles.index_buffer->GetVirtualAddress() + triangles.index_offset;
-
-                    geometries.push_back(geometry);
-                    primitive_counts.push_back(triangles.index_count / 3);
-                }
-            }
-
-            for (const uint32_t primitive_count : primitive_counts)
-            {
-                VkAccelerationStructureBuildRangeInfoKHR range = {};
-                range.primitiveCount = primitive_count;
-
-                ranges.push_back(range);
-            }
-
-            geometry_info.geometryCount = static_cast<uint32_t>(geometries.size());
-            geometry_info.pGeometries = geometries.data();
-        }
-
-        VkAccelerationStructureBuildGeometryInfoKHR geometry_info = {};
-        std::vector<VkAccelerationStructureGeometryKHR> geometries;
-        std::vector<uint32_t> primitive_counts;
-        std::vector<VkAccelerationStructureBuildRangeInfoKHR> ranges;
-    };
-
     VulkanGPUBuffer::~VulkanGPUBuffer()
     {
         vmaDestroyBuffer(g_memory_allocator, buffer, allocation);
@@ -327,6 +241,87 @@ namespace RHI
     void VulkanGPUAccelerationStructure::SetDebugName(const char* debug_name)
     {
         SetDebugNameInternal(VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, reinterpret_cast<uint64_t>(acceleration_structure), debug_name);
+    }
+
+    VulkanGPUAccelerationStructureBuilder::VulkanGPUAccelerationStructureBuilder(GPUAccelerationStructureType type)
+    {
+        build_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+        build_info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+
+        if (type == GPUAccelerationStructureType::TopLevel)
+        {
+            build_info.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+            build_info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
+
+            // The one geometry of a top level structure is its instances.
+            VkAccelerationStructureGeometryKHR geometry = {};
+            geometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+            geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+            geometry.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+
+            geometries.push_back(geometry);
+            primitive_counts.push_back(0);
+            ranges.push_back({});
+        }
+        else
+        {
+            build_info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+            build_info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+        }
+    }
+
+    void VulkanGPUAccelerationStructureBuilder::AddTriangles(const GPUAccelerationStructureTriangles& triangles)
+    {
+        VkAccelerationStructureGeometryKHR geometry = {};
+        geometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+        geometry.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+        geometry.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
+        geometry.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+        geometry.geometry.triangles.vertexFormat = GetVkFormat(triangles.vertex_format);
+        geometry.geometry.triangles.vertexData.deviceAddress = triangles.vertex_buffer->GetVirtualAddress() + triangles.vertex_offset;
+        geometry.geometry.triangles.vertexStride = triangles.vertex_stride;
+        geometry.geometry.triangles.maxVertex = triangles.vertex_count - 1;
+        geometry.geometry.triangles.indexType = VK_INDEX_TYPE_UINT32;
+        geometry.geometry.triangles.indexData.deviceAddress = triangles.index_buffer->GetVirtualAddress() + triangles.index_offset;
+
+        VkAccelerationStructureBuildRangeInfoKHR range = {};
+        range.primitiveCount = triangles.index_count / 3;
+
+        geometries.push_back(geometry);
+        primitive_counts.push_back(range.primitiveCount);
+        ranges.push_back(range);
+    }
+
+    void VulkanGPUAccelerationStructureBuilder::SetInstances(const GPUBuffer* instance_buffer, uint64_t offset, uint32_t count)
+    {
+        geometries[0].geometry.instances.data.deviceAddress = instance_buffer->GetVirtualAddress() + offset;
+        primitive_counts[0] = count;
+        ranges[0].primitiveCount = count;
+    }
+
+    GPUAccelerationStructureSizes VulkanGPUAccelerationStructureBuilder::GetSizes() const
+    {
+        const VkAccelerationStructureBuildGeometryInfoKHR info = GetBuildInfo();
+
+        VkAccelerationStructureBuildSizesInfoKHR build_sizes_info = {};
+        build_sizes_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
+
+        RHI::vkGetAccelerationStructureBuildSizesKHR(g_logical_device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, primitive_counts.data(), &build_sizes_info);
+
+        GPUAccelerationStructureSizes sizes = {};
+        sizes.structure_size = build_sizes_info.accelerationStructureSize;
+        sizes.scratch_size = build_sizes_info.buildScratchSize;
+
+        return sizes;
+    }
+
+    VkAccelerationStructureBuildGeometryInfoKHR VulkanGPUAccelerationStructureBuilder::GetBuildInfo() const
+    {
+        VkAccelerationStructureBuildGeometryInfoKHR info = build_info;
+        info.geometryCount = static_cast<uint32_t>(geometries.size());
+        info.pGeometries = geometries.data();
+
+        return info;
     }
 
     void VulkanGPUBuffer::SetDebugName(const char *debug_name)
@@ -752,12 +747,37 @@ namespace RHI
         sorted_physical_devices.insert(sorted_physical_devices.end(), integrated_physical_devices.begin(), integrated_physical_devices.end());
         sorted_physical_devices.insert(sorted_physical_devices.end(), virtual_physical_devices.begin(), virtual_physical_devices.end());
 
+        bool has_raytracing_extensions = false;
+
         for (VkPhysicalDevice physical_device : sorted_physical_devices)
         {
-            if (GetMissingExtensions(physical_device, physical_device_extensions).empty())
+            uint32_t extension_count;
+            RHI::vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &extension_count, nullptr);
+
+            std::vector<VkExtensionProperties> extensions(extension_count);
+            RHI::vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &extension_count, extensions.data());
+
+            std::unordered_set<std::string_view> required_extensions;
+            required_extensions.insert(physical_device_extensions.begin(), physical_device_extensions.end());
+
+            std::unordered_set<std::string_view> missing_raytracing_extensions;
+            missing_raytracing_extensions.insert(raytracing_extensions.begin(), raytracing_extensions.end());
+
+            for (const VkExtensionProperties& extension : extensions)
+            {
+                if (required_extensions.contains(extension.extensionName))
+                {
+                    required_extensions.erase(extension.extensionName);
+                }
+
+                missing_raytracing_extensions.erase(extension.extensionName);
+            }
+
+            if (required_extensions.empty())
             {
                 g_physical_device = physical_device;
-                
+                has_raytracing_extensions = missing_raytracing_extensions.empty();
+
                 break;
             }
         }
@@ -819,7 +839,7 @@ namespace RHI
         query_ray_query_features.pNext = &query_acceleration_structure_features;
 
         // The features of an extension are only queried on a device that has it.
-        if (GetMissingExtensions(g_physical_device, raytracing_extensions).empty())
+        if (has_raytracing_extensions)
         {
             VkPhysicalDeviceFeatures2 query_raytracing_features = {};
             query_raytracing_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -828,22 +848,7 @@ namespace RHI
             RHI::vkGetPhysicalDeviceFeatures2(g_physical_device, &query_raytracing_features);
         }
 
-        g_adapter.raytracing_support = query_acceleration_structure_features.accelerationStructure && query_ray_query_features.rayQuery;
-        g_adapter.bindless_acceleration_structure_support = g_adapter.raytracing_support && g_adapter.bindless_support && query_acceleration_structure_features.descriptorBindingAccelerationStructureUpdateAfterBind;
-
-        if (g_adapter.raytracing_support)
-        {
-            VkPhysicalDeviceAccelerationStructurePropertiesKHR acceleration_structure_properties = {};
-            acceleration_structure_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR;
-
-            VkPhysicalDeviceProperties2 query_properties = {};
-            query_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-            query_properties.pNext = &acceleration_structure_properties;
-
-            RHI::vkGetPhysicalDeviceProperties2(g_physical_device, &query_properties);
-
-            g_adapter.acceleration_structure_scratch_alignment = acceleration_structure_properties.minAccelerationStructureScratchOffsetAlignment;
-        }
+        g_adapter.raytracing_support = query_acceleration_structure_features.accelerationStructure && query_ray_query_features.rayQuery && g_adapter.bindless_support && query_acceleration_structure_features.descriptorBindingAccelerationStructureUpdateAfterBind;
 
         VkPhysicalDeviceVulkan12Features request_device_features_1_2 = {};
         request_device_features_1_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
@@ -871,7 +876,7 @@ namespace RHI
         VkPhysicalDeviceAccelerationStructureFeaturesKHR request_acceleration_structure_features = {};
         request_acceleration_structure_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
         request_acceleration_structure_features.accelerationStructure = VK_TRUE;
-        request_acceleration_structure_features.descriptorBindingAccelerationStructureUpdateAfterBind = g_adapter.bindless_acceleration_structure_support;
+        request_acceleration_structure_features.descriptorBindingAccelerationStructureUpdateAfterBind = VK_TRUE;
 
         VkPhysicalDeviceRayQueryFeaturesKHR request_ray_query_features = {};
         request_ray_query_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
@@ -1034,8 +1039,8 @@ namespace RHI
         std::fill(descriptor_binding_flags, descriptor_binding_flags + MAX_SHADER_BINDINGS, VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT);
 
         // The acceleration structures are the last binding, which only a device with
-        // them bindless has.
-        const uint32_t shader_binding_count = g_adapter.bindless_acceleration_structure_support ? MAX_SHADER_BINDINGS : MAX_SHADER_BINDINGS - 1;
+        // ray tracing has.
+        const uint32_t shader_binding_count = g_adapter.raytracing_support ? MAX_SHADER_BINDINGS : MAX_SHADER_BINDINGS - 1;
 
         VkDescriptorSetLayoutBindingFlagsCreateInfo descriptor_set_layout_binding_flags_create_info = {};
         descriptor_set_layout_binding_flags_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
@@ -1365,7 +1370,10 @@ namespace RHI
         memory_allocation_info.flags = GetAllocationFlags(buffer_desc.heap_type);
         SetMemoryPool(memory_allocation_info, buffer_desc.pool);
 
-        VkResult result = vmaCreateBuffer(g_memory_allocator, &buffer_create_info, &memory_allocation_info, &buffer->buffer, &buffer->allocation, nullptr);
+        // Scratch memory is a storage buffer, whose address has to be aligned.
+        const VkDeviceSize alignment = (buffer_desc.flags & GPUBufferFlag::Storage) ? ACCELERATION_STRUCTURE_SCRATCH_ALIGNMENT : 1;
+
+        VkResult result = vmaCreateBufferWithAlignment(g_memory_allocator, &buffer_create_info, &memory_allocation_info, alignment, &buffer->buffer, &buffer->allocation, nullptr);
         ensure(result == VK_SUCCESS);
 
         return buffer;
@@ -1879,20 +1887,9 @@ namespace RHI
         return memory_pool;
     }
 
-    GPUAccelerationStructureSizes VulkanRHI::GetAccelerationStructureSizes(const GPUAccelerationStructureBuildDesc& build_desc)
+    GPUAccelerationStructureBuilder* VulkanRHI::CreateAccelerationStructureBuilder(GPUAccelerationStructureType type)
     {
-        VulkanAccelerationStructureBuildInfo build_info(build_desc);
-
-        VkAccelerationStructureBuildSizesInfoKHR build_sizes_info = {};
-        build_sizes_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
-
-        RHI::vkGetAccelerationStructureBuildSizesKHR(g_logical_device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &build_info.geometry_info, build_info.primitive_counts.data(), &build_sizes_info);
-
-        GPUAccelerationStructureSizes sizes = {};
-        sizes.structure_size = build_sizes_info.accelerationStructureSize;
-        sizes.scratch_size = build_sizes_info.buildScratchSize;
-
-        return sizes;
+        return new VulkanGPUAccelerationStructureBuilder(type);
     }
 
     GPUAccelerationStructure* VulkanRHI::CreateAccelerationStructure(GPUAccelerationStructureType type, GPUBuffer* buffer)
@@ -1908,32 +1905,29 @@ namespace RHI
         VkResult result = RHI::vkCreateAccelerationStructureKHR(g_logical_device, &acceleration_structure_create_info, nullptr, &acceleration_structure->acceleration_structure);
         ensure(result == VK_SUCCESS);
 
+        VkAccelerationStructureDeviceAddressInfoKHR address_info = {};
+        address_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
+        address_info.accelerationStructure = acceleration_structure->acceleration_structure;
+
+        acceleration_structure->address = RHI::vkGetAccelerationStructureDeviceAddressKHR(g_logical_device, &address_info);
+
         return acceleration_structure;
     }
 
-    void VulkanRHI::WriteAccelerationStructureInstances(void* destination, const GPUAccelerationStructureInstance* instances, uint32_t instance_count)
+    void VulkanRHI::WriteAccelerationStructureInstance(void* destination, const GPUAccelerationStructureInstance& instance)
     {
         static_assert(sizeof(VkAccelerationStructureInstanceKHR) == ACCELERATION_STRUCTURE_INSTANCE_SIZE);
 
-        VkAccelerationStructureInstanceKHR* native_instances = static_cast<VkAccelerationStructureInstanceKHR*>(destination);
+        // Its bit fields would be read back from the destination, which is slow memory
+        // to read, so it is built apart and copied out whole.
+        VkAccelerationStructureInstanceKHR native_instance = {};
+        memcpy(native_instance.transform.matrix, instance.transform, sizeof(native_instance.transform.matrix));
+        native_instance.instanceCustomIndex = instance.custom_index;
+        native_instance.mask = 0xFF;
+        native_instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+        native_instance.accelerationStructureReference = static_cast<const VulkanGPUAccelerationStructure*>(instance.blas)->address;
 
-        for (uint32_t index = 0; index < instance_count; ++index)
-        {
-            const GPUAccelerationStructureInstance& instance = instances[index];
-
-            VkAccelerationStructureDeviceAddressInfoKHR address_info = {};
-            address_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
-            address_info.accelerationStructure = static_cast<const VulkanGPUAccelerationStructure*>(instance.blas)->acceleration_structure;
-
-            VkAccelerationStructureInstanceKHR native_instance = {};
-            memcpy(native_instance.transform.matrix, instance.transform, sizeof(native_instance.transform.matrix));
-            native_instance.instanceCustomIndex = instance.custom_index;
-            native_instance.mask = instance.mask;
-            native_instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
-            native_instance.accelerationStructureReference = RHI::vkGetAccelerationStructureDeviceAddressKHR(g_logical_device, &address_info);
-
-            native_instances[index] = native_instance;
-        }
+        memcpy(destination, &native_instance, sizeof(native_instance));
     }
 
     void VulkanRHI::SetTexture(uint32_t index, const GPUTexture* texture)
@@ -2328,14 +2322,16 @@ namespace RHI
         RHI::vkCmdPipelineBarrier2(command_buffer_data[CURRENT_FRAME], &dependency_info);
     }
 
-    void VulkanGPUCommandList::BuildAccelerationStructure(const GPUAccelerationStructureBuildDesc& build_desc, GPUAccelerationStructure* destination, GPUBuffer* scratch, uint64_t scratch_offset)
+    void VulkanGPUCommandList::BuildAccelerationStructure(const GPUAccelerationStructureBuilder* builder, GPUAccelerationStructure* destination, GPUBuffer* scratch)
     {
-        VulkanAccelerationStructureBuildInfo build_info(build_desc);
-        build_info.geometry_info.dstAccelerationStructure = static_cast<VulkanGPUAccelerationStructure*>(destination)->acceleration_structure;
-        build_info.geometry_info.scratchData.deviceAddress = scratch->GetVirtualAddress() + scratch_offset;
+        const VulkanGPUAccelerationStructureBuilder* vulkan_builder = static_cast<const VulkanGPUAccelerationStructureBuilder*>(builder);
 
-        const VkAccelerationStructureBuildRangeInfoKHR* range_data = build_info.ranges.data();
-        RHI::vkCmdBuildAccelerationStructuresKHR(command_buffer_data[CURRENT_FRAME], 1, &build_info.geometry_info, &range_data);
+        VkAccelerationStructureBuildGeometryInfoKHR build_info = vulkan_builder->GetBuildInfo();
+        build_info.dstAccelerationStructure = static_cast<VulkanGPUAccelerationStructure*>(destination)->acceleration_structure;
+        build_info.scratchData.deviceAddress = scratch->GetVirtualAddress();
+
+        const VkAccelerationStructureBuildRangeInfoKHR* ranges = vulkan_builder->ranges.data();
+        RHI::vkCmdBuildAccelerationStructuresKHR(command_buffer_data[CURRENT_FRAME], 1, &build_info, &ranges);
     }
 
     uint32_t VulkanGPUCommandList::BeginTimelineQuery()

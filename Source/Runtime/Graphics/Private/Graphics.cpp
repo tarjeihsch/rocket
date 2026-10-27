@@ -213,11 +213,9 @@ namespace
         // The textures of bitmaps.
         std::unique_ptr<RHI::GPUMemoryPool> textures;
 
-        // The acceleration structures, and the scratch memory they are built with.
+        // The acceleration structures.
         std::unique_ptr<RHI::GPUMemoryPool> acceleration_structures;
     };
-
-    MemoryPools s_memory_pools;
 
     struct FrameUpload
     {
@@ -226,8 +224,6 @@ namespace
         std::array<u64, RHI::CONCURRENT_FRAME_COUNT> offsets = {};
         u32 frame = InvalidResourceIndex;
     };
-
-    FrameUpload s_frame_upload;
 
     // A block of the upload ring and the copies that read it.
     struct Upload
@@ -298,8 +294,6 @@ namespace
         bool polling = false;
     };
 
-    UploadQueue s_upload_queue;
-
     struct GeometryPool
     {
         std::unique_ptr<RHI::GPUBuffer> vertex_buffer;
@@ -316,6 +310,9 @@ namespace
         u64 fence_value = 0;
     };
 
+    MemoryPools s_memory_pools;
+    FrameUpload s_frame_upload;
+    UploadQueue s_upload_queue;
     GeometryPool s_geometry_pool;
 
     // Moves a geometry buffer into a new one with room for the count past its
@@ -410,12 +407,14 @@ namespace
     std::unordered_map<u64, Model> s_models;
     std::unordered_map<u64, Font> s_fonts;
 
-    // The instances a top level structure is built from in a frame.
-    constexpr u32 MaxRaytracingInstances = 1u << 14;
+    // The instances a top level structure is built from in a frame, and the size of
+    // the slice of them each frame in flight writes.
+    constexpr u32 MaxTopLevelInstances = 1u << 14;
+    constexpr u64 TopLevelInstanceSliceSize = static_cast<u64>(MaxTopLevelInstances) * RHI::ACCELERATION_STRUCTURE_INSTANCE_SIZE;
 
     // An acceleration structure and the buffer it is built in, which it is destroyed
     // before.
-    struct AccelerationStructure
+    struct StructureStorage
     {
         std::unique_ptr<RHI::GPUBuffer> buffer;
         std::unique_ptr<RHI::GPUAccelerationStructure> structure;
@@ -423,25 +422,15 @@ namespace
         u64 scratch_size = 0;
     };
 
-    // The memory builds work in, from an offset that makes its address a multiple of
-    // the alignment the device asks for.
-    struct ScratchBuffer
-    {
-        std::unique_ptr<RHI::GPUBuffer> buffer;
-        u64 size = 0;
-        u64 offset = 0;
-    };
-
-    struct Raytracing
+    struct AccelerationStructures
     {
         // The bottom level structure of each model under its key, and the keys of the
         // ones the next frame builds.
-        std::unordered_map<u64, AccelerationStructure> bottom_levels;
+        std::unordered_map<u64, StructureStorage> bottom_levels;
         std::vector<u64> pending;
-        ScratchBuffer bottom_level_scratch;
 
-        AccelerationStructure top_level;
-        ScratchBuffer top_level_scratch;
+        StructureStorage top_level;
+        std::unique_ptr<RHI::GPUAccelerationStructureBuilder> top_level_builder;
         u32 top_level_index = InvalidResourceIndex;
 
         // The instances of the top level structure, a slice of them for each frame in
@@ -449,78 +438,55 @@ namespace
         std::unique_ptr<RHI::GPUBuffer> instance_buffer;
     };
 
-    Raytracing s_raytracing;
+    AccelerationStructures s_acceleration_structures;
 
-    // Replaces the scratch buffer with one of the size, once the GPU is done with it.
-    void ResizeScratchBuffer(ScratchBuffer& scratch, u64 size, const char* debug_name)
-    {
-        const u64 alignment = RHI::GetRHI()->GetAdapater().acceleration_structure_scratch_alignment;
-
-        RHI::GetRHI()->WaitIdle();
-
-        RHI::GPUBufferDesc desc = RHI::GPUBufferDesc::DefaultBuffer(size + alignment, RHI::GPUBufferFlag::Storage);
-        desc.pool = s_memory_pools.acceleration_structures.get();
-
-        scratch.buffer.reset(RHI::GetRHI()->CreateBuffer(desc));
-        scratch.buffer->SetDebugName(debug_name);
-
-        const u64 address = scratch.buffer->GetVirtualAddress();
-        scratch.size = size;
-        scratch.offset = ((address + alignment - 1) & ~(alignment - 1)) - address;
-    }
-
-    // Creates the buffer an acceleration structure of the size is built in.
-    void CreateAccelerationStructure(AccelerationStructure& acceleration_structure, RHI::GPUAccelerationStructureType type, const RHI::GPUAccelerationStructureSizes& sizes, const char* debug_name)
+    // Creates the buffer an acceleration structure of the sizes is built in.
+    StructureStorage CreateStructureStorage(RHI::GPUAccelerationStructureType type, const RHI::GPUAccelerationStructureSizes& sizes, const char* debug_name)
     {
         RHI::GPUBufferDesc desc = RHI::GPUBufferDesc::DefaultBuffer(sizes.structure_size, RHI::GPUBufferFlag::AccelerationStructure);
         desc.pool = s_memory_pools.acceleration_structures.get();
 
-        acceleration_structure.buffer.reset(RHI::GetRHI()->CreateBuffer(desc));
-        acceleration_structure.buffer->SetDebugName(debug_name);
+        StructureStorage storage;
+        storage.buffer.reset(RHI::GetRHI()->CreateBuffer(desc));
+        storage.buffer->SetDebugName(debug_name);
 
-        acceleration_structure.structure.reset(RHI::GetRHI()->CreateAccelerationStructure(type, acceleration_structure.buffer.get()));
-        acceleration_structure.structure->SetDebugName(debug_name);
+        storage.structure.reset(RHI::GetRHI()->CreateAccelerationStructure(type, storage.buffer.get()));
+        storage.structure->SetDebugName(debug_name);
 
-        acceleration_structure.scratch_size = sizes.scratch_size;
+        storage.scratch_size = sizes.scratch_size;
+
+        return storage;
     }
 
-    // The geometry of the model in the geometry pools, one for each submesh.
-    std::vector<RHI::GPUAccelerationStructureTriangles> GetModelTriangles(const Model& model)
+    // The builder of the geometry of the model in the geometry pools, one for each
+    // submesh. It holds the addresses of the pools, so it is made when it is used.
+    std::unique_ptr<RHI::GPUAccelerationStructureBuilder> CreateBottomLevelBuilder(const Model& model)
     {
-        std::vector<RHI::GPUAccelerationStructureTriangles> triangles;
-        triangles.reserve(model.submeshes.size());
+        std::unique_ptr<RHI::GPUAccelerationStructureBuilder> builder(RHI::GetRHI()->CreateAccelerationStructureBuilder(RHI::GPUAccelerationStructureType::BottomLevel));
 
         for (const Submesh& submesh : model.submeshes)
         {
-            RHI::GPUAccelerationStructureTriangles geometry;
-            geometry.vertex_buffer = s_geometry_pool.vertex_buffer.get();
-            geometry.vertex_offset = static_cast<u64>(model.vertex_offset) * sizeof(Vertex);
-            geometry.vertex_format = RHI::GPUFormat::RGB32_FLOAT;
-            geometry.vertex_stride = sizeof(Vertex);
-            geometry.vertex_count = model.vertex_count;
-            geometry.index_buffer = s_geometry_pool.index_buffer.get();
-            geometry.index_offset = static_cast<u64>(model.first_index + submesh.first_index) * sizeof(u32);
-            geometry.index_count = submesh.index_count;
+            RHI::GPUAccelerationStructureTriangles triangles;
+            triangles.vertex_buffer = s_geometry_pool.vertex_buffer.get();
+            triangles.vertex_offset = static_cast<u64>(model.vertex_offset) * sizeof(Vertex);
+            triangles.vertex_format = RHI::GPUFormat::RGB32_FLOAT;
+            triangles.vertex_stride = sizeof(Vertex);
+            triangles.vertex_count = model.vertex_count;
+            triangles.index_buffer = s_geometry_pool.index_buffer.get();
+            triangles.index_offset = static_cast<u64>(model.first_index + submesh.first_index) * sizeof(u32);
+            triangles.index_count = submesh.index_count;
 
-            triangles.push_back(geometry);
+            builder->AddTriangles(triangles);
         }
 
-        return triangles;
+        return builder;
     }
 
-    // Creates the bottom level structure of the model, which the next build pass
-    // builds.
+    // Creates the bottom level structure of the model, which the next frame builds.
     void CreateBottomLevel(u64 key)
     {
-        const std::vector<RHI::GPUAccelerationStructureTriangles> triangles = GetModelTriangles(s_models.at(key));
-
-        RHI::GPUAccelerationStructureBuildDesc build_desc;
-        build_desc.type = RHI::GPUAccelerationStructureType::BottomLevel;
-        build_desc.triangles = triangles.data();
-        build_desc.triangle_count = static_cast<u32>(triangles.size());
-
-        CreateAccelerationStructure(s_raytracing.bottom_levels[key], RHI::GPUAccelerationStructureType::BottomLevel, RHI::GetRHI()->GetAccelerationStructureSizes(build_desc), "BLAS");
-        s_raytracing.pending.push_back(key);
+        s_acceleration_structures.bottom_levels[key] = CreateStructureStorage(RHI::GPUAccelerationStructureType::BottomLevel, CreateBottomLevelBuilder(s_models.at(key))->GetSizes(), "BLAS");
+        s_acceleration_structures.pending.push_back(key);
     }
 
     enum class PassType : u8
@@ -1670,127 +1636,86 @@ void RenderGraph::AddCopyPass(
     state->passes.push_back(std::move(pass));
 }
 
-TopLevelAS RenderGraph::BuildTopLevelAS(std::span<const RaytracingInstance> instances)
+// Builds the bottom level structures of the models loaded since the last frame, one
+// after the other in the scratch memory of the largest.
+static void AddBottomLevelBuildPass(RenderGraph& graph)
 {
-    RHI::IRHI* rhi = RHI::GetRHI();
+    u64 scratch_size = 0;
 
-    ensure(instances.size() <= MaxRaytracingInstances);
-
-    constexpr u64 slice_size = static_cast<u64>(MaxRaytracingInstances) * RHI::ACCELERATION_STRUCTURE_INSTANCE_SIZE;
-
-    if (s_raytracing.instance_buffer == nullptr)
+    for (const u64 key : s_acceleration_structures.pending)
     {
-        RHI::GPUBufferDesc instance_buffer_desc = RHI::GPUBufferDesc::UploadBuffer(slice_size * RHI::CONCURRENT_FRAME_COUNT);
-        instance_buffer_desc.pool = s_memory_pools.upload.get();
-
-        s_raytracing.instance_buffer.reset(rhi->CreateBuffer(instance_buffer_desc));
-        s_raytracing.instance_buffer->SetDebugName("TLAS Instances");
-
-        RHI::GPUAccelerationStructureBuildDesc build_desc;
-        build_desc.type = RHI::GPUAccelerationStructureType::TopLevel;
-        build_desc.instance_buffer = s_raytracing.instance_buffer.get();
-        build_desc.instance_count = MaxRaytracingInstances;
-
-        const RHI::GPUAccelerationStructureSizes sizes = rhi->GetAccelerationStructureSizes(build_desc);
-
-        CreateAccelerationStructure(s_raytracing.top_level, RHI::GPUAccelerationStructureType::TopLevel, sizes, "TLAS");
-        ResizeScratchBuffer(s_raytracing.top_level_scratch, sizes.scratch_size, "TLAS Scratch");
-
-        s_raytracing.top_level_index = GetDescriptorRegistry().acceleration_structures.Allocate();
-        rhi->SetAccelerationStructure(s_raytracing.top_level_index, s_raytracing.top_level.structure.get());
+        scratch_size = (std::max)(scratch_size, s_acceleration_structures.bottom_levels.at(key).scratch_size);
     }
 
-    std::vector<RHI::GPUAccelerationStructureInstance> native_instances;
-    native_instances.reserve(instances.size());
+    const BufferHandle scratch = graph.CreateBuffer("BLAS Scratch", RHI::GPUBufferDesc::DefaultBuffer(scratch_size, RHI::GPUBufferFlag::Storage));
 
-    for (const RaytracingInstance& instance : instances)
+    const BufferUse buffer_uses[] =
     {
-        if (!s_raytracing.bottom_levels.contains(instance.model))
+        { scratch, RHI::GPUAccessType::AccelerationStructureBuild, ResourceUsage::Write }
+    };
+
+    PassDesc pass_desc;
+    pass_desc.info = { "Build BLAS", true };
+    pass_desc.buffers = buffer_uses;
+
+    graph.AddComputePass(pass_desc, [scratch](ComputePassContext& context)
+    {
+        RHI::GPUCommandList* command_list = context.GetCommandList();
+        RHI::GPUBuffer* scratch_buffer = context.GetBuffer(scratch);
+
+        for (const u64 key : s_acceleration_structures.pending)
         {
-            CreateBottomLevel(instance.model);
+            StructureStorage& bottom_level = s_acceleration_structures.bottom_levels.at(key);
+
+            command_list->BuildAccelerationStructure(CreateBottomLevelBuilder(s_models.at(key)).get(), bottom_level.structure.get(), scratch_buffer);
+
+            // The next build reuses the scratch memory, and the top level build and
+            // the passes that trace read the structure.
+            RHI::GPUBufferBarrier barriers[2];
+            barriers[0].buffer = scratch_buffer;
+            barriers[0].src_access = RHI::GPUAccessType::AccelerationStructureBuild;
+            barriers[0].dst_access = RHI::GPUAccessType::AccelerationStructureBuild;
+            barriers[1].buffer = bottom_level.buffer.get();
+            barriers[1].src_access = RHI::GPUAccessType::AccelerationStructureBuild;
+            barriers[1].dst_access = RHI::GPUAccessType::AccelerationStructureRead;
+
+            command_list->Barrier(barriers, 2, nullptr, 0);
         }
 
+        s_acceleration_structures.pending.clear();
+    });
+}
+
+TopLevelAS RenderGraph::BuildTopLevelAS(std::span<const TopLevelInstance> instances)
+{
+    ensure(instances.size() <= MaxTopLevelInstances);
+
+    if (!s_acceleration_structures.pending.empty())
+    {
+        AddBottomLevelBuildPass(*this);
+    }
+
+    const u64 instance_offset = static_cast<u64>(RHI::GetCurrentFrame()) * TopLevelInstanceSliceSize;
+    u8* destination = static_cast<u8*>(s_acceleration_structures.instance_buffer->Lock()) + instance_offset;
+
+    for (const TopLevelInstance& instance : instances)
+    {
         RHI::GPUAccelerationStructureInstance native_instance;
         native_instance.custom_index = instance.custom_index;
-        native_instance.mask = instance.mask;
-        native_instance.blas = s_raytracing.bottom_levels.at(instance.model).structure.get();
+        native_instance.blas = s_acceleration_structures.bottom_levels.at(instance.model).structure.get();
 
         // The matrix has its translation in the last row, and the native one in the
         // last column.
-        for (u32 row = 0; row < 3; ++row)
-        {
-            for (u32 column = 0; column < 4; ++column)
-            {
-                native_instance.transform[row][column] = instance.transform.Data[column][row];
-            }
-        }
+        memcpy(native_instance.transform, instance.transform.Transpose().Data, sizeof(native_instance.transform));
 
-        native_instances.push_back(native_instance);
+        RHI::GetRHI()->WriteAccelerationStructureInstance(destination, native_instance);
+        destination += RHI::ACCELERATION_STRUCTURE_INSTANCE_SIZE;
     }
 
-    if (!s_raytracing.pending.empty())
-    {
-        u64 scratch_size = 0;
+    s_acceleration_structures.instance_buffer->Unlock();
 
-        for (const u64 key : s_raytracing.pending)
-        {
-            scratch_size = (std::max)(scratch_size, s_raytracing.bottom_levels.at(key).scratch_size);
-        }
-
-        if (scratch_size > s_raytracing.bottom_level_scratch.size)
-        {
-            ResizeScratchBuffer(s_raytracing.bottom_level_scratch, (std::max)(scratch_size,s_raytracing.bottom_level_scratch.size + s_raytracing.bottom_level_scratch.size / 2), "BLAS Scratch");
-        }
-
-        PassDesc build_pass_desc;
-        build_pass_desc.info = { "Build BLAS", true };
-
-        AddComputePass(build_pass_desc, [](ComputePassContext& context)
-        {
-            RHI::GPUCommandList* command_list = context.GetCommandList();
-
-            for (const u64 key : s_raytracing.pending)
-            {
-                AccelerationStructure& bottom_level = s_raytracing.bottom_levels.at(key);
-                const std::vector<RHI::GPUAccelerationStructureTriangles> triangles = GetModelTriangles(s_models.at(key));
-
-                RHI::GPUAccelerationStructureBuildDesc build_desc;
-                build_desc.type = RHI::GPUAccelerationStructureType::BottomLevel;
-                build_desc.triangles = triangles.data();
-                build_desc.triangle_count = static_cast<u32>(triangles.size());
-
-                command_list->BuildAccelerationStructure(build_desc, bottom_level.structure.get(), s_raytracing.bottom_level_scratch.buffer.get(), s_raytracing.bottom_level_scratch.offset);
-
-                // The next build reuses the scratch memory, and the top level build and
-                // the passes that trace read the structure.
-                RHI::GPUBufferBarrier barriers[2];
-                barriers[0].buffer = s_raytracing.bottom_level_scratch.buffer.get();
-                barriers[0].src_access = RHI::GPUAccessType::AccelerationStructureBuild;
-                barriers[0].dst_access = RHI::GPUAccessType::AccelerationStructureBuild;
-                barriers[1].buffer = bottom_level.buffer.get();
-                barriers[1].src_access = RHI::GPUAccessType::AccelerationStructureBuild;
-                barriers[1].dst_access = RHI::GPUAccessType::General;
-
-                command_list->Barrier(barriers, 2, nullptr, 0);
-            }
-
-            s_raytracing.pending.clear();
-        });
-    }
-
-    const u64 slice_offset = static_cast<u64>(RHI::GetCurrentFrame()) * slice_size;
-
-    rhi->WriteAccelerationStructureInstances(static_cast<u8*>(s_raytracing.instance_buffer->Lock()) + slice_offset, native_instances.data(), static_cast<u32>(native_instances.size()));
-    s_raytracing.instance_buffer->Unlock();
-
-    RHI::GPUAccelerationStructureBuildDesc top_level_build_desc;
-    top_level_build_desc.type = RHI::GPUAccelerationStructureType::TopLevel;
-    top_level_build_desc.instance_buffer = s_raytracing.instance_buffer.get();
-    top_level_build_desc.instance_offset = slice_offset;
-    top_level_build_desc.instance_count = static_cast<u32>(native_instances.size());
-
-    const BufferHandle top_level = ImportBuffer("TLAS", s_raytracing.top_level.buffer.get(), RHI::GPUAccessType::AccelerationStructureRead, RHI::GPUAccessType::AccelerationStructureRead);
-    const BufferHandle scratch = ImportBuffer("TLAS Scratch", s_raytracing.top_level_scratch.buffer.get(), RHI::GPUAccessType::AccelerationStructureBuild, RHI::GPUAccessType::AccelerationStructureBuild);
+    const BufferHandle top_level = ImportBuffer("TLAS", s_acceleration_structures.top_level.buffer.get(), RHI::GPUAccessType::AccelerationStructureRead, RHI::GPUAccessType::AccelerationStructureRead);
+    const BufferHandle scratch = CreateBuffer("TLAS Scratch", RHI::GPUBufferDesc::DefaultBuffer(s_acceleration_structures.top_level.scratch_size, RHI::GPUBufferFlag::Storage));
 
     const BufferUse buffer_uses[] =
     {
@@ -1802,12 +1727,16 @@ TopLevelAS RenderGraph::BuildTopLevelAS(std::span<const RaytracingInstance> inst
     pass_desc.info = { "Build TLAS", false };
     pass_desc.buffers = buffer_uses;
 
-    AddComputePass(pass_desc, [top_level_build_desc](ComputePassContext& context)
+    const u32 instance_count = static_cast<u32>(instances.size());
+
+    AddComputePass(pass_desc, [scratch, instance_offset, instance_count](ComputePassContext& context)
     {
-        context.GetCommandList()->BuildAccelerationStructure(top_level_build_desc, s_raytracing.top_level.structure.get(), s_raytracing.top_level_scratch.buffer.get(), s_raytracing.top_level_scratch.offset);
+        s_acceleration_structures.top_level_builder->SetInstances(s_acceleration_structures.instance_buffer.get(), instance_offset, instance_count);
+
+        context.GetCommandList()->BuildAccelerationStructure(s_acceleration_structures.top_level_builder.get(), s_acceleration_structures.top_level.structure.get(), context.GetBuffer(scratch));
     });
 
-    return { top_level, s_raytracing.top_level_index };
+    return { top_level, s_acceleration_structures.top_level_index };
 }
 
 void RenderGraph::Execute()
@@ -2455,6 +2384,11 @@ static Task<void> LoadModel(u64 key, const Mesh& mesh, const BulkReader& bulk)
     UnloadModel(key);
 
     s_models.emplace(key, std::move(model));
+
+    if (RHI::GetRHI()->GetAdapater().raytracing_support)
+    {
+        CreateBottomLevel(key);
+    }
 }
 
 void UnloadModel(u64 key)
@@ -2467,8 +2401,8 @@ void UnloadModel(u64 key)
 
     RHI::GetRHI()->WaitIdle();
 
-    s_raytracing.bottom_levels.erase(key);
-    std::erase(s_raytracing.pending, key);
+    s_acceleration_structures.bottom_levels.erase(key);
+    std::erase(s_acceleration_structures.pending, key);
 
     s_geometry_pool.vertices.Free(existing->second.vertex_offset, existing->second.vertex_count);
     s_geometry_pool.indices.Free(existing->second.first_index, existing->second.index_count);
@@ -2501,7 +2435,7 @@ void ShutdownGraphics()
     delete s_frame_upload.buffer;
     s_upload_queue.ring_buffer->Unlock();
 
-    s_raytracing = Raytracing();
+    s_acceleration_structures = AccelerationStructures();
     s_models.clear();
     s_textures.clear();
 
@@ -2617,7 +2551,6 @@ public:
         s_memory_pools.upload.reset(RHI::GetRHI()->CreateMemoryPool(RHI::GPUMemoryPoolDesc::Dedicated(RHI::GPUHeapType::Upload)));
         s_memory_pools.geometry.reset(RHI::GetRHI()->CreateMemoryPool(RHI::GPUMemoryPoolDesc::Dedicated(RHI::GPUHeapType::Default)));
         s_memory_pools.textures.reset(RHI::GetRHI()->CreateMemoryPool(RHI::GPUMemoryPoolDesc::Blocks(RHI::GPUHeapType::Default)));
-        s_memory_pools.acceleration_structures.reset(RHI::GetRHI()->CreateMemoryPool(RHI::GPUMemoryPoolDesc::Blocks(RHI::GPUHeapType::Default)));
 
         RHI::GPUBufferDesc vertex_buffer_desc = RHI::GPUBufferDesc::DefaultBuffer(static_cast<u64>(VertexPoolCapacity) * sizeof(Vertex), RHI::GPUBufferFlag::Storage);
         vertex_buffer_desc.pool = s_memory_pools.geometry.get();
@@ -2647,6 +2580,25 @@ public:
         for (std::unique_ptr<RHI::GPUCommandList>& command_list : s_upload_queue.command_lists)
         {
             command_list.reset(RHI::GetRHI()->CreateCommandList({ RHI::GPUQueueFlag::Transfer }));
+        }
+
+        if (RHI::GetRHI()->GetAdapater().raytracing_support)
+        {
+            s_memory_pools.acceleration_structures.reset(RHI::GetRHI()->CreateMemoryPool(RHI::GPUMemoryPoolDesc::Blocks(RHI::GPUHeapType::Default)));
+
+            RHI::GPUBufferDesc instance_buffer_desc = RHI::GPUBufferDesc::UploadBuffer(TopLevelInstanceSliceSize * RHI::CONCURRENT_FRAME_COUNT);
+            instance_buffer_desc.pool = s_memory_pools.upload.get();
+
+            s_acceleration_structures.instance_buffer.reset(RHI::GetRHI()->CreateBuffer(instance_buffer_desc));
+            s_acceleration_structures.instance_buffer->SetDebugName("Top Level Instances");
+
+            s_acceleration_structures.top_level_builder.reset(RHI::GetRHI()->CreateAccelerationStructureBuilder(RHI::GPUAccelerationStructureType::TopLevel));
+            s_acceleration_structures.top_level_builder->SetInstances(s_acceleration_structures.instance_buffer.get(), 0, MaxTopLevelInstances);
+
+            s_acceleration_structures.top_level = CreateStructureStorage(RHI::GPUAccelerationStructureType::TopLevel, s_acceleration_structures.top_level_builder->GetSizes(), "TLAS");
+
+            s_acceleration_structures.top_level_index = GetDescriptorRegistry().acceleration_structures.Allocate();
+            RHI::GetRHI()->SetAccelerationStructure(s_acceleration_structures.top_level_index, s_acceleration_structures.top_level.structure.get());
         }
 
         // White leaves a material's factor as it is, and the flat normal points straight

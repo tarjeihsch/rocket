@@ -30,6 +30,25 @@ namespace RHI
         void SetDebugName(const char* debug_name) override;
 
         VkAccelerationStructureKHR  acceleration_structure  = nullptr;
+        uint64_t                    address                 = 0;
+    };
+
+    struct VulkanGPUAccelerationStructureBuilder : GPUAccelerationStructureBuilder
+    {
+        explicit VulkanGPUAccelerationStructureBuilder(GPUAccelerationStructureType type);
+
+        void AddTriangles(const GPUAccelerationStructureTriangles& triangles) override;
+        void SetInstances(const GPUBuffer* instance_buffer, uint64_t offset, uint32_t count) override;
+        GPUAccelerationStructureSizes GetSizes() const override;
+
+        // The info with the geometries of the builder, which sizing the structure and
+        // building it both take.
+        VkAccelerationStructureBuildGeometryInfoKHR GetBuildInfo() const;
+
+        VkAccelerationStructureBuildGeometryInfoKHR             build_info          = {};
+        std::vector<VkAccelerationStructureGeometryKHR>         geometries;
+        std::vector<uint32_t>                                   primitive_counts;
+        std::vector<VkAccelerationStructureBuildRangeInfoKHR>   ranges;
     };
 
     struct VulkanGPUTexture : GPUTexture
@@ -160,7 +179,7 @@ namespace RHI
         void CopyBufferToTexture(GPUBuffer* src, uint64_t src_offset, GPUTexture* dst, uint32_t width, uint32_t height, uint32_t mip, uint32_t layer) override;
         void CopyTextureToTexture(GPUTexture* src, GPUTexture* dst, uint32_t width, uint32_t height) override;
         void Barrier(const GPUBufferBarrier* buffer_barriers, uint32_t buffer_barrier_count, const GPUTextureBarrier* texture_barriers, uint32_t texture_barrier_count) override;
-        void BuildAccelerationStructure(const GPUAccelerationStructureBuildDesc& build_desc, GPUAccelerationStructure* destination, GPUBuffer* scratch, uint64_t scratch_offset) override;
+        void BuildAccelerationStructure(const GPUAccelerationStructureBuilder* builder, GPUAccelerationStructure* destination, GPUBuffer* scratch) override;
         uint32_t BeginTimelineQuery() override;
         uint32_t EndTimelineQuery() override;
         void BeginPipelineQuery() override;
@@ -193,9 +212,9 @@ namespace RHI
         GPUCommandList* CreateCommandList(const GPUCommandListDesc& desc) override;
         GPUFence* CreateFence() override;
         GPUMemoryPool* CreateMemoryPool(const GPUMemoryPoolDesc& desc) override;
-        GPUAccelerationStructureSizes GetAccelerationStructureSizes(const GPUAccelerationStructureBuildDesc& build_desc) override;
+        GPUAccelerationStructureBuilder* CreateAccelerationStructureBuilder(GPUAccelerationStructureType type) override;
         GPUAccelerationStructure* CreateAccelerationStructure(GPUAccelerationStructureType type, GPUBuffer* buffer) override;
-        void WriteAccelerationStructureInstances(void* destination, const GPUAccelerationStructureInstance* instances, uint32_t instance_count) override;
+        void WriteAccelerationStructureInstance(void* destination, const GPUAccelerationStructureInstance& instance) override;
 
         void SetTexture(uint32_t index, const GPUTexture* texture) override;
         void SetRWTexture(uint32_t index, const GPUTexture* texture, uint32_t mip) override;
