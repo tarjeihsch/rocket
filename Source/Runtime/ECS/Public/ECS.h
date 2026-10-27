@@ -1,0 +1,107 @@
+#pragma once
+
+#include <tuple>
+
+#include <Assertion.h>
+#include <ECSTypes.h>
+
+// The actors of the game and their components. An actor is an ID, and a component is a
+// value of a type that the actor has at most one of. There is one of each in the program,
+// and a component type exists once it is used: nothing is registered. What a type says of
+// itself, in its ComponentMetadata, decides whether it is in level images and in scripts.
+//
+// Scripts work on them through the ecs module, by the ComponentName of each component:
+//
+//     local ecs = require("ecs")
+//     local Transform = ecs.Component("transform")
+//
+//     local actor = ecs.AddActor()
+//     local transform = ecs.AddComponent(actor, Transform)
+//     transform.location.x = 5
+//
+//     for actor, transform in ecs.Each(Transform) do ... end
+//
+// AddActor returns nil when there are no more actors. AddComponent and GetComponent
+// return a pointer to the component, or nil, so a script writes the component by writing
+// the fields of the pointer. The pointer is good until a component of that type is
+// removed, or the ECS is cleared or loaded, so a script gets it where it uses it and does
+// not keep it across frames. The ID of a removed actor is given to the next actor that is
+// added. A component that is not named, or has no members, is not there to a script.
+namespace ECS
+{
+    // Adds an actor, the lowest ID that is free, or returns InvalidActorID when there
+    // are MAX_ACTORS of them.
+    ActorID AddActor();
+
+    // Takes the actor and its components away. An actor that is not live is left as it is.
+    void RemoveActor(ActorID actor);
+
+    bool IsValidActor(ActorID actor);
+    u32 GetActorCount();
+
+    // Takes every actor and component away.
+    void Clear();
+
+    // Writes the actors and the components that have a ComponentName as a level image, or
+    // reads one in their place. A load clears first, and calls OnCreate of what it read once
+    // all of it is in. It fails on an image of other components, or of other limits.
+    void Serialize(Archive& archive);
+
+    // The actor must be live, and must not have one already.
+    template<typename T>
+    T& AddComponent(ActorID actor, const T& component = {})
+    {
+        ComponentStorage& storage = g_components<T>.storage;
+
+        ensure(!storage.Contains(actor));
+
+        void* added = storage.Add(actor, &component);
+        ensure(added != nullptr);
+
+        return *static_cast<T*>(added);
+    }
+
+    // The actor must have one.
+    template<typename T>
+    void RemoveComponent(ActorID actor)
+    {
+        ensure(g_components<T>.storage.Remove(actor));
+    }
+
+    // The actor must have one.
+    template<typename T>
+    T& GetComponent(ActorID actor)
+    {
+        return *g_components<T>.Find(actor);
+    }
+
+    // The component of the actor, or nullptr.
+    template<typename T>
+    T* FindComponent(ActorID actor)
+    {
+        return g_components<T>.Find(actor);
+    }
+
+    // Calls the function with each actor that has all the components, and the components, in
+    // the order of the first one. A function can change what it is called with, but removing
+    // a component of the first type moves the one that was last.
+    template<typename... Components, typename Func>
+    void ForEach(Func&& func)
+    {
+        const ComponentStorage& first = g_components<std::tuple_element_t<0, std::tuple<Components...>>>.storage;
+
+        for (u32 index = 0; index < first.count; ++index)
+        {
+            const ActorID actor = first.actors[index];
+
+            if ((g_components<Components>.storage.Contains(actor) && ...))
+            {
+                func(actor, *g_components<Components>.Find(actor)...);
+            }
+        }
+    }
+}
+
+// Initializes the ecs module of the scripts, and clears the ECS as it shuts down. It runs
+// after the VM, which it is the bridge of.
+class IModule* GetECSModule();

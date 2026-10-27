@@ -7,14 +7,12 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <variant>
-#include <vector>
 
 #include <Archive.h>
 #include <AssetTypes.h>
 #include <BulkData.h>
 #include <CoreTypes.h>
 #include <Jobs/Task.h>
-#include <World.hpp>
 
 #include "VMMacros.h"
 
@@ -89,57 +87,10 @@ struct VMScript
     std::string module;
 };
 
-// What the bridge does with one component of a world. The registration of the component
-// makes these where the types of the world and of the component are known, and they take
-// the world as a void*, so worlds of any size are in one table. The bridge checks the
-// arguments, so these are only called with a live actor, and add, get and remove with
-// what they need to find: add with an actor that does not have the component, and
-// get and remove with one that does.
-struct VMComponent
-{
-    std::string name;
-    size_t size;
-
-    bool (*has)(void* world, ActorID actor);
-
-    // Adds a default component and returns it, or returns nullptr when the set is full.
-    void* (*add)(void* world, ActorID actor);
-
-    void* (*get)(void* world, ActorID actor);
-    void (*remove)(void* world, ActorID actor);
-
-    // The actors that have the component.
-    u32 (*count)(void* world);
-
-    // Writes the actors that have the component, up to the capacity, and returns how
-    // many it wrote.
-    u32 (*actors)(void* world, ActorID* actors, u32 capacity);
-};
-
-// A world scripts can work on, by the name they pick it with.
-struct VMWorld
-{
-    std::string name;
-    void* world;
-
-    ActorID (*add_actor)(void* world);
-    void (*remove_actor)(void* world, ActorID actor);
-    bool (*is_valid)(void* world, ActorID actor);
-    u32 (*actor_count)(void* world);
-
-    // The components scripts can use in the world. The index of a component here is
-    // the number the bridge names it with.
-    std::vector<VMComponent> components;
-};
-
 // The state of the VM. The VM functions run scripts against it. See VM.h.
 struct VMContext
 {
     lua_State* state = nullptr;
-
-    // The worlds scripts can work on. The index of a world here is the number the
-    // bridge names it with.
-    std::vector<VMWorld> worlds;
 
     // The scripts the VM ran, by asset.
     std::unordered_map<AssetId, VMScript> scripts;

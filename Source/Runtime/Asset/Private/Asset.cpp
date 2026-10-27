@@ -21,7 +21,6 @@
 #include <Log.h>
 #include <Module.h>
 #include <TickScheduler.h>
-#include <World.hpp>
 
 // The index of cooked assets ManifestEncoder.py writes next to them.
 static constexpr const char* ManifestPath = ASSET_DIR "Assets.manifest";
@@ -515,7 +514,6 @@ public:
         asset_manager.RegisterAsset<Bitmap>();
         asset_manager.RegisterAsset<Font>();
         asset_manager.RegisterAsset<Material>();
-        asset_manager.RegisterAsset<Level>();
         asset_manager.Mount();
 
         // After the coroutines of the loads have been pumped, so a reload does not

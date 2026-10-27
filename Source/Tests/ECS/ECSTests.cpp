@@ -1,0 +1,237 @@
+// The asserts are the test, so they must not compile away in a release build.
+#undef NDEBUG
+
+#include <assert.h>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include <ECS.h>
+
+// A component with hooks, which count their calls so the test sees when they are made.
+struct Counter
+{
+    int value;
+
+    inline static int created = 0;
+    inline static int destroyed = 0;
+};
+
+template<> struct ComponentMetadata<Counter>
+{
+    static constexpr std::string_view ComponentName = "counter";
+
+    static void OnCreate(ActorID, Counter&) { ++Counter::created; }
+    static void OnDestroy(ActorID, Counter&) { ++Counter::destroyed; }
+};
+
+// A component in level images, with nothing else to say.
+struct Position
+{
+    float x;
+    float y;
+};
+
+template<> struct ComponentMetadata<Position>
+{
+    static constexpr std::string_view ComponentName = "position";
+};
+
+// A component that says nothing: it is held in the same way, and stays out of level images.
+struct Health
+{
+    float health;
+};
+
+// A component whose set holds two.
+struct Pair
+{
+    int value;
+};
+
+template<> struct ComponentMetadata<Pair>
+{
+    static constexpr std::string_view ComponentName = "pair";
+    static constexpr u32 Capacity = 2;
+};
+
+static void CheckActors()
+{
+    ECS::Clear();
+
+    const ActorID a = ECS::AddActor();
+    const ActorID b = ECS::AddActor();
+    assert(a == 0 && b == 1);
+    assert(ECS::IsValidActor(a) && ECS::GetActorCount() == 2);
+    assert(!ECS::IsValidActor(2) && !ECS::IsValidActor(InvalidActorID));
+
+    // The ID of a removed actor goes to the next one.
+    ECS::RemoveActor(a);
+    assert(!ECS::IsValidActor(a) && ECS::GetActorCount() == 1);
+    assert(ECS::AddActor() == a);
+
+    // An actor that is not live is left as it is.
+    ECS::RemoveActor(InvalidActorID);
+    ECS::RemoveActor(2);
+    assert(ECS::GetActorCount() == 2);
+
+    for (u32 actor = 2; actor < MAX_ACTORS; ++actor)
+    {
+        assert(ECS::AddActor() == actor);
+    }
+
+    assert(ECS::AddActor() == InvalidActorID);
+    assert(ECS::GetActorCount() == MAX_ACTORS);
+
+    ECS::Clear();
+    assert(ECS::GetActorCount() == 0 && !ECS::IsValidActor(0));
+}
+
+static void CheckComponents()
+{
+    ECS::Clear();
+
+    const ActorID a = ECS::AddActor();
+    const ActorID b = ECS::AddActor();
+
+    ECS::AddComponent<Position>(a, { 1.0f, 2.0f });
+    ECS::AddComponent<Health>(a, { 5.0f });
+
+    assert(ECS::GetComponent<Position>(a).y == 2.0f);
+    assert(ECS::FindComponent<Health>(a)->health == 5.0f);
+    assert(ECS::FindComponent<Position>(b) == nullptr);
+    assert(ECS::FindComponent<Position>(InvalidActorID) == nullptr);
+
+    // A component given no value has the default.
+    ECS::AddComponent<Position>(b);
+    assert(ECS::GetComponent<Position>(b).x == 0.0f);
+
+    u32 visited = 0;
+
+    ECS::ForEach<Position, Health>([&](ActorID actor, Position& position, Health& health)
+    {
+        ++visited;
+        assert(actor == a && position.x == 1.0f && health.health == 5.0f);
+    });
+
+    assert(visited == 1);
+
+    // Removing a component moves the last one into its place, and loses nothing.
+    ECS::Clear();
+
+    ActorID actors[4];
+
+    for (u32 index = 0; index < 4; ++index)
+    {
+        actors[index] = ECS::AddActor();
+        ECS::AddComponent<Position>(actors[index], { static_cast<float>(index), 0.0f });
+    }
+
+    ECS::RemoveComponent<Position>(actors[0]);
+    assert(ECS::FindComponent<Position>(actors[0]) == nullptr);
+
+    visited = 0;
+
+    ECS::ForEach<Position>([&](ActorID actor, Position& position)
+    {
+        ++visited;
+        assert(position.x == static_cast<float>(actor));
+    });
+
+    assert(visited == 3);
+
+    // Removing an actor takes its components of every kind, those that are not in level
+    // images as well.
+    ECS::AddComponent<Health>(actors[1], { 2.0f });
+    ECS::RemoveActor(actors[1]);
+    assert(ECS::FindComponent<Position>(actors[1]) == nullptr && ECS::FindComponent<Health>(actors[1]) == nullptr);
+
+    // A set that is full takes no more.
+    ECS::Clear();
+
+    const Pair value = {};
+    ComponentStorage& pairs = g_components<Pair>.storage;
+    assert(pairs.Add(ECS::AddActor(), &value) != nullptr);
+    assert(pairs.Add(ECS::AddActor(), &value) != nullptr);
+    assert(pairs.Add(ECS::AddActor(), &value) == nullptr);
+}
+
+static void CheckHooks()
+{
+    ECS::Clear();
+    Counter::created = 0;
+    Counter::destroyed = 0;
+
+    const ActorID a = ECS::AddActor();
+    ECS::AddComponent<Counter>(a, { 7 });
+    assert(Counter::created == 1 && Counter::destroyed == 0);
+
+    ECS::RemoveComponent<Counter>(a);
+    assert(Counter::destroyed == 1);
+
+    ECS::AddComponent<Counter>(a);
+    ECS::RemoveActor(a);
+    assert(Counter::created == 2 && Counter::destroyed == 2);
+
+    ECS::AddComponent<Counter>(ECS::AddActor());
+    ECS::Clear();
+    assert(Counter::created == 3 && Counter::destroyed == 3);
+}
+
+static void CheckSerialize()
+{
+    ECS::Clear();
+
+    const ActorID a = ECS::AddActor();
+    const ActorID b = ECS::AddActor();
+    const ActorID c = ECS::AddActor();
+
+    ECS::AddComponent<Position>(a, { 1.0f, 2.0f });
+    ECS::AddComponent<Position>(c, { 3.0f, 4.0f });
+    ECS::AddComponent<Counter>(b, { 9 });
+    ECS::AddComponent<Health>(a, { 5.0f });
+
+    std::vector<u8> image;
+    MemoryWriter writer(image);
+    ECS::Serialize(writer);
+    assert(!writer.IsError());
+
+    // Something else is in the ECS when the image is loaded, which goes.
+    ECS::Clear();
+    ECS::AddComponent<Health>(ECS::AddActor(), { 1.0f });
+    Counter::created = 0;
+
+    MemoryReader reader(image);
+    ECS::Serialize(reader);
+    assert(!reader.IsError());
+
+    assert(ECS::GetActorCount() == 3);
+    assert(ECS::GetComponent<Position>(a).y == 2.0f && ECS::GetComponent<Position>(c).x == 3.0f);
+    assert(ECS::GetComponent<Counter>(b).value == 9);
+    assert(ECS::FindComponent<Position>(b) == nullptr);
+
+    // A component that is not in level images is not in them, and the load took it away.
+    assert(ECS::FindComponent<Health>(a) == nullptr);
+
+    // The hooks of what it loaded were called, once all of it was in.
+    assert(Counter::created == 1);
+
+    // The components work as they did, after a load.
+    ECS::RemoveComponent<Position>(a);
+    assert(ECS::GetComponent<Position>(c).x == 3.0f);
+
+    // An image that is cut short is refused.
+    MemoryReader truncated(std::span<const u8>(image.data(), 8));
+    ECS::Serialize(truncated);
+    assert(truncated.IsError());
+}
+
+int main()
+{
+    CheckActors();
+    CheckComponents();
+    CheckHooks();
+    CheckSerialize();
+
+    return 0;
+}

@@ -41,6 +41,7 @@ add_subdirectory(Source/Runtime/Graphics)
 add_subdirectory(Source/Runtime/Asset)
 add_subdirectory(Source/Runtime/Physics)
 add_subdirectory(Source/Runtime/VM)
+add_subdirectory(Source/Runtime/ECS)
 
 enable_testing()
 add_subdirectory(Source/Tests/Core)
@@ -52,11 +53,12 @@ add_test(NAME FrameAllocator COMMAND FrameAllocatorTest)
 add_test(NAME Task COMMAND TaskTest)
 add_test(NAME ParallelFor COMMAND ParallelForTest)
 
-add_subdirectory(Source/Tests/World)
-add_test(NAME World COMMAND WorldTest)
-
 add_subdirectory(Source/Tests/VM)
 add_test(NAME VM COMMAND VMTest)
+
+add_subdirectory(Source/Tests/ECS)
+add_test(NAME ECS COMMAND ECSTest)
+add_test(NAME ECSScript COMMAND ECSScriptTest)
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set_target_properties(glfw PROPERTIES FOLDER "ThirdParty/glfw")
@@ -70,6 +72,7 @@ set(ROCKET_EXPORT_LIBS
     Asset
     Physics
     VM
+    ECS
 )
 
 configure_package_config_file(

@@ -1,0 +1,177 @@
+#pragma once
+
+#include <cstddef>
+#include <span>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+#include <Archive.h>
+#include <CoreTypes.h>
+#include <Hash.h>
+
+#include "ComponentMetadata.h"
+#include "ECSMacros.h"
+
+using ActorID = u32;
+
+constexpr ActorID InvalidActorID = 0xFFFFFFFFu;
+
+template<typename T>
+concept ComponentHasOnCreate = requires(ActorID actor, T& component) { ComponentMetadata<T>::OnCreate(actor, component); };
+
+template<typename T>
+concept ComponentHasOnDestroy = requires(ActorID actor, T& component) { ComponentMetadata<T>::OnDestroy(actor, component); };
+
+// The sparse set of one component type: the components packed in a row, the actor of each,
+// and the position of each actor. Its operations are written once, for every type, so the
+// type only describes itself. The memory is the ComponentSet of the type's.
+struct ComponentStorage
+{
+    // The ComponentName of the type, or empty when it is not in level images.
+    std::string_view name;
+    u64 hash;
+
+    // The members scripts see, or none when it is not in scripts.
+    std::span<const ECSField> fields;
+
+    u32 stride;
+    u32 capacity;
+    u32 count;
+
+    std::byte* dense;
+    ActorID* actors;
+    u32* sparse;
+
+    // The value of a new component that is given none.
+    const std::byte* initial;
+
+    void (*on_create)(ActorID actor, void* component);
+    void (*on_destroy)(ActorID actor, void* component);
+
+    bool Contains(ActorID actor) const
+    {
+        return actor < MAX_ACTORS && sparse[actor] < count && actors[sparse[actor]] == actor;
+    }
+
+    // The component of the actor, or nullptr.
+    void* Get(ActorID actor) const
+    {
+        return Contains(actor) ? dense + sparse[actor] * stride : nullptr;
+    }
+
+    // Adds the actor with a copy of the value, and returns the component, or nullptr when
+    // the set is full. The actor must not have one.
+    void* Add(ActorID actor, const void* value);
+
+    // Takes the component away, and returns whether the actor had one.
+    bool Remove(ActorID actor);
+
+    // Takes all the components away.
+    void Clear();
+};
+
+namespace ECS
+{
+    // Adds the set to the table of the ones there are. Each set does it as the program starts.
+    void Attach(ComponentStorage& storage);
+}
+
+template<typename T>
+constexpr u32 GetComponentCapacity()
+{
+    if constexpr (requires { ComponentMetadata<T>::Capacity; })
+    {
+        return ComponentMetadata<T>::Capacity;
+    }
+    else
+    {
+        return DEFAULT_COMPONENT_CAPACITY;
+    }
+}
+
+// The memory of the sparse set of T, and the storage that works on it. It exists once T is
+// used anywhere, as g_components<T>, and attaches itself, so no one registers a component.
+// The memory is static and never constructed, so a set costs nothing until it is used.
+template<typename T>
+struct ComponentSet
+{
+    // The components are moved as bytes, and a hook is what lets one own something.
+    static_assert(std::is_trivially_copyable_v<T>);
+    static_assert(ComponentNamed<T> || !ComponentScriptable<T>, "A component with members needs a ComponentName");
+
+    static constexpr u32 Capacity = GetComponentCapacity<T>();
+
+    ComponentStorage storage;
+
+    alignas(T) std::byte dense[Capacity * sizeof(T)];
+    ActorID actors[Capacity];
+    u32 sparse[MAX_ACTORS];
+
+    ComponentSet()
+    {
+        static const T initial{};
+
+        storage =
+        {
+            .stride = sizeof(T),
+            .capacity = Capacity,
+            .dense = dense,
+            .actors = actors,
+            .sparse = sparse,
+            .initial = reinterpret_cast<const std::byte*>(&initial),
+        };
+
+        if constexpr (ComponentNamed<T>)
+        {
+            storage.name = ComponentMetadata<T>::ComponentName;
+            storage.hash = HashName(storage.name);
+        }
+
+        if constexpr (ComponentScriptable<T>)
+        {
+            static const std::vector<ECSField> fields = ECS::DescribeComponent<T>();
+            storage.fields = fields;
+        }
+
+        if constexpr (ComponentHasOnCreate<T>)
+        {
+            storage.on_create = [](ActorID actor, void* component) { ComponentMetadata<T>::OnCreate(actor, *static_cast<T*>(component)); };
+        }
+
+        if constexpr (ComponentHasOnDestroy<T>)
+        {
+            storage.on_destroy = [](ActorID actor, void* component) { ComponentMetadata<T>::OnDestroy(actor, *static_cast<T*>(component)); };
+        }
+
+        ECS::Attach(storage);
+    }
+
+    T* Find(ActorID actor)
+    {
+        return static_cast<T*>(storage.Get(actor));
+    }
+};
+
+template<typename T>
+inline ComponentSet<T> g_components;
+
+/**
+ * A cooked level: the image of the ECS that LevelEncoder.py writes. The asset stays as
+ * it was cooked; spawning it copies the image into the components with ECS::Serialize,
+ * which checks it against the components that are in level images.
+ */
+struct Level
+{
+    // 'LEVL' read as a little-endian u32: the header of a cooked level.
+    static constexpr u32 AssetMagic = 0x4C56454Cu;
+    static constexpr u32 AssetVersion = 3;
+
+    std::vector<u8> image;
+
+    friend Archive& operator<<(Archive& archive, Level& level)
+    {
+        archive << level.image;
+        return archive;
+    }
+};
