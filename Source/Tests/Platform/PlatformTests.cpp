@@ -328,11 +328,6 @@ static void CheckBadInput()
         -- A context that is not one of the engine's reads nothing.
         assert(not C.Input_IsKeyDown(input.Key.W, 9))
 
-        -- A group or an index with nothing in it.
-        local name = require('ffi').new('const char*[1]')
-        local value = require('ffi').new('uint32_t[1]')
-        assert(not C.Input_GetConstant(9, 0, name, value) and not C.Input_GetConstant(0, 1000, name, value))
-
         -- A name that is not there is an error of the script, not of the engine.
         assert(not pcall(input.IsKeyDown, input.Key.Nothing))
     )", "=bad"));

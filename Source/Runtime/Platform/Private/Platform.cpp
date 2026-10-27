@@ -1,6 +1,5 @@
 #include "Platform.h"
 
-#include <span>
 #include <string_view>
 
 #include <Input/Input.hpp>
@@ -42,71 +41,27 @@ static void TickInputPostUpdate(float delta_time)
     Input::Internal::PostUpdate(delta_time);
 }
 
-// The values of the enums of the input by the names scripts know them by, in the groups
-// that Input_GetConstant counts: the keys, the buttons, the modifiers and the contexts.
-struct InputConstant
-{
-    std::string_view name;
-    uint32_t value;
-};
-
-#define INPUT_KEY(name) { #name, static_cast<uint32_t>(Key::name) }
-
-static constexpr InputConstant Keys[] =
-{
-    INPUT_KEY(Unknown),
-    INPUT_KEY(A), INPUT_KEY(B), INPUT_KEY(C), INPUT_KEY(D), INPUT_KEY(E), INPUT_KEY(F), INPUT_KEY(G), INPUT_KEY(H), INPUT_KEY(I),
-    INPUT_KEY(J), INPUT_KEY(K), INPUT_KEY(L), INPUT_KEY(M), INPUT_KEY(N), INPUT_KEY(O), INPUT_KEY(P), INPUT_KEY(Q), INPUT_KEY(R),
-    INPUT_KEY(S), INPUT_KEY(T), INPUT_KEY(U), INPUT_KEY(V), INPUT_KEY(W), INPUT_KEY(X), INPUT_KEY(Y), INPUT_KEY(Z),
-    INPUT_KEY(Num0), INPUT_KEY(Num1), INPUT_KEY(Num2), INPUT_KEY(Num3), INPUT_KEY(Num4),
-    INPUT_KEY(Num5), INPUT_KEY(Num6), INPUT_KEY(Num7), INPUT_KEY(Num8), INPUT_KEY(Num9),
-    INPUT_KEY(Escape), INPUT_KEY(Enter), INPUT_KEY(Tab), INPUT_KEY(Backspace), INPUT_KEY(Space),
-    INPUT_KEY(Left), INPUT_KEY(Right), INPUT_KEY(Up), INPUT_KEY(Down),
-    INPUT_KEY(Insert), INPUT_KEY(Delete), INPUT_KEY(Home), INPUT_KEY(End), INPUT_KEY(PageUp), INPUT_KEY(PageDown),
-    INPUT_KEY(LeftShift), INPUT_KEY(RightShift), INPUT_KEY(LeftCtrl), INPUT_KEY(RightCtrl),
-    INPUT_KEY(LeftAlt), INPUT_KEY(RightAlt), INPUT_KEY(LeftMeta), INPUT_KEY(RightMeta),
-    INPUT_KEY(F1), INPUT_KEY(F2), INPUT_KEY(F3), INPUT_KEY(F4), INPUT_KEY(F5), INPUT_KEY(F6),
-    INPUT_KEY(F7), INPUT_KEY(F8), INPUT_KEY(F9), INPUT_KEY(F10), INPUT_KEY(F11), INPUT_KEY(F12),
-};
-
-#define INPUT_BUTTON(name) { #name, static_cast<uint32_t>(Button::name) }
-
-static constexpr InputConstant Buttons[] =
-{
-    INPUT_BUTTON(Unknown), INPUT_BUTTON(Left), INPUT_BUTTON(Middle), INPUT_BUTTON(Right), INPUT_BUTTON(X1), INPUT_BUTTON(X2),
-};
-
-#define INPUT_MODIFIER(name) { #name, static_cast<uint32_t>(Input::ModifierKey::name) }
-
-static constexpr InputConstant Modifiers[] =
-{
-    INPUT_MODIFIER(None), INPUT_MODIFIER(Ctrl), INPUT_MODIFIER(Shift), INPUT_MODIFIER(Alt),
-};
-
-#define INPUT_CONTEXT(name) { #name, static_cast<uint32_t>(Input::Context::name) }
-
-static constexpr InputConstant Contexts[] =
-{
-    INPUT_CONTEXT(UI), INPUT_CONTEXT(Game),
-};
-
-#undef INPUT_KEY
-#undef INPUT_BUTTON
-#undef INPUT_MODIFIER
-#undef INPUT_CONTEXT
-
-static constexpr std::span<const InputConstant> Groups[] = { Keys, Buttons, Modifiers, Contexts };
+// The enums of the input as the values in the Lua source below number them. The keys run from A to
+// Z, from Num0 to Num9 and from F1 to F12, so those are pinned by their ends.
+static_assert(u8(Key::Unknown) == 0 && u8(Key::A) == 1 && u8(Key::Z) == 26 && u8(Key::Num0) == 27 && u8(Key::Num9) == 36);
+static_assert(u8(Key::Escape) == 37 && u8(Key::Enter) == 38 && u8(Key::Tab) == 39 && u8(Key::Backspace) == 40 && u8(Key::Space) == 41);
+static_assert(u8(Key::Left) == 42 && u8(Key::Right) == 43 && u8(Key::Up) == 44 && u8(Key::Down) == 45);
+static_assert(u8(Key::Insert) == 46 && u8(Key::Delete) == 47 && u8(Key::Home) == 48 && u8(Key::End) == 49 && u8(Key::PageUp) == 50 && u8(Key::PageDown) == 51);
+static_assert(u8(Key::LeftShift) == 52 && u8(Key::RightShift) == 53 && u8(Key::LeftCtrl) == 54 && u8(Key::RightCtrl) == 55);
+static_assert(u8(Key::LeftAlt) == 56 && u8(Key::RightAlt) == 57 && u8(Key::LeftMeta) == 58 && u8(Key::RightMeta) == 59);
+static_assert(u8(Key::F1) == 60 && u8(Key::F12) == 71);
+static_assert(u8(Button::Unknown) == 0 && u8(Button::Left) == 1 && u8(Button::Middle) == 2 && u8(Button::Right) == 3 && u8(Button::X1) == 4 && u8(Button::X2) == 5);
+static_assert(u8(Input::ModifierKey::None) == 0 && u8(Input::ModifierKey::Ctrl) == 1 && u8(Input::ModifierKey::Shift) == 2 && u8(Input::ModifierKey::Alt) == 4);
+static_assert(u8(Input::Context::UI) == 0 && u8(Input::Context::Game) == 1);
 
 // The input module: the input of the frame, over the functions of the bridge. The module is
 // registered before the VM starts, so it declares its bridge to the FFI when require runs
-// it, and not when it registers. The constants are asked of the engine, so no number of an
-// enum is written twice.
+// it, and not when it registers.
 static constexpr std::string_view InputSource = R"lua(
 local ffi = require("ffi")
 local C = ffi.C
 
 ffi.cdef[[
-bool Input_GetConstant(uint32_t group, uint32_t index, const char** name, uint32_t* value);
 void Input_GetAxis2D(float* axis);
 void Input_GetAxis2DDelta(float* axis, uint32_t context);
 float Input_GetMouseWheelDelta(uint32_t context);
@@ -130,26 +85,33 @@ float Input_GetButtonHoldTime(uint32_t button, uint32_t context);
 
 local input = {}
 
--- The values of the enums of a group by name: the keys, the buttons, the modifiers and
--- the contexts are groups 0 to 3.
-local function constants(group)
-    local name = ffi.new("const char*[1]")
-    local value = ffi.new("uint32_t[1]")
+-- The values of an enum by name, from its names in the order of its enumerators.
+local function enum(names)
     local values = {}
-    local index = 0
 
-    while C.Input_GetConstant(group, index, name, value) do
-        values[ffi.string(name[0])] = value[0]
-        index = index + 1
+    for index, name in ipairs(names) do
+        values[name] = index - 1
     end
 
     return values
 end
 
-input.Key = constants(0)
-input.Button = constants(1)
-input.Modifier = constants(2)
-input.Context = constants(3)
+input.Key = enum({
+    "Unknown",
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+    "Num0", "Num1", "Num2", "Num3", "Num4", "Num5", "Num6", "Num7", "Num8", "Num9",
+    "Escape", "Enter", "Tab", "Backspace", "Space",
+    "Left", "Right", "Up", "Down",
+    "Insert", "Delete", "Home", "End", "PageUp", "PageDown",
+    "LeftShift", "RightShift", "LeftCtrl", "RightCtrl", "LeftAlt", "RightAlt", "LeftMeta", "RightMeta",
+    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+})
+
+input.Button = enum({ "Unknown", "Left", "Middle", "Right", "X1", "X2" })
+
+-- The modifiers are flags, which a set of them is made of with bit.bor.
+input.Modifier = { None = 0, Ctrl = 1, Shift = 2, Alt = 4 }
+input.Context = { UI = 0, Game = 1 }
 
 local Game = input.Context.Game
 local axis = ffi.new("float[2]")
@@ -259,23 +221,6 @@ static Input::Context ToContext(uint32_t context)
 // or a button that is not one of the enum is answered as one that is up.
 extern "C"
 {
-// Gives a name and the value of it at an index of a group, or false past the last one. The
-// names are string literals.
-INPUT_API bool Input_GetConstant(uint32_t group, uint32_t index, const char** name, uint32_t* value)
-{
-    if (group >= std::size(Groups) || index >= Groups[group].size())
-    {
-        return false;
-    }
-
-    const InputConstant& constant = Groups[group][index];
-
-    *name = constant.name.data();
-    *value = constant.value;
-
-    return true;
-}
-
 INPUT_API void Input_GetAxis2D(float* axis)
 {
     const Vector2 position = Input::GetAxis2D();
