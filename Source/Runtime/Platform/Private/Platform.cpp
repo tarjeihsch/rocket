@@ -7,16 +7,6 @@
 #include <TickScheduler.h>
 #include <VM.h>
 
-// Marks a function of the C bridge as exported from the executable, so that the FFI of
-// a script finds it by name in ffi.C.
-#ifndef INPUT_API
-#if defined(_WIN32)
-#define INPUT_API __declspec(dllexport)
-#else
-#define INPUT_API __attribute__((visibility("default")))
-#endif
-#endif
-
 void Platform::SetThreadName(const char* P_Thread_Name)
 {
 #if RK_PLATFORM_WINDOWS
@@ -54,151 +44,6 @@ static_assert(u8(Button::Unknown) == 0 && u8(Button::Left) == 1 && u8(Button::Mi
 static_assert(u8(Input::ModifierKey::None) == 0 && u8(Input::ModifierKey::Ctrl) == 1 && u8(Input::ModifierKey::Shift) == 2 && u8(Input::ModifierKey::Alt) == 4);
 static_assert(u8(Input::Context::UI) == 0 && u8(Input::Context::Game) == 1);
 
-// The input module: the input of the frame, over the functions of the bridge. The module is
-// registered before the VM starts, so it declares its bridge to the FFI when require runs
-// it, and not when it registers.
-static constexpr std::string_view InputSource = R"lua(
-local ffi = require("ffi")
-local C = ffi.C
-
-ffi.cdef[[
-void Input_GetAxis2D(float* axis);
-void Input_GetAxis2DDelta(float* axis, uint32_t context);
-float Input_GetMouseWheelDelta(uint32_t context);
-const char* Input_GetTextInput(uint32_t context);
-uint32_t Input_GetModifiers(uint32_t context);
-bool Input_IsModifierDown(uint32_t modifiers, uint32_t context);
-bool Input_IsKeyDown(uint32_t key, uint32_t context);
-bool Input_IsButtonDown(uint32_t button, uint32_t context);
-bool Input_IsKeyPressed(uint32_t key, uint32_t context);
-bool Input_IsButtonPressed(uint32_t button, uint32_t context);
-bool Input_IsKeyReleased(uint32_t key, uint32_t context);
-bool Input_IsButtonReleased(uint32_t button, uint32_t context);
-bool Input_IsKeyDownWith(uint32_t key, uint32_t modifiers, uint32_t context);
-bool Input_IsKeyPressedWith(uint32_t key, uint32_t modifiers, uint32_t context);
-bool Input_IsKeyReleasedWith(uint32_t key, uint32_t modifiers, uint32_t context);
-bool Input_IsKeyHeldFor(uint32_t key, float seconds, uint32_t context);
-float Input_GetKeyHoldTime(uint32_t key, uint32_t context);
-bool Input_IsButtonHeldFor(uint32_t button, float seconds, uint32_t context);
-float Input_GetButtonHoldTime(uint32_t button, uint32_t context);
-]]
-
-local input = {}
-
--- The values of an enum by name, from its names in the order of its enumerators.
-local function enum(names)
-    local values = {}
-
-    for index, name in ipairs(names) do
-        values[name] = index - 1
-    end
-
-    return values
-end
-
-input.Key = enum({
-    "Unknown",
-    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
-    "Num0", "Num1", "Num2", "Num3", "Num4", "Num5", "Num6", "Num7", "Num8", "Num9",
-    "Escape", "Enter", "Tab", "Backspace", "Space",
-    "Left", "Right", "Up", "Down",
-    "Insert", "Delete", "Home", "End", "PageUp", "PageDown",
-    "LeftShift", "RightShift", "LeftCtrl", "RightCtrl", "LeftAlt", "RightAlt", "LeftMeta", "RightMeta",
-    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
-})
-
-input.Button = enum({ "Unknown", "Left", "Middle", "Right", "X1", "X2" })
-
--- The modifiers are flags, which a set of them is made of with bit.bor.
-input.Modifier = { None = 0, Ctrl = 1, Shift = 2, Alt = 4 }
-input.Context = { UI = 0, Game = 1 }
-
-local Game = input.Context.Game
-local axis = ffi.new("float[2]")
-
-function input.GetAxis2D()
-    C.Input_GetAxis2D(axis)
-
-    return axis[0], axis[1]
-end
-
-function input.GetAxis2DDelta(context)
-    C.Input_GetAxis2DDelta(axis, context or Game)
-
-    return axis[0], axis[1]
-end
-
-function input.GetMouseWheelDelta(context)
-    return C.Input_GetMouseWheelDelta(context or Game)
-end
-
-function input.GetTextInput(context)
-    return ffi.string(C.Input_GetTextInput(context or Game))
-end
-
-function input.GetModifiers(context)
-    return C.Input_GetModifiers(context or Game)
-end
-
-function input.IsModifierDown(modifiers, context)
-    return C.Input_IsModifierDown(modifiers, context or Game)
-end
-
-function input.IsKeyDown(key, modifiers, context)
-    if modifiers == nil then
-        return C.Input_IsKeyDown(key, context or Game)
-    end
-
-    return C.Input_IsKeyDownWith(key, modifiers, context or Game)
-end
-
-function input.IsKeyPressed(key, modifiers, context)
-    if modifiers == nil then
-        return C.Input_IsKeyPressed(key, context or Game)
-    end
-
-    return C.Input_IsKeyPressedWith(key, modifiers, context or Game)
-end
-
-function input.IsKeyReleased(key, modifiers, context)
-    if modifiers == nil then
-        return C.Input_IsKeyReleased(key, context or Game)
-    end
-
-    return C.Input_IsKeyReleasedWith(key, modifiers, context or Game)
-end
-
-function input.IsButtonDown(button, context)
-    return C.Input_IsButtonDown(button, context or Game)
-end
-
-function input.IsButtonPressed(button, context)
-    return C.Input_IsButtonPressed(button, context or Game)
-end
-
-function input.IsButtonReleased(button, context)
-    return C.Input_IsButtonReleased(button, context or Game)
-end
-
-function input.IsKeyHeldFor(key, seconds, context)
-    return C.Input_IsKeyHeldFor(key, seconds, context or Game)
-end
-
-function input.GetKeyHoldTime(key, context)
-    return C.Input_GetKeyHoldTime(key, context or Game)
-end
-
-function input.IsButtonHeldFor(button, seconds, context)
-    return C.Input_IsButtonHeldFor(button, seconds, context or Game)
-end
-
-function input.GetButtonHoldTime(button, context)
-    return C.Input_GetButtonHoldTime(button, context or Game)
-end
-
-return input
-)lua";
-
 // A script names a key or a button by its number, which has to be one of the enum, the
 // last of which these name, or the arrays that hold their state would be read past the end.
 static bool IsKey(uint32_t key)
@@ -216,9 +61,8 @@ static Input::Context ToContext(uint32_t context)
     return static_cast<Input::Context>(context);
 }
 
-// The C bridge of the input module. Its functions are only named by the Lua source above, so
-// they are declared there and not in a header, and they are exported to the FFI by name. A key
-// or a button that is not one of the enum is answered as one that is up.
+// The C bridge of the input module, declared in Platform.h. A key or a button that is not one
+// of the enum is answered as one that is up.
 extern "C"
 {
 INPUT_API void Input_GetAxis2D(float* axis)
@@ -336,10 +180,6 @@ public:
     void Init() override
     {
         Application::Get().Initialize();
-
-        // The input module is the chunk preloaded under its name, which require runs once.
-        // The VM comes up after the platform, and loads it as it does.
-        VM::RegisterModule("input", InputSource);
 
         // The platform owns the queue, so it is pumped before anything reads the frame.
         TickScheduler::Register(TickScheduler::Stage::PreSimulation, 0, "PumpMessages", TickPumpMessages);

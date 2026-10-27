@@ -168,21 +168,20 @@ static void CheckActors()
     ResetECS();
 
     assert(VM::RunString(R"(
-        local ecs = require('ecs')
 
-        local a, b = ecs.AddActor(), ecs.AddActor()
+        local a, b = AddActor(), AddActor()
         assert(a == 0 and b == 1)
-        assert(ecs.IsValidActor(a) and ecs.GetActorCount() == 2)
-        assert(not ecs.IsValidActor(2))
+        assert(IsValidActor(a) and GetActorCount() == 2)
+        assert(not IsValidActor(2))
 
         -- The ID of a removed actor goes to the next one.
-        ecs.RemoveActor(a)
-        assert(not ecs.IsValidActor(a) and ecs.GetActorCount() == 1)
-        assert(ecs.AddActor() == a)
+        RemoveActor(a)
+        assert(not IsValidActor(a) and GetActorCount() == 1)
+        assert(AddActor() == a)
 
-        for i = 3, 10000 do assert(ecs.AddActor() ~= nil) end
-        assert(ecs.AddActor() == nil)
-        assert(ecs.GetActorCount() == 10000)
+        for i = 3, 10000 do assert(AddActor() ~= nil) end
+        assert(AddActor() == nil)
+        assert(GetActorCount() == 10000)
 
         -- The math types of the components are what the engine has.
         local ffi = require('ffi')
@@ -197,12 +196,11 @@ static void CheckComponentNames()
     ResetECS();
 
     assert(VM::RunString(R"(
-        local ecs = require('ecs')
 
-        assert(ecs.Component('body') == ecs.Component('body'))
-        assert(not pcall(ecs.Component, 'missing'))
-        assert(not pcall(ecs.Component, nil))
-        assert(not pcall(ecs.Component, 'hidden'))
+        assert(Component('body') == Component('body'))
+        assert(not pcall(Component, 'missing'))
+        assert(not pcall(Component, nil))
+        assert(not pcall(Component, 'hidden'))
     )", "=names"));
 }
 
@@ -212,25 +210,24 @@ static void CheckComponentData()
     ResetECS();
 
     assert(VM::RunString(R"(
-        local ecs = require('ecs')
-        local Body = ecs.Component('body')
+        local Body = Component('body')
 
-        local actor = ecs.AddActor()
-        local body = ecs.AddComponent(actor, Body)
+        local actor = AddActor()
+        local body = AddComponent(actor, Body)
 
         -- A new component has its default value.
         assert(body.x == 0 and body.flags == 0)
 
         body.x = 1.5
         body.flags = 7
-        assert(ecs.GetComponent(actor, Body).x == 1.5)
+        assert(GetComponent(actor, Body).x == 1.5)
     )", "=data"));
 
     TestBody& body = ECS::GetComponent<TestBody>(0);
     assert(body.x == 1.5f && body.flags == 7);
 
     body.y = 2.5f;
-    assert(VM::RunString("assert(require('ecs').GetComponent(0, 'body').y == 2.5)", "=read"));
+    assert(VM::RunString("assert(GetComponent(0, 'body').y == 2.5)", "=read"));
 }
 
 // The members of the math types are written from a script, and read by the ECS.
@@ -239,16 +236,15 @@ static void CheckTransform()
     ResetECS();
 
     assert(VM::RunString(R"(
-        local ecs = require('ecs')
-        local Transform = ecs.Component('transform')
+        local Transform = Component('transform')
 
-        local actor = ecs.AddActor()
-        local transform = ecs.AddComponent(actor, Transform)
+        local actor = AddActor()
+        local transform = AddComponent(actor, Transform)
 
         transform.location.x = 1
         transform.rotation.w = 0.5
         transform.scale.z = 3
-        assert(ecs.GetComponent(actor, Transform).scale.z == 3)
+        assert(GetComponent(actor, Transform).scale.z == 3)
     )", "=transform"));
 
     const TestTransform& transform = ECS::GetComponent<TestTransform>(0);
@@ -262,9 +258,8 @@ static void CheckLight()
     ResetECS();
 
     assert(VM::RunString(R"(
-        local ecs = require('ecs')
 
-        local light = ecs.AddComponent(ecs.AddActor(), 'light')
+        local light = AddComponent(AddActor(), 'light')
         light.kind = 1
         light.color.y = 0.5
         light.intensity = 200
@@ -280,10 +275,9 @@ static void CheckHiddenComponents()
     ResetECS();
 
     assert(VM::RunString(R"(
-        local ecs = require('ecs')
         local C = require('ffi').C
 
-        local actor = ecs.AddActor()
+        local actor = AddActor()
         local added = 0
 
         for component = 0, 40 do
@@ -304,34 +298,33 @@ static void CheckAddAndRemove()
     ResetECS();
 
     assert(VM::RunString(R"(
-        local ecs = require('ecs')
-        local Body, Tag = ecs.Component('body'), ecs.Component('tag')
+        local Body, Tag = Component('body'), Component('tag')
 
-        local a, b = ecs.AddActor(), ecs.AddActor()
-        ecs.AddComponent(a, Body)
-        ecs.AddComponent(b, Body)
-        ecs.AddComponent(a, Tag)
+        local a, b = AddActor(), AddActor()
+        AddComponent(a, Body)
+        AddComponent(b, Body)
+        AddComponent(a, Tag)
 
         -- An actor has one of a kind.
-        assert(ecs.AddComponent(a, Body) == nil)
+        assert(AddComponent(a, Body) == nil)
 
-        assert(ecs.RemoveComponent(a, Body) == true)
-        assert(not ecs.HasComponent(a, Body) and ecs.GetComponent(a, Body) == nil)
-        assert(ecs.RemoveComponent(a, Body) == false)
-        assert(ecs.RemoveComponent(b, Tag) == false)
-        assert(ecs.HasComponent(a, Tag) and ecs.HasComponent(b, Body))
+        assert(RemoveComponent(a, Body) == true)
+        assert(not HasComponent(a, Body) and GetComponent(a, Body) == nil)
+        assert(RemoveComponent(a, Body) == false)
+        assert(RemoveComponent(b, Tag) == false)
+        assert(HasComponent(a, Tag) and HasComponent(b, Body))
 
         -- Removing an actor takes its components with it.
-        ecs.RemoveActor(b)
-        assert(not ecs.IsValidActor(b) and ecs.GetActorCount() == 1)
-        assert(ecs.GetComponent(b, Body) == nil and not ecs.HasComponent(b, Body))
-        assert(ecs.GetComponentCount(Body) == 0 and ecs.GetComponentCount(Tag) == 1)
+        RemoveActor(b)
+        assert(not IsValidActor(b) and GetActorCount() == 1)
+        assert(GetComponent(b, Body) == nil and not HasComponent(b, Body))
+        assert(GetComponentCount(Body) == 0 and GetComponentCount(Tag) == 1)
 
         -- The ID goes to the next actor, which starts with no components.
-        local c = ecs.AddActor()
-        assert(c == b and not ecs.HasComponent(c, Body))
-        assert(ecs.AddComponent(c, Body).flags == 0)
-        assert(ecs.GetComponentCount(Body) == 1)
+        local c = AddActor()
+        assert(c == b and not HasComponent(c, Body))
+        assert(AddComponent(c, Body).flags == 0)
+        assert(GetComponentCount(Body) == 1)
     )", "=remove"));
 
     // The ECS released the body of the removed component, and the one of the removed actor.
@@ -341,9 +334,9 @@ static void CheckAddAndRemove()
     assert(ECS::FindComponent<TestTag>(0) != nullptr && ECS::FindComponent<TestTag>(1) == nullptr);
 
     // A removed actor is not counted by a script.
-    assert(VM::RunString("require('ecs').RemoveActor(1)", "=actor"));
+    assert(VM::RunString("RemoveActor(1)", "=actor"));
     assert(TestBody::destroys == 3);
-    assert(VM::RunString("assert(require('ecs').GetComponentCount('body') == 0)", "=count"));
+    assert(VM::RunString("assert(GetComponentCount('body') == 0)", "=count"));
 }
 
 // A set holds as many as its metadata says.
@@ -352,17 +345,16 @@ static void CheckCapacity()
     ResetECS();
 
     assert(VM::RunString(R"(
-        local ecs = require('ecs')
-        local Tiny = ecs.Component('tiny')
+        local Tiny = Component('tiny')
 
         local actors = {}
-        for i = 1, 5 do actors[i] = ecs.AddActor() end
+        for i = 1, 5 do actors[i] = AddActor() end
 
-        for i = 1, 4 do assert(ecs.AddComponent(actors[i], Tiny) ~= nil) end
-        assert(ecs.AddComponent(actors[5], Tiny) == nil)
+        for i = 1, 4 do assert(AddComponent(actors[i], Tiny) ~= nil) end
+        assert(AddComponent(actors[5], Tiny) == nil)
 
-        ecs.RemoveComponent(actors[1], Tiny)
-        assert(ecs.AddComponent(actors[5], Tiny) ~= nil)
+        RemoveComponent(actors[1], Tiny)
+        assert(AddComponent(actors[5], Tiny) ~= nil)
     )", "=capacity"));
 
     assert(ECS::FindComponent<TestTiny>(0) == nullptr && ECS::FindComponent<TestTiny>(4) != nullptr);
@@ -374,28 +366,27 @@ static void CheckBadInput()
     ResetECS();
 
     assert(VM::RunString(R"(
-        local ecs = require('ecs')
-        local Body = ecs.Component('body')
+        local Body = Component('body')
 
-        local actor = ecs.AddActor()
-        ecs.AddComponent(actor, Body)
+        local actor = AddActor()
+        AddComponent(actor, Body)
 
         for _, bad in ipairs({ 10000, 16000, 99999999, 0xFFFFFFFF, 4294967295 }) do
-            assert(not ecs.IsValidActor(bad))
-            assert(ecs.GetComponent(bad, Body) == nil)
-            assert(ecs.AddComponent(bad, Body) == nil)
-            assert(not ecs.HasComponent(bad, Body))
-            assert(not ecs.RemoveComponent(bad, Body))
-            ecs.RemoveActor(bad)
+            assert(not IsValidActor(bad))
+            assert(GetComponent(bad, Body) == nil)
+            assert(AddComponent(bad, Body) == nil)
+            assert(not HasComponent(bad, Body))
+            assert(not RemoveComponent(bad, Body))
+            RemoveActor(bad)
         end
 
         -- An actor that was never added, or was removed.
-        assert(not ecs.IsValidActor(5) and ecs.GetComponent(5, Body) == nil)
-        ecs.RemoveActor(actor)
-        ecs.RemoveActor(actor)
-        assert(ecs.GetComponent(actor, Body) == nil and ecs.AddComponent(actor, Body) == nil)
+        assert(not IsValidActor(5) and GetComponent(5, Body) == nil)
+        RemoveActor(actor)
+        RemoveActor(actor)
+        assert(GetComponent(actor, Body) == nil and AddComponent(actor, Body) == nil)
 
-        assert(ecs.GetActorCount() == 0)
+        assert(GetActorCount() == 0)
 
         -- A component the bridge does not know answers nothing.
         local C = require('ffi').C
@@ -413,68 +404,66 @@ static void CheckEach()
     ResetECS();
 
     assert(VM::RunString(R"(
-        local ecs = require('ecs')
-        local Body, Tag = ecs.Component('body'), ecs.Component('tag')
+        local Body, Tag = Component('body'), Component('tag')
 
         -- Actors 0 to 4 have a body, and 0, 2 and 4 a tag.
         local actors = {}
         for i = 1, 5 do
-            actors[i] = ecs.AddActor()
-            ecs.AddComponent(actors[i], Body).flags = i
+            actors[i] = AddActor()
+            AddComponent(actors[i], Body).flags = i
         end
-        for i = 1, 5, 2 do ecs.AddComponent(actors[i], Tag) end
+        for i = 1, 5, 2 do AddComponent(actors[i], Tag) end
 
         local seen = 0
-        for actor, body in ecs.Each(Body) do
+        for actor, body in Each(Body) do
             seen = seen + 1
             assert(body.flags == actor + 1)
         end
         assert(seen == 5)
 
         local both = {}
-        for actor, body, tag in ecs.Each(Body, 'tag') do
+        for actor, body, tag in Each(Body, 'tag') do
             assert(body ~= nil and tag ~= nil)
             both[#both + 1] = actor
         end
         table.sort(both)
         assert(table.concat(both, ',') == '0,2,4')
 
-        assert(not pcall(ecs.Each))
-        for _ in ecs.Each(ecs.Component('tiny')) do error('no actor has one') end
+        assert(not pcall(Each))
+        for _ in Each(Component('tiny')) do error('no actor has one') end
 
         -- The loop removes the component of an actor and an actor it has not reached.
         local visited = {}
-        for actor in ecs.Each(Body) do
+        for actor in Each(Body) do
             visited[#visited + 1] = actor
             if actor == 0 then
-                ecs.RemoveComponent(actors[3], Body)
-                ecs.RemoveActor(actors[4])
+                RemoveComponent(actors[3], Body)
+                RemoveActor(actors[4])
             end
         end
         assert(table.concat(visited, ',') == '0,1,4')
 
         -- The loop adds actors, which it does not reach.
-        local count = ecs.GetComponentCount(Body)
+        local count = GetComponentCount(Body)
         local reached = 0
-        for actor in ecs.Each(Body) do
+        for actor in Each(Body) do
             reached = reached + 1
-            ecs.AddComponent(ecs.AddActor(), Body)
+            AddComponent(AddActor(), Body)
         end
-        assert(reached == count and ecs.GetComponentCount(Body) == count * 2)
+        assert(reached == count and GetComponentCount(Body) == count * 2)
     )", "=each"));
 }
 
 // Clearing the ECS leaves nothing for a script to find.
 static void CheckClear()
 {
-    assert(VM::RunString("assert(require('ecs').GetActorCount() > 0)", "=before"));
+    assert(VM::RunString("assert(GetActorCount() > 0)", "=before"));
 
     ECS::Clear();
 
     assert(VM::RunString(R"(
-        local ecs = require('ecs')
-        assert(ecs.GetActorCount() == 0 and ecs.GetComponentCount('body') == 0)
-        assert(not ecs.IsValidActor(0))
+        assert(GetActorCount() == 0 and GetComponentCount('body') == 0)
+        assert(not IsValidActor(0))
     )", "=after"));
 }
 

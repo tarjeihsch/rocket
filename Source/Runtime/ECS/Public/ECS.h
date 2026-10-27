@@ -10,16 +10,15 @@
 // and a component type exists once it is used: nothing is registered. What a type says of
 // itself, in its ComponentMetadata, decides whether it is in level images and in scripts.
 //
-// Scripts work on them through the ecs module, by the ComponentName of each component:
+// Scripts work on them through globals, by the ComponentName of each component:
 //
-//     local ecs = require("ecs")
-//     local Transform = ecs.Component("transform")
+//     local Transform = Component("transform")
 //
-//     local actor = ecs.AddActor()
-//     local transform = ecs.AddComponent(actor, Transform)
+//     local actor = AddActor()
+//     local transform = AddComponent(actor, Transform)
 //     transform.location.x = 5
 //
-//     for actor, transform in ecs.Each(Transform) do ... end
+//     for actor, transform in Each(Transform) do ... end
 //
 // AddActor returns nil when there are no more actors. AddComponent and GetComponent
 // return a pointer to the component, or nil, so a script writes the component by writing
@@ -105,3 +104,32 @@ namespace ECS
 // Initializes the ecs module of the scripts, and clears the ECS as it shuts down. It runs
 // after the VM, which it is the bridge of.
 class IModule* GetECSModule();
+
+// Marks a function of the C bridge as exported from the executable, so that the FFI of
+// a script finds it by name in ffi.C.
+#ifndef ECS_API
+#if defined(_WIN32)
+#define ECS_API __declspec(dllexport)
+#else
+#define ECS_API __attribute__((visibility("default")))
+#endif
+#endif
+
+// The C bridge of the ecs module, the functions the scripts call through ffi.C. They are
+// defined in ECS.cpp, and a component that is not there is answered as Invalid.
+extern "C"
+{
+    ECS_API uint32_t ECS_AddActor();
+    ECS_API void ECS_RemoveActor(uint32_t actor);
+    ECS_API bool ECS_IsValidActor(uint32_t actor);
+    ECS_API uint32_t ECS_GetActorCount();
+    ECS_API uint32_t ECS_FindComponent(const char* name);
+    ECS_API uint32_t ECS_GetComponentSize(uint32_t component);
+    ECS_API bool ECS_GetField(uint32_t component, uint32_t index, const char** name, const char** type, uint32_t* offset);
+    ECS_API void* ECS_AddComponent(uint32_t actor, uint32_t component);
+    ECS_API void* ECS_GetComponent(uint32_t actor, uint32_t component);
+    ECS_API bool ECS_HasComponent(uint32_t actor, uint32_t component);
+    ECS_API bool ECS_RemoveComponent(uint32_t actor, uint32_t component);
+    ECS_API uint32_t ECS_GetComponentCount(uint32_t component);
+    ECS_API uint32_t ECS_GetComponentActors(uint32_t component, uint32_t* actors, uint32_t capacity);
+}

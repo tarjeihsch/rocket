@@ -13,226 +13,12 @@
 
 #include "ECSGlobals.h"
 
-// Marks a function of the C bridge as exported from the executable, so that the FFI of
-// a script finds it by name in ffi.C.
-#ifndef ECS_API
-#if defined(_WIN32)
-#define ECS_API __declspec(dllexport)
-#else
-#define ECS_API __attribute__((visibility("default")))
-#endif
-#endif
-
 // 'WRLD' read as a little-endian u32: the header of the ECS in a level image.
 static constexpr u32 ImageMagic = 0x444C5257u;
 static constexpr u32 ImageVersion = 2;
 
 // The answer of the bridge to a component that is not there.
 static constexpr uint32_t InvalidIndex = 0xFFFFFFFFu;
-
-// Declares the functions of the ecs bridge to the FFI of the scripts.
-static constexpr std::string_view EcsBridgeSource = R"lua(
-local ffi = require("ffi")
-ffi.cdef[[
-uint32_t ECS_AddActor();
-void ECS_RemoveActor(uint32_t actor);
-bool ECS_IsValidActor(uint32_t actor);
-uint32_t ECS_GetActorCount();
-uint32_t ECS_FindComponent(const char* name);
-uint32_t ECS_GetComponentSize(uint32_t component);
-bool ECS_GetField(uint32_t component, uint32_t index, const char** name, const char** type, uint32_t* offset);
-void* ECS_AddComponent(uint32_t actor, uint32_t component);
-void* ECS_GetComponent(uint32_t actor, uint32_t component);
-bool ECS_HasComponent(uint32_t actor, uint32_t component);
-bool ECS_RemoveComponent(uint32_t actor, uint32_t component);
-uint32_t ECS_GetComponentCount(uint32_t component);
-uint32_t ECS_GetComponentActors(uint32_t component, uint32_t* actors, uint32_t capacity);
-]]
-)lua";
-
-// The ecs module: the actors and the components of the game, over the functions of the
-// bridge. A component is named by its ComponentName, and its layout is declared to the FFI
-// from what the engine says of the C++ type the first time a script asks for it.
-static constexpr std::string_view EcsSource = R"lua(
-local ffi = require("ffi")
-local C = ffi.C
-
-local Invalid = 0xFFFFFFFF
-
-local ecs = {}
-local handles = {}
-
--- Declares the layout of a component, and checks it against the C++ type by the size and
--- by the offset of each member.
-local function declare(id, name)
-    local field_name = ffi.new("const char*[1]")
-    local field_type = ffi.new("const char*[1]")
-    local field_offset = ffi.new("uint32_t[1]")
-
-    local members = {}
-    local offsets = {}
-    local index = 0
-
-    while C.ECS_GetField(id, index, field_name, field_type, field_offset) do
-        local member = ffi.string(field_name[0])
-
-        members[#members + 1] = ffi.string(field_type[0]) .. " " .. member .. ";"
-        offsets[member] = field_offset[0]
-        index = index + 1
-    end
-
-    ffi.cdef("typedef struct { " .. table.concat(members, " ") .. " } " .. name .. ";")
-
-    assert(ffi.sizeof(name) == C.ECS_GetComponentSize(id), name .. " is not laid out as the C++ type")
-
-    for member, offset in pairs(offsets) do
-        assert(ffi.offsetof(name, member) == offset, name .. "." .. member .. " is not laid out as the C++ type")
-    end
-end
-
--- The handle of a component, by its name.
-function ecs.Component(name)
-    -- A nil would reach the bridge as a null string.
-    if type(name) ~= "string" then
-        error("a component is named by a string, not " .. type(name), 2)
-    end
-
-    local handle = handles[name]
-
-    if handle == nil then
-        local id = C.ECS_FindComponent(name)
-
-        if id == Invalid then
-            error("no component is named '" .. name .. "'", 2)
-        end
-
-        declare(id, name)
-
-        handle = { id = id, name = name, ctype = ffi.typeof(name .. "*") }
-        handles[name] = handle
-    end
-
-    return handle
-end
-
--- A component given by its name or its handle, as a handle.
-local function resolve(component)
-    if type(component) == "string" then
-        return ecs.Component(component)
-    end
-
-    return component
-end
-
--- The component at an address, or nil. The pointer of nothing is not nil in Lua, but it
--- equals it.
-local function pointer(component, address)
-    if address == nil then
-        return nil
-    end
-
-    return ffi.cast(component.ctype, address)
-end
-
-function ecs.AddActor()
-    local actor = C.ECS_AddActor()
-
-    if actor == Invalid then
-        return nil
-    end
-
-    return actor
-end
-
-function ecs.RemoveActor(actor)
-    C.ECS_RemoveActor(actor)
-end
-
-function ecs.IsValidActor(actor)
-    return C.ECS_IsValidActor(actor)
-end
-
-function ecs.GetActorCount()
-    return C.ECS_GetActorCount()
-end
-
-function ecs.AddComponent(actor, component)
-    component = resolve(component)
-
-    return pointer(component, C.ECS_AddComponent(actor, component.id))
-end
-
-function ecs.GetComponent(actor, component)
-    component = resolve(component)
-
-    return pointer(component, C.ECS_GetComponent(actor, component.id))
-end
-
-function ecs.HasComponent(actor, component)
-    return C.ECS_HasComponent(actor, resolve(component).id)
-end
-
-function ecs.RemoveComponent(actor, component)
-    return C.ECS_RemoveComponent(actor, resolve(component).id)
-end
-
-function ecs.GetComponentCount(component)
-    return C.ECS_GetComponentCount(resolve(component).id)
-end
-
--- Goes through the actors that have all the components, giving the actor and its
--- components in the order they were asked for. The actors are the ones that have the
--- first component when the loop starts, and each is checked as it is reached, so the
--- loop can add and remove components and actors.
-function ecs.Each(...)
-    local count = select("#", ...)
-
-    if count == 0 then
-        error("Each needs a component", 2)
-    end
-
-    local components = { ... }
-
-    for position = 1, count do
-        components[position] = resolve(components[position])
-    end
-
-    local id = components[1].id
-    local capacity = C.ECS_GetComponentCount(id)
-    local actors = ffi.new("uint32_t[?]", capacity)
-    local total = C.ECS_GetComponentActors(id, actors, capacity)
-
-    local values = {}
-    local index = 0
-
-    return function()
-        while index < total do
-            local actor = actors[index]
-            index = index + 1
-
-            local complete = true
-
-            for position = 1, count do
-                local component = components[position]
-                local address = C.ECS_GetComponent(actor, component.id)
-
-                if address == nil then
-                    complete = false
-                    break
-                end
-
-                values[position] = ffi.cast(component.ctype, address)
-            end
-
-            if complete then
-                return actor, unpack(values, 1, count)
-            end
-        end
-    end
-end
-
-return ecs
-)lua";
 
 void* ComponentStorage::Add(ActorID actor, const void* value)
 {
@@ -479,8 +265,7 @@ static ComponentStorage* GetScriptStorage(uint32_t component)
     return component < g_ecs_component_count && !g_ecs_components[component]->fields.empty() ? g_ecs_components[component] : nullptr;
 }
 
-// The C bridge of the ecs module. Its functions are only named by the Lua source above, so
-// they are declared there and not in a header, and they are exported to the FFI by name.
+// The C bridge of the ecs module, declared in ECS.h.
 extern "C"
 {
 ECS_API uint32_t ECS_AddActor()
@@ -614,11 +399,6 @@ public:
     void Init() override
     {
         AssetManager::Get().RegisterAsset<Level>();
-
-        // The ecs module is the chunk preloaded under its name, which require runs once.
-        // The bridge is declared to the FFI after the one of the VM, which it needs.
-        VM::RegisterModule("ecs", EcsSource);
-        VM::RunString(EcsBridgeSource, "=ECS");
     }
 
     void Shutdown() override

@@ -28,7 +28,7 @@ static_assert(sizeof(Vector2) == 8 && sizeof(Vector3) == 12 && sizeof(Vector4) =
 static_assert(sizeof(Quaternion) == 16 && offsetof(Quaternion, w) == 0 && offsetof(Quaternion, wi) == 4 && offsetof(Quaternion, wj) == 8 && offsetof(Quaternion, wk) == 12);
 static_assert(sizeof(LinearColor) == 16 && offsetof(LinearColor, R) == 0 && offsetof(LinearColor, A) == 12);
 
-// Declares the math types and the C bridge of VM.h to the FFI of the scripts.
+// Declares the math types and the C bridges of VM.h and CoreModule.h to the FFI of the scripts.
 static constexpr std::string_view BridgeSource = R"lua(
 local ffi = require("ffi")
 ffi.cdef[[
@@ -43,7 +43,358 @@ void VM_LogWarning(const char* message);
 void VM_LogError(const char* message);
 bool VM_RunCommand(const char* line);
 
+float Math_Clamp(float value, float low, float high);
+float Math_Lerp(float a, float b, float t);
+float Math_Vec3Dot(const float* a, const float* b);
+void Math_Vec3Cross(const float* a, const float* b, float* result);
+float Math_Vec3Length(const float* v);
+void Math_Vec3Normalize(const float* v, float* result);
+void Math_Vec3Lerp(const float* a, const float* b, float t, float* result);
+float Math_Vec3Angle(const float* a, const float* b);
+void Math_QuatFromAxisAngle(const float* axis, float angle, float* result);
+void Math_QuatFromEuler(const float* euler, float* result);
+void Math_QuatMultiply(const float* a, const float* b, float* result);
+void Math_QuatRotate(const float* q, const float* v, float* result);
+void Math_QuatToMatrix(const float* q, float* result);
+void Math_Perspective(float fov_y, float aspect_ratio, float near_plane, float far_plane, float* result);
+void Math_Orthographic(float left, float right, float bottom, float top, float near_plane, float far_plane, float* result);
+
+void Input_GetAxis2D(float* axis);
+void Input_GetAxis2DDelta(float* axis, uint32_t context);
+float Input_GetMouseWheelDelta(uint32_t context);
+const char* Input_GetTextInput(uint32_t context);
+uint32_t Input_GetModifiers(uint32_t context);
+bool Input_IsModifierDown(uint32_t modifiers, uint32_t context);
+bool Input_IsKeyDown(uint32_t key, uint32_t context);
+bool Input_IsButtonDown(uint32_t button, uint32_t context);
+bool Input_IsKeyPressed(uint32_t key, uint32_t context);
+bool Input_IsButtonPressed(uint32_t button, uint32_t context);
+bool Input_IsKeyReleased(uint32_t key, uint32_t context);
+bool Input_IsButtonReleased(uint32_t button, uint32_t context);
+bool Input_IsKeyDownWith(uint32_t key, uint32_t modifiers, uint32_t context);
+bool Input_IsKeyPressedWith(uint32_t key, uint32_t modifiers, uint32_t context);
+bool Input_IsKeyReleasedWith(uint32_t key, uint32_t modifiers, uint32_t context);
+bool Input_IsKeyHeldFor(uint32_t key, float seconds, uint32_t context);
+float Input_GetKeyHoldTime(uint32_t key, uint32_t context);
+bool Input_IsButtonHeldFor(uint32_t button, float seconds, uint32_t context);
+float Input_GetButtonHoldTime(uint32_t button, uint32_t context);
+
+uint32_t ECS_AddActor();
+void ECS_RemoveActor(uint32_t actor);
+bool ECS_IsValidActor(uint32_t actor);
+uint32_t ECS_GetActorCount();
+uint32_t ECS_FindComponent(const char* name);
+uint32_t ECS_GetComponentSize(uint32_t component);
+bool ECS_GetField(uint32_t component, uint32_t index, const char** name, const char** type, uint32_t* offset);
+void* ECS_AddComponent(uint32_t actor, uint32_t component);
+void* ECS_GetComponent(uint32_t actor, uint32_t component);
+bool ECS_HasComponent(uint32_t actor, uint32_t component);
+bool ECS_RemoveComponent(uint32_t actor, uint32_t component);
+uint32_t ECS_GetComponentCount(uint32_t component);
+uint32_t ECS_GetComponentActors(uint32_t component, uint32_t* actors, uint32_t capacity);
+
 ]]
+)lua";
+
+// The input module: the input of the frame, over the functions of the bridge declared in
+// Platform.h. It declares that bridge to the FFI when the VM starts.
+static constexpr std::string_view InputSource = R"lua(
+local ffi = require("ffi")
+local C = ffi.C
+
+-- The values of an enum by name, from its names in the order of its enumerators.
+local function enum(names)
+    local values = {}
+
+    for index, name in ipairs(names) do
+        values[name] = index - 1
+    end
+
+    return values
+end
+
+Key = enum({
+    "Unknown",
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+    "Num0", "Num1", "Num2", "Num3", "Num4", "Num5", "Num6", "Num7", "Num8", "Num9",
+    "Escape", "Enter", "Tab", "Backspace", "Space",
+    "Left", "Right", "Up", "Down",
+    "Insert", "Delete", "Home", "End", "PageUp", "PageDown",
+    "LeftShift", "RightShift", "LeftCtrl", "RightCtrl", "LeftAlt", "RightAlt", "LeftMeta", "RightMeta",
+    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+})
+
+Button = enum({ "Unknown", "Left", "Middle", "Right", "X1", "X2" })
+
+-- The modifiers are flags, which a set of them is made of with bit.bor.
+Modifier = { None = 0, Ctrl = 1, Shift = 2, Alt = 4 }
+Context = { UI = 0, Game = 1 }
+
+local Game = Context.Game
+local axis = ffi.new("float[2]")
+
+function GetAxis2D()
+    C.Input_GetAxis2D(axis)
+
+    return axis[0], axis[1]
+end
+
+function GetAxis2DDelta(context)
+    C.Input_GetAxis2DDelta(axis, context or Game)
+
+    return axis[0], axis[1]
+end
+
+function GetMouseWheelDelta(context)
+    return C.Input_GetMouseWheelDelta(context or Game)
+end
+
+function GetTextInput(context)
+    return ffi.string(C.Input_GetTextInput(context or Game))
+end
+
+function GetModifiers(context)
+    return C.Input_GetModifiers(context or Game)
+end
+
+function IsModifierDown(modifiers, context)
+    return C.Input_IsModifierDown(modifiers, context or Game)
+end
+
+function IsKeyDown(key, modifiers, context)
+    if modifiers == nil then
+        return C.Input_IsKeyDown(key, context or Game)
+    end
+
+    return C.Input_IsKeyDownWith(key, modifiers, context or Game)
+end
+
+function IsKeyPressed(key, modifiers, context)
+    if modifiers == nil then
+        return C.Input_IsKeyPressed(key, context or Game)
+    end
+
+    return C.Input_IsKeyPressedWith(key, modifiers, context or Game)
+end
+
+function IsKeyReleased(key, modifiers, context)
+    if modifiers == nil then
+        return C.Input_IsKeyReleased(key, context or Game)
+    end
+
+    return C.Input_IsKeyReleasedWith(key, modifiers, context or Game)
+end
+
+function IsButtonDown(button, context)
+    return C.Input_IsButtonDown(button, context or Game)
+end
+
+function IsButtonPressed(button, context)
+    return C.Input_IsButtonPressed(button, context or Game)
+end
+
+function IsButtonReleased(button, context)
+    return C.Input_IsButtonReleased(button, context or Game)
+end
+
+function IsKeyHeldFor(key, seconds, context)
+    return C.Input_IsKeyHeldFor(key, seconds, context or Game)
+end
+
+function GetKeyHoldTime(key, context)
+    return C.Input_GetKeyHoldTime(key, context or Game)
+end
+
+function IsButtonHeldFor(button, seconds, context)
+    return C.Input_IsButtonHeldFor(button, seconds, context or Game)
+end
+
+function GetButtonHoldTime(button, context)
+    return C.Input_GetButtonHoldTime(button, context or Game)
+end
+
+)lua";
+
+// The ecs module: the actors and the components of the game, over the functions of the
+// bridge declared in ECS.h. A component is named by its ComponentName, and its layout is
+// declared to the FFI from what the engine says of the C++ type the first time a script asks for it.
+static constexpr std::string_view ECSSource = R"lua(
+local ffi = require("ffi")
+local C = ffi.C
+
+local Invalid = 0xFFFFFFFF
+
+local handles = {}
+
+-- Declares the layout of a component, and checks it against the C++ type by the size and
+-- by the offset of each member.
+local function declare(id, name)
+    local field_name = ffi.new("const char*[1]")
+    local field_type = ffi.new("const char*[1]")
+    local field_offset = ffi.new("uint32_t[1]")
+
+    local members = {}
+    local offsets = {}
+    local index = 0
+
+    while C.ECS_GetField(id, index, field_name, field_type, field_offset) do
+        local member = ffi.string(field_name[0])
+
+        members[#members + 1] = ffi.string(field_type[0]) .. " " .. member .. ";"
+        offsets[member] = field_offset[0]
+        index = index + 1
+    end
+
+    ffi.cdef("typedef struct { " .. table.concat(members, " ") .. " } " .. name .. ";")
+
+    assert(ffi.sizeof(name) == C.ECS_GetComponentSize(id), name .. " is not laid out as the C++ type")
+
+    for member, offset in pairs(offsets) do
+        assert(ffi.offsetof(name, member) == offset, name .. "." .. member .. " is not laid out as the C++ type")
+    end
+end
+
+-- The handle of a component, by its name.
+function Component(name)
+    -- A nil would reach the bridge as a null string.
+    if type(name) ~= "string" then
+        error("a component is named by a string, not " .. type(name), 2)
+    end
+
+    local handle = handles[name]
+
+    if handle == nil then
+        local id = C.ECS_FindComponent(name)
+
+        if id == Invalid then
+            error("no component is named '" .. name .. "'", 2)
+        end
+
+        declare(id, name)
+
+        handle = { id = id, name = name, ctype = ffi.typeof(name .. "*") }
+        handles[name] = handle
+    end
+
+    return handle
+end
+
+-- A component given by its name or its handle, as a handle.
+local function resolve(component)
+    if type(component) == "string" then
+        return Component(component)
+    end
+
+    return component
+end
+
+-- The component at an address, or nil. The pointer of nothing is not nil in Lua, but it
+-- equals it.
+local function pointer(component, address)
+    if address == nil then
+        return nil
+    end
+
+    return ffi.cast(component.ctype, address)
+end
+
+function AddActor()
+    local actor = C.ECS_AddActor()
+
+    if actor == Invalid then
+        return nil
+    end
+
+    return actor
+end
+
+function RemoveActor(actor)
+    C.ECS_RemoveActor(actor)
+end
+
+function IsValidActor(actor)
+    return C.ECS_IsValidActor(actor)
+end
+
+function GetActorCount()
+    return C.ECS_GetActorCount()
+end
+
+function AddComponent(actor, component)
+    component = resolve(component)
+
+    return pointer(component, C.ECS_AddComponent(actor, component.id))
+end
+
+function GetComponent(actor, component)
+    component = resolve(component)
+
+    return pointer(component, C.ECS_GetComponent(actor, component.id))
+end
+
+function HasComponent(actor, component)
+    return C.ECS_HasComponent(actor, resolve(component).id)
+end
+
+function RemoveComponent(actor, component)
+    return C.ECS_RemoveComponent(actor, resolve(component).id)
+end
+
+function GetComponentCount(component)
+    return C.ECS_GetComponentCount(resolve(component).id)
+end
+
+-- Goes through the actors that have all the components, giving the actor and its
+-- components in the order they were asked for. The actors are the ones that have the
+-- first component when the loop starts, and each is checked as it is reached, so the
+-- loop can add and remove components and actors.
+function Each(...)
+    local count = select("#", ...)
+
+    if count == 0 then
+        error("Each needs a component", 2)
+    end
+
+    local components = { ... }
+
+    for position = 1, count do
+        components[position] = resolve(components[position])
+    end
+
+    local id = components[1].id
+    local capacity = C.ECS_GetComponentCount(id)
+    local actors = ffi.new("uint32_t[?]", capacity)
+    local total = C.ECS_GetComponentActors(id, actors, capacity)
+
+    local values = {}
+    local index = 0
+
+    return function()
+        while index < total do
+            local actor = actors[index]
+            index = index + 1
+
+            local complete = true
+
+            for position = 1, count do
+                local component = components[position]
+                local address = C.ECS_GetComponent(actor, component.id)
+
+                if address == nil then
+                    complete = false
+                    break
+                end
+
+                values[position] = ffi.cast(component.ctype, address)
+            end
+
+            if complete then
+                return actor, unpack(values, 1, count)
+            end
+        end
+    end
+end
+
 )lua";
 
 // Runs a module again, from its name and the chunk of its new version. The modules that
@@ -216,6 +567,8 @@ namespace VM
         }
 
         RunString(BridgeSource, "=VM");
+        RunString(InputSource, "=input");
+        RunString(ECSSource, "=ecs");
     }
 
     void Shutdown()
