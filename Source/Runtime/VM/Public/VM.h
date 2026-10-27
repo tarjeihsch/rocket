@@ -18,11 +18,14 @@
 // An error of a script is logged with its traceback, and the function that ran the
 // script returns false.
 //
-// Every frame, in the Simulation stage after the world's systems, the VM calls the
-// global function Update(delta_time) if the scripts define one, with the seconds of the
-// frame. An Update that raises an error is logged and not called again, so one error
-// does not fill the log with a frame's worth of the same, until a script is run or
-// loaded again.
+// A script that RunScript runs has globals of its own: what it defines is its, and it
+// reads those of the VM where it has none. So each script can define a function Update.
+// Every frame, in the Simulation stage after the world's systems, the VM calls the global
+// Update(delta_time) of the VM, which RunString defines, and then the Update each script
+// defined while it ran, in the order the scripts were first run, with the seconds of the
+// frame. An Update that raises an error is logged and not called again, so one error does
+// not fill the log with a frame's worth of the same, until its script is run or loaded
+// again. The Update of the others go on.
 //
 // The modules that scripts require besides the scripts are registered by the modules
 // that provide them, with RegisterModule. The ecs and input modules are two of them.
@@ -33,7 +36,8 @@ namespace VM
     void Initialize();
     void Shutdown();
 
-    // Loads a script asset and runs it. The VM keeps it loaded. Returns false when the
+    // Loads a script asset and runs it in its globals. The VM keeps it loaded, and runs it
+    // again in the same globals when its asset is loaded again. Returns false when the
     // asset does not load or the script fails, which is also logged. A script that
     // failed is still the script the VM ran.
     bool RunScript(ScriptHandle script);
@@ -41,7 +45,8 @@ namespace VM
     // Runs source. The chunk name is what errors call the source by.
     bool RunString(std::string_view source, const char* chunk_name);
 
-    // Calls a global function of the scripts, and discards what it returns.
+    // Calls a global function of the VM, and discards what it returns. What a script
+    // defines is in its own globals, and is not there.
     bool Call(std::string_view function, std::span<const VMValue> arguments = {});
 
     // The bytes the scripts hold, and the most they held. The memory of the JIT's machine

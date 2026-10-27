@@ -301,10 +301,13 @@ static void CheckUpdate()
     }
 
     assert(CountLogged("update boom") == 1);
+    assert(VM::RunString("Update = nil", "=cleared"));
 
-    // Running a script stops that from holding, and its Update is the one that is called.
+    // The Update of a script is the script's, and the globals of the VM have none of it. It
+    // is logged once as well, and not called again.
     WriteScript("Scripts/Update.script", "function Update(dt) error('script update boom') end");
     assert(VM::RunScript(FindScript("Scripts/Update.script")));
+    assert(VM::RunString("assert(Update == nil)", "=none"));
 
     for (int frame = 0; frame < 3; ++frame)
     {
@@ -313,12 +316,19 @@ static void CheckUpdate()
 
     assert(CountLogged("script update boom") == 1);
 
-    // So does the script being cooked again, with the error fixed.
+    // The script being cooked again, with the error fixed, calls its Update again.
     g_reports.clear();
     WriteScript("Scripts/Update.script", "function Update(dt) require('ffi').C.VM_RunCommand('vm_report recovered') end");
     assert(RunFramesUntil([] { return g_reports.find("recovered,") != std::string::npos; }));
 
-    assert(VM::RunString("Update = nil", "=cleared"));
+    // A script drops its Update by leaving it undefined.
+    g_reports.clear();
+    WriteScript("Scripts/Update.script", "Update = nil require('ffi').C.VM_RunCommand('vm_report dropped')");
+    assert(RunFramesUntil([] { return g_reports.find("dropped,") != std::string::npos; }));
+
+    g_reports.clear();
+    TickScheduler::Run(0.016f);
+    assert(g_reports.empty());
 }
 
 // A script that is cooked again while the game runs runs again with its new version, a
@@ -338,13 +348,12 @@ static void CheckHotReload()
     // asset manager reloads first.
     g_reports.clear();
     WriteScript("Scripts/ReloadLib.script", "return { value = 2 }");
-    WriteScript("Scripts/Reload.script", script_source + " require('ffi').C.VM_RunCommand('vm_report again')");
+    // The table the script holds is the one of the module, and has its new fields.
+    WriteScript("Scripts/Reload.script", script_source + " require('ffi').C.VM_RunCommand('vm_report again ' .. tostring(Held == require('ReloadLib') and Held.value == 2 and Held.old == nil))");
 
     assert(RunFramesUntil([] { return g_reports.find("again,") != std::string::npos; }));
     assert(g_reports.find("script,2,") != std::string::npos);
-
-    // The table the script holds is the one of the module, and has its new fields.
-    assert(VM::RunString("assert(Held == require('ReloadLib') and Held.value == 2 and Held.old == nil)", "=held"));
+    assert(g_reports.find("again,true,") != std::string::npos);
 
     // A script that does not compile is not loaded, and the version that runs stays.
     g_reports.clear();
@@ -356,6 +365,43 @@ static void CheckHotReload()
     // Cooked right again, it runs again.
     WriteScript("Scripts/Reload.script", "require('ffi').C.VM_RunCommand('vm_report fixed')");
     assert(RunFramesUntil([] { return g_reports.find("fixed,") != std::string::npos; }));
+}
+
+// Scripts have globals of their own, each has its own Update, and one that fails or is
+// cooked again leaves the others as they were. It runs last, as the Update of these are
+// called by every frame after it.
+static void CheckEnvironments()
+{
+    assert(VM::RunScript(FindScript("Scripts/Failing.script")));
+    assert(VM::RunScript(FindScript("Scripts/First.script")));
+    assert(VM::RunScript(FindScript("Scripts/Second.script")));
+
+    // What a script defines is its, and the globals of the VM have none of it.
+    assert(VM::RunString("assert(Runs == nil and Update == nil)", "=globals"));
+
+    // Each Update is called in the order the scripts were run in, and the one that failed
+    // is logged once and then left out.
+    g_reports.clear();
+    TickScheduler::Run(0.1f);
+    TickScheduler::Run(0.1f);
+    assert(g_reports == "first1,second,first1,second,");
+    assert(CountLogged("failing boom") == 1);
+
+    // A script that runs again keeps its globals.
+    assert(VM::RunScript(FindScript("Scripts/First.script")));
+
+    g_reports.clear();
+    TickScheduler::Run(0.1f);
+    assert(g_reports == "first2,second,");
+
+    // One that is cooked again has the new Update, and the other has the old.
+    g_reports.clear();
+    WriteScript("Scripts/Second.script", "function Update(dt) require('ffi').C.VM_RunCommand('vm_report newer') end");
+    assert(RunFramesUntil([] { return g_reports.find("newer,") != std::string::npos; }));
+
+    g_reports.clear();
+    TickScheduler::Run(0.1f);
+    assert(g_reports == "first2,newer,");
 }
 
 // Calls each function of the C bridge from a script, which fails if the FFI does not
@@ -388,6 +434,9 @@ int main(int argc, char** argv)
     WriteScript("Scripts/Update.script", "");
     WriteScript("Scripts/Reload.script", "");
     WriteScript("Scripts/ReloadLib.script", "");
+    WriteScript("Scripts/Failing.script", "function Update(dt) error('failing boom') end");
+    WriteScript("Scripts/First.script", "Runs = (Runs or 0) + 1 function Update(dt) require('ffi').C.VM_RunCommand('vm_report first' .. Runs) end");
+    WriteScript("Scripts/Second.script", "function Update(dt) require('ffi').C.VM_RunCommand('vm_report second') end");
     WriteManifest({
         "Scripts/Main.script",
         "Scripts/Lib.script",
@@ -396,7 +445,10 @@ int main(int argc, char** argv)
         "Scripts/Fail.script",
         "Scripts/Update.script",
         "Scripts/Reload.script",
-        "Scripts/ReloadLib.script"
+        "Scripts/ReloadLib.script",
+        "Scripts/Failing.script",
+        "Scripts/First.script",
+        "Scripts/Second.script"
     });
 
     Log::SetSink(CaptureLog);
@@ -414,6 +466,7 @@ int main(int argc, char** argv)
     CheckMemoryLimit();
     CheckUpdate();
     CheckHotReload();
+    CheckEnvironments();
 
     Module::Unregister(GetVMModule());
     Module::Unregister(GetAssetModule());

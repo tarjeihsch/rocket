@@ -79,6 +79,10 @@ struct VMHeap
     size_t limit = VM_MEMORY_LIMIT;
 };
 
+// The value of a reference to something in the registry of the state that is not there.
+// It is LUA_NOREF, which VM.cpp checks.
+inline constexpr int VMNoReference = -2;
+
 // A script the VM ran, which it keeps loaded.
 struct VMScript
 {
@@ -86,6 +90,17 @@ struct VMScript
 
     // The name require ran the script under, or empty when RunScript ran it.
     std::string module;
+
+    // The globals of a script that RunScript ran, which are its own, as a reference to
+    // the table in the registry. A module runs in the globals of the VM, and has none.
+    int environment = VMNoReference;
+
+    // The Update the script defined while it ran, as a reference to the function.
+    int update = VMNoReference;
+
+    // Set when the Update raised an error, which stops it from raising the same error
+    // every frame. The script being run or loaded again clears it.
+    bool update_failed = false;
 };
 
 // A Lua module a module of the engine registered with the VM. Both are string literals.
@@ -107,11 +122,15 @@ struct VMContext
     // The scripts the VM ran, by asset.
     std::unordered_map<AssetId, VMScript> scripts;
 
+    // The scripts RunScript ran, in the order of their first run, which is the order their
+    // Update is called in.
+    std::vector<AssetId> run_order;
+
     // The scripts of the VM whose assets were loaded again, which run again in the
     // next frame.
     std::unordered_set<AssetId> reloads;
 
-    // Set when the Update of the scripts raised an error, which stops it from raising
+    // Set when the Update of the globals raised an error, which stops it from raising
     // the same error every frame. A script that is run or loaded again clears it.
     bool update_failed = false;
 
