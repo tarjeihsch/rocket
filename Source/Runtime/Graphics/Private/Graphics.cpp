@@ -1666,6 +1666,8 @@ void RenderGraph::Execute()
         const bool timed = StatGroup_GPU.IsEnabled();
         const u32 timing_begin = timed ? state->command_list->BeginTimelineQuery() : 0;
 
+        state->command_list->BeginLabel(pass.name.c_str());
+
         BarrierBatch<> barriers;
 
         for (const TextureUse& use : pass.textures)
@@ -1802,6 +1804,8 @@ void RenderGraph::Execute()
             CopyPassContext context(*this, *state->command_list);
             pass.copy_callback(context);
         }
+
+        state->command_list->EndLabel();
 
         if (timed)
         {

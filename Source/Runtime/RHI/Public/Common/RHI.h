@@ -130,6 +130,9 @@ namespace RHI
         virtual uint32_t EndTimelineQuery() = 0;
         virtual void BeginPipelineQuery() = 0;
         virtual void EndPipelineQuery() = 0;
+        // Names the commands between them, which a GPU profiler shows as a group.
+        virtual void BeginLabel(const char* name) = 0;
+        virtual void EndLabel() = 0;
 
         void Barrier(const GPUBufferBarrier& barrier)
         {

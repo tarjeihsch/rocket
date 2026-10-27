@@ -154,6 +154,8 @@ namespace RHI
         uint32_t EndTimelineQuery() override;
         void BeginPipelineQuery() override;
         void EndPipelineQuery() override;
+        void BeginLabel(const char* name) override;
+        void EndLabel() override;
 
         VkCommandBuffer command_buffer_data[3] = {};
         VkCommandPool command_pool_data[3] = {};

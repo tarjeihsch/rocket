@@ -2120,4 +2120,17 @@ namespace RHI
     {
         RHI::vkCmdEndQuery(command_buffer_data[CURRENT_FRAME], g_pipeline_query_pool_data[CURRENT_FRAME], 0);
     }
+
+    void VulkanGPUCommandList::BeginLabel(const char* name)
+    {
+        VkDebugUtilsLabelEXT label = {};
+        label.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT;
+        label.pLabelName = name;
+        RHI::vkCmdBeginDebugUtilsLabelEXT(command_buffer_data[CURRENT_FRAME], &label);
+    }
+
+    void VulkanGPUCommandList::EndLabel()
+    {
+        RHI::vkCmdEndDebugUtilsLabelEXT(command_buffer_data[CURRENT_FRAME]);
+    }
 }
