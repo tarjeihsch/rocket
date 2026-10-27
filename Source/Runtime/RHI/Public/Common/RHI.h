@@ -28,6 +28,15 @@ namespace RHI
         virtual ~GPUBufferView() = default;
     };
 
+    // Spans the buffer it is created in, which has GPUBufferFlag::AccelerationStructure
+    // and outlives it.
+    struct GPUAccelerationStructure
+    {
+        virtual ~GPUAccelerationStructure() = default;
+
+        virtual void SetDebugName(const char* debug_name) = 0;
+    };
+
     struct GPUTexture
     {
         virtual ~GPUTexture() = default;
@@ -125,6 +134,9 @@ namespace RHI
         virtual void CopyBufferToTexture(GPUBuffer* src, uint64_t src_offset, GPUTexture* dst, uint32_t width, uint32_t height, uint32_t mip, uint32_t layer) = 0;
         virtual void CopyTextureToTexture(GPUTexture* src, GPUTexture* dst, uint32_t width, uint32_t height) = 0;
         virtual void Barrier(const GPUBufferBarrier* buffer_barriers, uint32_t buffer_barrier_count, const GPUTextureBarrier* texture_barriers, uint32_t texture_barrier_count) = 0;
+        // Builds into the destination with the scratch memory the sizes asked for.
+        // Builds that share scratch memory need a barrier on it between them.
+        virtual void BuildAccelerationStructure(const GPUAccelerationStructureBuildDesc& build_desc, GPUAccelerationStructure* destination, GPUBuffer* scratch, uint64_t scratch_offset) = 0;
         // Each writes the next timestamp of the frame and returns its index.
         virtual uint32_t BeginTimelineQuery() = 0;
         virtual uint32_t EndTimelineQuery() = 0;
@@ -163,10 +175,21 @@ namespace RHI
         virtual GPUFence* CreateFence() = 0;
         virtual GPUMemoryPool* CreateMemoryPool(const GPUMemoryPoolDesc& desc) = 0;
 
+        // Only with GPUAdapter::raytracing_support.
+        virtual GPUAccelerationStructureSizes GetAccelerationStructureSizes(const GPUAccelerationStructureBuildDesc& build_desc) = 0;
+        virtual GPUAccelerationStructure* CreateAccelerationStructure(GPUAccelerationStructureType type, GPUBuffer* buffer) = 0;
+
+        // Writes the instances in the form a build reads them, ACCELERATION_STRUCTURE_INSTANCE_SIZE
+        // bytes each, into the memory of the destination.
+        virtual void WriteAccelerationStructureInstances(void* destination, const GPUAccelerationStructureInstance* instances, uint32_t instance_count) = 0;
+
         virtual void SetTexture(uint32_t index, const GPUTexture* texture) = 0;
         virtual void SetRWTexture(uint32_t index, const GPUTexture* texture, uint32_t mip) = 0;
         virtual void SetBuffer(uint32_t index, const GPUBuffer* buffer) = 0;
         virtual void SetSampler(uint32_t index, const GPUSampler* sampler) = 0;
+
+        // Only with GPUAdapter::bindless_acceleration_structure_support.
+        virtual void SetAccelerationStructure(uint32_t index, const GPUAccelerationStructure* acceleration_structure) = 0;
 
         virtual void Submit(GPUCommandList* command_list, GPUSwapchain* swapchain) = 0;
         virtual void SubmitImmediate(GPUCommandList* command_list) = 0;

@@ -57,17 +57,19 @@ namespace RHI
     }
 #endif
     
-    static constexpr uint32_t           MAX_SHADER_BINDINGS                                 = 4U;
-    
+    static constexpr uint32_t           MAX_SHADER_BINDINGS                                 = 5U;
+
     static constexpr uint32_t           MAX_SHADER_RESOURCE_SAMPLED_TEXTURES                = 2048U;
     static constexpr uint32_t           MAX_SHADER_RESOURCE_STORAGE_TEXTURES                = 64U;
     static constexpr uint32_t           MAX_SHADER_RESOURCE_STORAGE_BUFFERS                 = 16U;
     static constexpr uint32_t           MAX_SHADER_RESOURCE_SAMPLERS                        = 1024U;
+    static constexpr uint32_t           MAX_SHADER_RESOURCE_ACCELERATION_STRUCTURES         = 8U;
 
     static constexpr uint32_t           BINDING_SAMPLED_IMAGES                              = 0U;
     static constexpr uint32_t           BINDING_STORAGE_IMAGES                              = 1U;
     static constexpr uint32_t           BINDING_STORAGE_BUFFERS                             = 2U;
     static constexpr uint32_t           BINDING_SAMPLERS                                    = 3U;
+    static constexpr uint32_t           BINDING_ACCELERATION_STRUCTURES                     = 4U;
 
     static constexpr uint32_t           MAX_BARRIER_COUNT                                   = 8;
 
@@ -226,9 +228,105 @@ namespace RHI
         }
     }
 
+    // The extensions that the physical device does not have.
+    static std::unordered_set<std::string_view> GetMissingExtensions(VkPhysicalDevice physical_device, const std::vector<const char*>& extensions)
+    {
+        uint32_t extension_count;
+        RHI::vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &extension_count, nullptr);
+
+        std::vector<VkExtensionProperties> device_extensions(extension_count);
+        RHI::vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &extension_count, device_extensions.data());
+
+        std::unordered_set<std::string_view> missing_extensions(extensions.begin(), extensions.end());
+
+        for (const VkExtensionProperties& extension : device_extensions)
+        {
+            missing_extensions.erase(extension.extensionName);
+        }
+
+        return missing_extensions;
+    }
+
+    // The geometry of an acceleration structure build as Vulkan takes it, which sizing
+    // the structure and building it both read.
+    struct VulkanAccelerationStructureBuildInfo
+    {
+        VulkanAccelerationStructureBuildInfo(const GPUAccelerationStructureBuildDesc& build_desc)
+        {
+            geometry_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+            geometry_info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+
+            if (build_desc.type == GPUAccelerationStructureType::TopLevel)
+            {
+                geometry_info.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+                geometry_info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
+
+                VkAccelerationStructureGeometryKHR geometry = {};
+                geometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+                geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+                geometry.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+                geometry.geometry.instances.data.deviceAddress = build_desc.instance_buffer->GetVirtualAddress() + build_desc.instance_offset;
+
+                geometries.push_back(geometry);
+                primitive_counts.push_back(build_desc.instance_count);
+            }
+            else
+            {
+                geometry_info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+                geometry_info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+
+                for (uint32_t index = 0; index < build_desc.triangle_count; ++index)
+                {
+                    const GPUAccelerationStructureTriangles& triangles = build_desc.triangles[index];
+
+                    VkAccelerationStructureGeometryKHR geometry = {};
+                    geometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+                    geometry.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+                    geometry.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
+                    geometry.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+                    geometry.geometry.triangles.vertexFormat = GetVkFormat(triangles.vertex_format);
+                    geometry.geometry.triangles.vertexData.deviceAddress = triangles.vertex_buffer->GetVirtualAddress() + triangles.vertex_offset;
+                    geometry.geometry.triangles.vertexStride = triangles.vertex_stride;
+                    geometry.geometry.triangles.maxVertex = triangles.vertex_count - 1;
+                    geometry.geometry.triangles.indexType = VK_INDEX_TYPE_UINT32;
+                    geometry.geometry.triangles.indexData.deviceAddress = triangles.index_buffer->GetVirtualAddress() + triangles.index_offset;
+
+                    geometries.push_back(geometry);
+                    primitive_counts.push_back(triangles.index_count / 3);
+                }
+            }
+
+            for (const uint32_t primitive_count : primitive_counts)
+            {
+                VkAccelerationStructureBuildRangeInfoKHR range = {};
+                range.primitiveCount = primitive_count;
+
+                ranges.push_back(range);
+            }
+
+            geometry_info.geometryCount = static_cast<uint32_t>(geometries.size());
+            geometry_info.pGeometries = geometries.data();
+        }
+
+        VkAccelerationStructureBuildGeometryInfoKHR geometry_info = {};
+        std::vector<VkAccelerationStructureGeometryKHR> geometries;
+        std::vector<uint32_t> primitive_counts;
+        std::vector<VkAccelerationStructureBuildRangeInfoKHR> ranges;
+    };
+
     VulkanGPUBuffer::~VulkanGPUBuffer()
     {
         vmaDestroyBuffer(g_memory_allocator, buffer, allocation);
+    }
+
+    VulkanGPUAccelerationStructure::~VulkanGPUAccelerationStructure()
+    {
+        RHI::vkDestroyAccelerationStructureKHR(g_logical_device, acceleration_structure, nullptr);
+    }
+
+    void VulkanGPUAccelerationStructure::SetDebugName(const char* debug_name)
+    {
+        SetDebugNameInternal(VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, reinterpret_cast<uint64_t>(acceleration_structure), debug_name);
     }
 
     void VulkanGPUBuffer::SetDebugName(const char *debug_name)
@@ -578,6 +676,15 @@ namespace RHI
             "VK_KHR_swapchain"
         };
 
+        // Enabled on the device that has all of them, which the physical device is
+        // not selected by.
+        const std::vector<const char*> raytracing_extensions =
+        {
+            "VK_KHR_acceleration_structure",
+            "VK_KHR_ray_query",
+            "VK_KHR_deferred_host_operations"
+        };
+
 #if RK_DEBUG
         std::vector<VkValidationFeatureEnableEXT> validation_feature_extensions =
         {
@@ -647,24 +754,7 @@ namespace RHI
 
         for (VkPhysicalDevice physical_device : sorted_physical_devices)
         {
-            uint32_t extension_count;
-            RHI::vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &extension_count, nullptr);
-
-            std::vector<VkExtensionProperties> extensions(extension_count);
-            RHI::vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &extension_count, extensions.data());
-
-            std::unordered_set<std::string_view> required_extensions;
-            required_extensions.insert(physical_device_extensions.begin(), physical_device_extensions.end());
-
-            for (const VkExtensionProperties& extension : extensions)
-            {
-                if (required_extensions.contains(extension.extensionName))
-                {
-                    required_extensions.erase(extension.extensionName);
-                }
-            }
-
-            if (required_extensions.empty())
+            if (GetMissingExtensions(physical_device, physical_device_extensions).empty())
             {
                 g_physical_device = physical_device;
                 
@@ -721,6 +811,40 @@ namespace RHI
         g_adapter.indirect_draw_support = query_device_features.features.multiDrawIndirect;
         g_adapter.timestamp_query_support = physical_device_properties.limits.timestampComputeAndGraphics;
 
+        VkPhysicalDeviceAccelerationStructureFeaturesKHR query_acceleration_structure_features = {};
+        query_acceleration_structure_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+
+        VkPhysicalDeviceRayQueryFeaturesKHR query_ray_query_features = {};
+        query_ray_query_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+        query_ray_query_features.pNext = &query_acceleration_structure_features;
+
+        // The features of an extension are only queried on a device that has it.
+        if (GetMissingExtensions(g_physical_device, raytracing_extensions).empty())
+        {
+            VkPhysicalDeviceFeatures2 query_raytracing_features = {};
+            query_raytracing_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            query_raytracing_features.pNext = &query_ray_query_features;
+
+            RHI::vkGetPhysicalDeviceFeatures2(g_physical_device, &query_raytracing_features);
+        }
+
+        g_adapter.raytracing_support = query_acceleration_structure_features.accelerationStructure && query_ray_query_features.rayQuery;
+        g_adapter.bindless_acceleration_structure_support = g_adapter.raytracing_support && g_adapter.bindless_support && query_acceleration_structure_features.descriptorBindingAccelerationStructureUpdateAfterBind;
+
+        if (g_adapter.raytracing_support)
+        {
+            VkPhysicalDeviceAccelerationStructurePropertiesKHR acceleration_structure_properties = {};
+            acceleration_structure_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR;
+
+            VkPhysicalDeviceProperties2 query_properties = {};
+            query_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            query_properties.pNext = &acceleration_structure_properties;
+
+            RHI::vkGetPhysicalDeviceProperties2(g_physical_device, &query_properties);
+
+            g_adapter.acceleration_structure_scratch_alignment = acceleration_structure_properties.minAccelerationStructureScratchOffsetAlignment;
+        }
+
         VkPhysicalDeviceVulkan12Features request_device_features_1_2 = {};
         request_device_features_1_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
         request_device_features_1_2.bufferDeviceAddress = VK_TRUE;
@@ -743,6 +867,22 @@ namespace RHI
         request_device_features_1_3.pNext = &request_device_features_1_2;
         request_device_features_1_3.dynamicRendering = VK_TRUE;
         request_device_features_1_3.synchronization2 = VK_TRUE;
+
+        VkPhysicalDeviceAccelerationStructureFeaturesKHR request_acceleration_structure_features = {};
+        request_acceleration_structure_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+        request_acceleration_structure_features.accelerationStructure = VK_TRUE;
+        request_acceleration_structure_features.descriptorBindingAccelerationStructureUpdateAfterBind = g_adapter.bindless_acceleration_structure_support;
+
+        VkPhysicalDeviceRayQueryFeaturesKHR request_ray_query_features = {};
+        request_ray_query_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+        request_ray_query_features.pNext = &request_acceleration_structure_features;
+        request_ray_query_features.rayQuery = VK_TRUE;
+
+        if (g_adapter.raytracing_support)
+        {
+            request_device_features_1_2.pNext = &request_ray_query_features;
+            physical_device_extensions.insert(physical_device_extensions.end(), raytracing_extensions.begin(), raytracing_extensions.end());
+        }
 
         VkPhysicalDeviceFeatures request_device_features = {};
         request_device_features.shaderInt64 = VK_TRUE;
@@ -893,9 +1033,13 @@ namespace RHI
         VkDescriptorBindingFlags descriptor_binding_flags[MAX_SHADER_BINDINGS];
         std::fill(descriptor_binding_flags, descriptor_binding_flags + MAX_SHADER_BINDINGS, VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT);
 
+        // The acceleration structures are the last binding, which only a device with
+        // them bindless has.
+        const uint32_t shader_binding_count = g_adapter.bindless_acceleration_structure_support ? MAX_SHADER_BINDINGS : MAX_SHADER_BINDINGS - 1;
+
         VkDescriptorSetLayoutBindingFlagsCreateInfo descriptor_set_layout_binding_flags_create_info = {};
         descriptor_set_layout_binding_flags_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
-        descriptor_set_layout_binding_flags_create_info.bindingCount = MAX_SHADER_BINDINGS;
+        descriptor_set_layout_binding_flags_create_info.bindingCount = shader_binding_count;
         descriptor_set_layout_binding_flags_create_info.pBindingFlags = descriptor_binding_flags;
 
         VkDescriptorSetLayoutBinding descriptor_set_layout_bindings[MAX_SHADER_BINDINGS] = {};
@@ -919,11 +1063,16 @@ namespace RHI
         descriptor_set_layout_bindings[BINDING_SAMPLERS].descriptorCount = std::min<uint32_t>(g_adapter.max_samplers, MAX_SHADER_RESOURCE_SAMPLERS);
         descriptor_set_layout_bindings[BINDING_SAMPLERS].stageFlags = VK_SHADER_STAGE_ALL;
 
+        descriptor_set_layout_bindings[BINDING_ACCELERATION_STRUCTURES].binding = BINDING_ACCELERATION_STRUCTURES;
+        descriptor_set_layout_bindings[BINDING_ACCELERATION_STRUCTURES].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+        descriptor_set_layout_bindings[BINDING_ACCELERATION_STRUCTURES].descriptorCount = MAX_SHADER_RESOURCE_ACCELERATION_STRUCTURES;
+        descriptor_set_layout_bindings[BINDING_ACCELERATION_STRUCTURES].stageFlags = VK_SHADER_STAGE_ALL;
+
         VkDescriptorSetLayoutCreateInfo descriptor_set_layout_create_info = {};
         descriptor_set_layout_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         descriptor_set_layout_create_info.pNext = &descriptor_set_layout_binding_flags_create_info;
         descriptor_set_layout_create_info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        descriptor_set_layout_create_info.bindingCount = MAX_SHADER_BINDINGS;
+        descriptor_set_layout_create_info.bindingCount = shader_binding_count;
         descriptor_set_layout_create_info.pBindings = descriptor_set_layout_bindings;
 
         result = RHI::vkCreateDescriptorSetLayout(g_logical_device, &descriptor_set_layout_create_info, nullptr, &g_descriptor_set_layout);
@@ -934,12 +1083,13 @@ namespace RHI
         descriptor_pool_size_data[BINDING_STORAGE_IMAGES] = { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, std::min<uint32_t>(g_adapter.max_storage_textures, MAX_SHADER_RESOURCE_STORAGE_TEXTURES) };
         descriptor_pool_size_data[BINDING_STORAGE_BUFFERS] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, std::min<uint32_t>(g_adapter.max_storage_buffers, MAX_SHADER_RESOURCE_STORAGE_BUFFERS) };
         descriptor_pool_size_data[BINDING_SAMPLERS] = { VK_DESCRIPTOR_TYPE_SAMPLER, std::min<uint32_t>(g_adapter.max_samplers, MAX_SHADER_RESOURCE_SAMPLERS) };
+        descriptor_pool_size_data[BINDING_ACCELERATION_STRUCTURES] = { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, MAX_SHADER_RESOURCE_ACCELERATION_STRUCTURES };
 
         VkDescriptorPoolCreateInfo descriptor_pool_create_info = {};
         descriptor_pool_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         descriptor_pool_create_info.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
         descriptor_pool_create_info.maxSets = 1;
-        descriptor_pool_create_info.poolSizeCount = std::size(descriptor_pool_size_data);
+        descriptor_pool_create_info.poolSizeCount = shader_binding_count;
         descriptor_pool_create_info.pPoolSizes = descriptor_pool_size_data;
 
         result = RHI::vkCreateDescriptorPool(g_logical_device, &descriptor_pool_create_info, nullptr, &g_descriptor_pool);
@@ -1015,7 +1165,7 @@ namespace RHI
 
     GPUAdapter VulkanRHI::GetAdapater() const
     {
-        return GPUAdapter();
+        return g_adapter;
     }
     
     void VulkanRHI::Submit(GPUCommandList* command_list, GPUSwapchain* swapchain)
@@ -1184,6 +1334,13 @@ namespace RHI
         if (buffer_desc.flags & GPUBufferFlag::Storage) buffer_usage_flags |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         if (buffer_desc.flags & GPUBufferFlag::Uniform) buffer_usage_flags |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
         if (buffer_desc.flags & GPUBufferFlag::Indirect) buffer_usage_flags |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+        if (buffer_desc.flags & GPUBufferFlag::AccelerationStructure) buffer_usage_flags |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR;
+
+        // Only a device with the extension takes the usage, so a buffer is an input of
+        // a build only there.
+        if (g_adapter.raytracing_support) buffer_usage_flags |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+
+        buffer->size = buffer_desc.size;
 
         VkBufferCreateInfo buffer_create_info = {};
         buffer_create_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -1700,6 +1857,11 @@ namespace RHI
             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
 
+        if (g_adapter.raytracing_support)
+        {
+            buffer_create_info.usage |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+        }
+
         VmaAllocationCreateInfo memory_allocation_info = {};
         memory_allocation_info.usage = VMA_MEMORY_USAGE_AUTO;
         memory_allocation_info.flags = GetAllocationFlags(desc.heap_type);
@@ -1716,7 +1878,64 @@ namespace RHI
 
         return memory_pool;
     }
-    
+
+    GPUAccelerationStructureSizes VulkanRHI::GetAccelerationStructureSizes(const GPUAccelerationStructureBuildDesc& build_desc)
+    {
+        VulkanAccelerationStructureBuildInfo build_info(build_desc);
+
+        VkAccelerationStructureBuildSizesInfoKHR build_sizes_info = {};
+        build_sizes_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
+
+        RHI::vkGetAccelerationStructureBuildSizesKHR(g_logical_device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &build_info.geometry_info, build_info.primitive_counts.data(), &build_sizes_info);
+
+        GPUAccelerationStructureSizes sizes = {};
+        sizes.structure_size = build_sizes_info.accelerationStructureSize;
+        sizes.scratch_size = build_sizes_info.buildScratchSize;
+
+        return sizes;
+    }
+
+    GPUAccelerationStructure* VulkanRHI::CreateAccelerationStructure(GPUAccelerationStructureType type, GPUBuffer* buffer)
+    {
+        VulkanGPUAccelerationStructure* acceleration_structure = new VulkanGPUAccelerationStructure();
+
+        VkAccelerationStructureCreateInfoKHR acceleration_structure_create_info = {};
+        acceleration_structure_create_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
+        acceleration_structure_create_info.buffer = static_cast<VulkanGPUBuffer*>(buffer)->buffer;
+        acceleration_structure_create_info.size = static_cast<VulkanGPUBuffer*>(buffer)->size;
+        acceleration_structure_create_info.type = type == GPUAccelerationStructureType::TopLevel ? VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR : VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+
+        VkResult result = RHI::vkCreateAccelerationStructureKHR(g_logical_device, &acceleration_structure_create_info, nullptr, &acceleration_structure->acceleration_structure);
+        ensure(result == VK_SUCCESS);
+
+        return acceleration_structure;
+    }
+
+    void VulkanRHI::WriteAccelerationStructureInstances(void* destination, const GPUAccelerationStructureInstance* instances, uint32_t instance_count)
+    {
+        static_assert(sizeof(VkAccelerationStructureInstanceKHR) == ACCELERATION_STRUCTURE_INSTANCE_SIZE);
+
+        VkAccelerationStructureInstanceKHR* native_instances = static_cast<VkAccelerationStructureInstanceKHR*>(destination);
+
+        for (uint32_t index = 0; index < instance_count; ++index)
+        {
+            const GPUAccelerationStructureInstance& instance = instances[index];
+
+            VkAccelerationStructureDeviceAddressInfoKHR address_info = {};
+            address_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
+            address_info.accelerationStructure = static_cast<const VulkanGPUAccelerationStructure*>(instance.blas)->acceleration_structure;
+
+            VkAccelerationStructureInstanceKHR native_instance = {};
+            memcpy(native_instance.transform.matrix, instance.transform, sizeof(native_instance.transform.matrix));
+            native_instance.instanceCustomIndex = instance.custom_index;
+            native_instance.mask = instance.mask;
+            native_instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+            native_instance.accelerationStructureReference = RHI::vkGetAccelerationStructureDeviceAddressKHR(g_logical_device, &address_info);
+
+            native_instances[index] = native_instance;
+        }
+    }
+
     void VulkanRHI::SetTexture(uint32_t index, const GPUTexture* texture)
     {
         const VulkanGPUTexture* vulkan_texture = static_cast<const VulkanGPUTexture*>(texture);
@@ -1793,6 +2012,25 @@ namespace RHI
         writeDescriptorSet.pImageInfo = &descriptorImageInfo;
 
         RHI::vkUpdateDescriptorSets(g_logical_device, 1, &writeDescriptorSet, 0, nullptr);
+    }
+
+    void VulkanRHI::SetAccelerationStructure(uint32_t index, const GPUAccelerationStructure* acceleration_structure)
+    {
+        VkWriteDescriptorSetAccelerationStructureKHR descriptor_acceleration_structure_info = {};
+        descriptor_acceleration_structure_info.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+        descriptor_acceleration_structure_info.accelerationStructureCount = 1;
+        descriptor_acceleration_structure_info.pAccelerationStructures = &static_cast<const VulkanGPUAccelerationStructure*>(acceleration_structure)->acceleration_structure;
+
+        VkWriteDescriptorSet write_descriptor_set = {};
+        write_descriptor_set.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write_descriptor_set.pNext = &descriptor_acceleration_structure_info;
+        write_descriptor_set.dstSet = g_descriptor_set;
+        write_descriptor_set.dstBinding = BINDING_ACCELERATION_STRUCTURES;
+        write_descriptor_set.dstArrayElement = index;
+        write_descriptor_set.descriptorCount = 1;
+        write_descriptor_set.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+
+        RHI::vkUpdateDescriptorSets(g_logical_device, 1, &write_descriptor_set, 0, nullptr);
     }
 
     VulkanGPUCommandList::~VulkanGPUCommandList()
@@ -2088,6 +2326,16 @@ namespace RHI
         dependency_info.pBufferMemoryBarriers = buffer_barrier_data;
 
         RHI::vkCmdPipelineBarrier2(command_buffer_data[CURRENT_FRAME], &dependency_info);
+    }
+
+    void VulkanGPUCommandList::BuildAccelerationStructure(const GPUAccelerationStructureBuildDesc& build_desc, GPUAccelerationStructure* destination, GPUBuffer* scratch, uint64_t scratch_offset)
+    {
+        VulkanAccelerationStructureBuildInfo build_info(build_desc);
+        build_info.geometry_info.dstAccelerationStructure = static_cast<VulkanGPUAccelerationStructure*>(destination)->acceleration_structure;
+        build_info.geometry_info.scratchData.deviceAddress = scratch->GetVirtualAddress() + scratch_offset;
+
+        const VkAccelerationStructureBuildRangeInfoKHR* range_data = build_info.ranges.data();
+        RHI::vkCmdBuildAccelerationStructuresKHR(command_buffer_data[CURRENT_FRAME], 1, &build_info.geometry_info, &range_data);
     }
 
     uint32_t VulkanGPUCommandList::BeginTimelineQuery()

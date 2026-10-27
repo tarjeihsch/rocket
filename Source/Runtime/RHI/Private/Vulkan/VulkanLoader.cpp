@@ -119,6 +119,11 @@ namespace RHI
     PFN_vkCmdBlitImage2 vkCmdBlitImage2 = nullptr;
     PFN_vkCmdCopyBufferToImage2 vkCmdCopyBufferToImage2 = nullptr;
     PFN_vkCmdPipelineBarrier2 vkCmdPipelineBarrier2 = nullptr;
+    PFN_vkCreateAccelerationStructureKHR vkCreateAccelerationStructureKHR = nullptr;
+    PFN_vkDestroyAccelerationStructureKHR vkDestroyAccelerationStructureKHR = nullptr;
+    PFN_vkGetAccelerationStructureBuildSizesKHR vkGetAccelerationStructureBuildSizesKHR = nullptr;
+    PFN_vkGetAccelerationStructureDeviceAddressKHR vkGetAccelerationStructureDeviceAddressKHR = nullptr;
+    PFN_vkCmdBuildAccelerationStructuresKHR vkCmdBuildAccelerationStructuresKHR = nullptr;
     PFN_vkCreateSemaphore vkCreateSemaphore = nullptr;
     PFN_vkDestroySemaphore vkDestroySemaphore = nullptr;
     PFN_vkWaitSemaphores vkWaitSemaphores = nullptr;
@@ -283,6 +288,11 @@ namespace RHI
         LOAD_DEVICE(device, vkCmdBlitImage2);
         LOAD_DEVICE(device, vkCmdPipelineBarrier2);
         LOAD_DEVICE(device, vkCmdCopyBufferToImage2);
+        LOAD_DEVICE(device, vkCreateAccelerationStructureKHR);
+        LOAD_DEVICE(device, vkDestroyAccelerationStructureKHR);
+        LOAD_DEVICE(device, vkGetAccelerationStructureBuildSizesKHR);
+        LOAD_DEVICE(device, vkGetAccelerationStructureDeviceAddressKHR);
+        LOAD_DEVICE(device, vkCmdBuildAccelerationStructuresKHR);
         LOAD_DEVICE(device, vkCreateSemaphore);
         LOAD_DEVICE(device, vkDestroySemaphore);
         LOAD_DEVICE(device, vkWaitSemaphores);

@@ -17,6 +17,7 @@ namespace RHI
     struct GPUTexture;
     struct GPUBuffer;
     struct GPUMemoryPool;
+    struct GPUAccelerationStructure;
 
     enum class GPUDriver
     {
@@ -87,7 +88,9 @@ namespace RHI
         ComputeShaderReadWrite,
         IndirectArgument,
         TransferSrc,
-        TransferDst
+        TransferDst,
+        AccelerationStructureBuild,
+        AccelerationStructureRead
     };
 
     enum class GPUTextureLayout
@@ -287,7 +290,11 @@ namespace RHI
             Index       = 1U << 1,
             Storage     = 1U << 2,
             Uniform     = 1U << 3,
-            Indirect    = 1U << 4
+            Indirect    = 1U << 4,
+
+            // The memory an acceleration structure is built in, which starts at the
+            // buffer's first byte.
+            AccelerationStructure = 1U << 5
         };
     };
 
@@ -420,10 +427,19 @@ namespace RHI
         uint32_t max_storage_buffers = 0;
         uint32_t max_uniform_buffers = 0;
         uint32_t max_samplers = 0;
+        uint32_t acceleration_structure_scratch_alignment = 0;
 
         uint8_t bindless_support : 1 = false;
         uint8_t mesh_shader_support : 1 = false;
+
+        // Acceleration structures and ray queries, which also lets a buffer be the
+        // input of a build.
         uint8_t raytracing_support : 1 = false;
+
+        // Acceleration structures take a slot of the bindless resources, which is
+        // what IRHI::SetAccelerationStructure needs.
+        uint8_t bindless_acceleration_structure_support : 1 = false;
+
         uint8_t multiview_support : 1 = false;
         uint8_t indirect_draw_support : 1 = false;
         uint8_t timestamp_query_support : 1 = false;
@@ -570,6 +586,60 @@ namespace RHI
         {
             return DefaultBuffer(size, GPUBufferFlag::Indirect | GPUBufferFlag::Storage);
         }
+    };
+
+    enum class GPUAccelerationStructureType
+    {
+        BottomLevel,
+        TopLevel
+    };
+
+    // One geometry of a bottom level structure, whose triangles are indexed by u32.
+    struct GPUAccelerationStructureTriangles
+    {
+        GPUBuffer* vertex_buffer = nullptr;
+        uint64_t vertex_offset = 0;
+        GPUFormat vertex_format = GPUFormat::Unknown;
+        uint32_t vertex_stride = 0;
+        uint32_t vertex_count = 0;
+
+        GPUBuffer* index_buffer = nullptr;
+        uint64_t index_offset = 0;
+        uint32_t index_count = 0;
+    };
+
+    // An instance of a bottom level structure in a top level one. The transform is
+    // row-major, and the custom index has 24 bits.
+    struct GPUAccelerationStructureInstance
+    {
+        float transform[3][4] = {};
+        uint32_t custom_index = 0;
+        uint8_t mask = 0xFF;
+        const GPUAccelerationStructure* blas = nullptr;
+    };
+
+    // The size of an instance in the form IRHI::WriteAccelerationStructureInstances
+    // writes it, which is the same in every API.
+    constexpr uint32_t ACCELERATION_STRUCTURE_INSTANCE_SIZE = 64;
+
+    // A bottom level structure is built from triangles, and a top level one from the
+    // instances in a buffer, written in the form the API takes them.
+    struct GPUAccelerationStructureBuildDesc
+    {
+        GPUAccelerationStructureType type = GPUAccelerationStructureType::BottomLevel;
+
+        const GPUAccelerationStructureTriangles* triangles = nullptr;
+        uint32_t triangle_count = 0;
+
+        GPUBuffer* instance_buffer = nullptr;
+        uint64_t instance_offset = 0;
+        uint32_t instance_count = 0;
+    };
+
+    struct GPUAccelerationStructureSizes
+    {
+        uint64_t structure_size = 0;
+        uint64_t scratch_size = 0;
     };
 
     struct GPUTextureDesc

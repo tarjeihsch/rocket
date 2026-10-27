@@ -20,6 +20,16 @@ namespace RHI
 
         VkBuffer            buffer              = nullptr;
         VmaAllocation       allocation          = nullptr;
+        uint64_t            size                = 0;
+    };
+
+    struct VulkanGPUAccelerationStructure : GPUAccelerationStructure
+    {
+        ~VulkanGPUAccelerationStructure();
+
+        void SetDebugName(const char* debug_name) override;
+
+        VkAccelerationStructureKHR  acceleration_structure  = nullptr;
     };
 
     struct VulkanGPUTexture : GPUTexture
@@ -150,6 +160,7 @@ namespace RHI
         void CopyBufferToTexture(GPUBuffer* src, uint64_t src_offset, GPUTexture* dst, uint32_t width, uint32_t height, uint32_t mip, uint32_t layer) override;
         void CopyTextureToTexture(GPUTexture* src, GPUTexture* dst, uint32_t width, uint32_t height) override;
         void Barrier(const GPUBufferBarrier* buffer_barriers, uint32_t buffer_barrier_count, const GPUTextureBarrier* texture_barriers, uint32_t texture_barrier_count) override;
+        void BuildAccelerationStructure(const GPUAccelerationStructureBuildDesc& build_desc, GPUAccelerationStructure* destination, GPUBuffer* scratch, uint64_t scratch_offset) override;
         uint32_t BeginTimelineQuery() override;
         uint32_t EndTimelineQuery() override;
         void BeginPipelineQuery() override;
@@ -182,11 +193,15 @@ namespace RHI
         GPUCommandList* CreateCommandList(const GPUCommandListDesc& desc) override;
         GPUFence* CreateFence() override;
         GPUMemoryPool* CreateMemoryPool(const GPUMemoryPoolDesc& desc) override;
+        GPUAccelerationStructureSizes GetAccelerationStructureSizes(const GPUAccelerationStructureBuildDesc& build_desc) override;
+        GPUAccelerationStructure* CreateAccelerationStructure(GPUAccelerationStructureType type, GPUBuffer* buffer) override;
+        void WriteAccelerationStructureInstances(void* destination, const GPUAccelerationStructureInstance* instances, uint32_t instance_count) override;
 
         void SetTexture(uint32_t index, const GPUTexture* texture) override;
         void SetRWTexture(uint32_t index, const GPUTexture* texture, uint32_t mip) override;
         void SetBuffer(uint32_t index, const GPUBuffer* buffer) override;
         void SetSampler(uint32_t index, const GPUSampler* sampler) override;
+        void SetAccelerationStructure(uint32_t index, const GPUAccelerationStructure* acceleration_structure) override;
 
         void Submit(GPUCommandList* command_list, GPUSwapchain* swapchain) override;
         void SubmitImmediate(GPUCommandList* command_list) override;

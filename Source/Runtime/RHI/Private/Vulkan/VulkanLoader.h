@@ -110,6 +110,11 @@ namespace RHI
     extern PFN_vkCmdBlitImage2 vkCmdBlitImage2;
     extern PFN_vkCmdCopyBufferToImage2 vkCmdCopyBufferToImage2;
     extern PFN_vkCmdPipelineBarrier2 vkCmdPipelineBarrier2;
+    extern PFN_vkCreateAccelerationStructureKHR vkCreateAccelerationStructureKHR;
+    extern PFN_vkDestroyAccelerationStructureKHR vkDestroyAccelerationStructureKHR;
+    extern PFN_vkGetAccelerationStructureBuildSizesKHR vkGetAccelerationStructureBuildSizesKHR;
+    extern PFN_vkGetAccelerationStructureDeviceAddressKHR vkGetAccelerationStructureDeviceAddressKHR;
+    extern PFN_vkCmdBuildAccelerationStructuresKHR vkCmdBuildAccelerationStructuresKHR;
     extern PFN_vkCreateSemaphore vkCreateSemaphore;
     extern PFN_vkDestroySemaphore vkDestroySemaphore;
     extern PFN_vkWaitSemaphores vkWaitSemaphores;

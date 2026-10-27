@@ -159,6 +159,11 @@ public:
         const PassDesc& desc,
         CopyPassCallback callback);
 
+    // Builds the top level acceleration structure of the models the instances name,
+    // which have to be loaded, once a frame, and builds the bottom level structure of
+    // each model it has not seen. Only with RHI::GPUAdapter::bindless_acceleration_structure_support.
+    TopLevelAS BuildTopLevelAS(std::span<const RaytracingInstance> instances);
+
 private:
     friend bool EndFrame();
 
