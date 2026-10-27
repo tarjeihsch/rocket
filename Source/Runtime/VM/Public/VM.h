@@ -28,7 +28,7 @@
 // again. The Update of the others go on.
 //
 // The modules that scripts require besides the scripts are registered by the modules
-// that provide them, with RegisterModule. The ecs and input modules are two of them.
+// that provide them, with RegisterModule. The ecs, input and ui modules are three of them.
 namespace VM
 {
     // Creates the Lua state and opens its libraries, the FFI and the JIT among them,

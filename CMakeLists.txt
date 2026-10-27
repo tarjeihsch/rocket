@@ -63,6 +63,9 @@ add_test(NAME ECSScript COMMAND ECSScriptTest)
 add_subdirectory(Source/Tests/Platform)
 add_test(NAME Platform COMMAND PlatformTest)
 
+add_subdirectory(Source/Tests/UI)
+add_test(NAME UI COMMAND UIScriptTest)
+
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set_target_properties(glfw PROPERTIES FOLDER "ThirdParty/glfw")
 

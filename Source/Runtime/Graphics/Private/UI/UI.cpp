@@ -5,7 +5,9 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <string_view>
 
 #include <Graphics.h>
@@ -14,9 +16,20 @@
 #include <Math/MathUtils.h>
 #include <Module.h>
 #include <TickScheduler.h>
+#include <VM.h>
 
 #include "UI/UIGlobals.h"
 #include "UI/UIUtils.h"
+
+// Marks a function of the C bridge as exported from the executable, so that the FFI of
+// a script finds it by name in ffi.C.
+#ifndef UI_API
+#if defined(_WIN32)
+#define UI_API __declspec(dllexport)
+#else
+#define UI_API __attribute__((visibility("default")))
+#endif
+#endif
 
 // The buttons whose press belongs to the context it began over.
 static constexpr Button MouseButtons[] = { Button::Left, Button::Middle, Button::Right };
@@ -1165,6 +1178,384 @@ static void TickUIEndFrame(float delta_time)
     }
 }
 
+// The layout and the enums as the declarations in the Lua source below lay them out.
+static_assert(sizeof(UISize) == 8 && offsetof(UISize, value) == 4);
+static_assert(sizeof(UILayout) == 72 && offsetof(UILayout, width) == 4 && offsetof(UILayout, height) == 12 && offsetof(UILayout, anchor) == 20
+    && offsetof(UILayout, pivot) == 28 && offsetof(UILayout, offset) == 36 && offsetof(UILayout, direction) == 44
+    && offsetof(UILayout, padding) == 48 && offsetof(UILayout, gap) == 64 && offsetof(UILayout, overflow) == 68);
+static_assert(sizeof(Matrix4x4f) == 16 * sizeof(float));
+
+static_assert(u8(UIPosition::Relative) == 0 && u8(UIPosition::Absolute) == 1);
+static_assert(u8(UISizing::Fit) == 0 && u8(UISizing::Grow) == 1 && u8(UISizing::Fixed) == 2 && u8(UISizing::Percent) == 3);
+static_assert(u8(UIDirection::Row) == 0 && u8(UIDirection::Column) == 1);
+static_assert(u8(UIJustify::Start) == 0 && u8(UIJustify::Center) == 1 && u8(UIJustify::End) == 2 && u8(UIJustify::SpaceBetween) == 3);
+static_assert(u8(UIAlign::Start) == 0 && u8(UIAlign::Center) == 1 && u8(UIAlign::End) == 2);
+static_assert(u8(UIOverflow::Visible) == 0 && u8(UIOverflow::Clip) == 1 && u8(UIOverflow::Scroll) == 2);
+
+// The ui module: the widgets of the UI, over the functions of the bridge, declared every frame
+// from the Update of a script. The module is registered before the VM starts, so it declares
+// its bridge to the FFI when require runs it, and not when it registers. What C++ takes by
+// pointer a script gives and gets back: a widget returns whether it changed and then the value.
+// Layouts and sizes are tables of the members of UILayout and UISize, laid over the layout
+// C++ starts from, so a script names only what it sets.
+static constexpr std::string_view UISource = R"lua(
+local ffi = require("ffi")
+local C = ffi.C
+
+ffi.cdef[[
+typedef struct { uint8_t sizing; float value; } UISize;
+typedef struct {
+    uint8_t position;
+    UISize width;
+    UISize height;
+    Vector2 anchor;
+    Vector2 pivot;
+    Vector2 offset;
+    uint8_t direction;
+    uint8_t justify;
+    uint8_t align;
+    Vector4 padding;
+    float gap;
+    uint8_t overflow;
+} UILayout;
+
+bool UI_BeginWindow(const char* title, bool* open);
+void UI_EndWindow();
+void UI_BeginRow();
+void UI_EndRow();
+void UI_BeginColumn();
+void UI_EndColumn();
+void UI_BeginPanel(const char* id, const UILayout* layout);
+void UI_EndPanel();
+void UI_BeginWorldPanel(const char* id, const float* transform, const UILayout* layout);
+void UI_BeginScrollView(const char* id, float height);
+void UI_EndScrollView();
+void UI_SetNextSize(const UISize* width, const UISize* height);
+void UI_GetDefaultLayout(UILayout* layout);
+bool UI_Button(const char* label);
+bool UI_Checkbox(const char* label, bool* value);
+bool UI_SliderFloat(const char* label, float* value, float min, float max);
+bool UI_InputText(const char* label, char* text, uint32_t capacity);
+bool UI_TreeNode(const char* label);
+void UI_EndTreeNode();
+void UI_Text(const char* text);
+void UI_Image(uint64_t image, float width, float height);
+void UI_ProgressBar(float fraction, const char* overlay);
+void UI_PushID(const char* id);
+void UI_PushIDInt(int32_t id);
+void UI_PopID();
+]]
+
+local ui = {}
+
+ui.Position = { Relative = 0, Absolute = 1 }
+ui.Sizing = { Fit = 0, Grow = 1, Fixed = 2, Percent = 3 }
+ui.Direction = { Row = 0, Column = 1 }
+ui.Justify = { Start = 0, Center = 1, End = 2, SpaceBetween = 3 }
+ui.Align = { Start = 0, Center = 1, End = 2 }
+ui.Overflow = { Visible = 0, Clip = 1, Scroll = 2 }
+
+-- The longest text a field holds, with the terminator.
+local TextCapacity = 256
+
+local flag = ffi.new("bool[1]")
+local number = ffi.new("float[1]")
+local text = ffi.new("char[?]", TextCapacity)
+local layout = ffi.new("UILayout[1]")
+local sizes = ffi.new("UISize[2]")
+
+-- Sets the members a table names, in the struct and in the structs it holds. A name the
+-- struct does not have is an error.
+local function assign(target, fields)
+    for key, value in pairs(fields) do
+        if type(value) == "table" then
+            assign(target[key], value)
+        else
+            target[key] = value
+        end
+    end
+end
+
+-- The layout of a table, over the one C++ starts from.
+local function getLayout(fields)
+    C.UI_GetDefaultLayout(layout)
+    assign(layout[0], fields or {})
+
+    return layout
+end
+
+-- Returns whether the window is open, and the flag that closing it clears when given one.
+function ui.BeginWindow(title, open)
+    if open == nil then
+        return C.UI_BeginWindow(title, nil)
+    end
+
+    flag[0] = open
+
+    local visible = C.UI_BeginWindow(title, flag)
+
+    return visible, flag[0]
+end
+
+function ui.EndWindow()
+    C.UI_EndWindow()
+end
+
+function ui.BeginRow()
+    C.UI_BeginRow()
+end
+
+function ui.EndRow()
+    C.UI_EndRow()
+end
+
+function ui.BeginColumn()
+    C.UI_BeginColumn()
+end
+
+function ui.EndColumn()
+    C.UI_EndColumn()
+end
+
+function ui.BeginPanel(id, fields)
+    C.UI_BeginPanel(id, getLayout(fields))
+end
+
+function ui.EndPanel()
+    C.UI_EndPanel()
+end
+
+-- The transform is the 16 numbers of a Matrix4x4f, in the order they lie in memory.
+function ui.BeginWorldPanel(id, transform, fields)
+    C.UI_BeginWorldPanel(id, ffi.new("float[16]", transform), getLayout(fields))
+end
+
+function ui.BeginScrollView(id, height)
+    C.UI_BeginScrollView(id, height)
+end
+
+function ui.EndScrollView()
+    C.UI_EndScrollView()
+end
+
+function ui.SetNextSize(width, height)
+    ffi.fill(sizes, ffi.sizeof(sizes))
+    assign(sizes[0], width)
+    assign(sizes[1], height)
+
+    C.UI_SetNextSize(sizes, sizes + 1)
+end
+
+function ui.Button(label)
+    return C.UI_Button(label)
+end
+
+function ui.Checkbox(label, value)
+    flag[0] = value
+
+    local changed = C.UI_Checkbox(label, flag)
+
+    return changed, flag[0]
+end
+
+function ui.SliderFloat(label, value, min, max)
+    number[0] = value
+
+    local changed = C.UI_SliderFloat(label, number, min, max)
+
+    return changed, number[0]
+end
+
+-- A string longer than the field holds is cut to it.
+function ui.InputText(label, value)
+    ffi.fill(text, TextCapacity)
+    ffi.copy(text, value, math.min(#value, TextCapacity - 1))
+
+    local changed = C.UI_InputText(label, text, TextCapacity)
+
+    return changed, ffi.string(text)
+end
+
+-- Returns whether the node is open, in which case EndTreeNode closes it.
+function ui.TreeNode(label)
+    return C.UI_TreeNode(label)
+end
+
+function ui.EndTreeNode()
+    C.UI_EndTreeNode()
+end
+
+function ui.Text(format, ...)
+    C.UI_Text(string.format(format, ...))
+end
+
+function ui.Image(image, width, height)
+    C.UI_Image(image, width, height)
+end
+
+function ui.ProgressBar(fraction, overlay)
+    C.UI_ProgressBar(fraction, overlay)
+end
+
+function ui.PushID(id)
+    if type(id) == "number" then
+        C.UI_PushIDInt(id)
+    else
+        C.UI_PushID(id)
+    end
+end
+
+function ui.PopID()
+    C.UI_PopID()
+end
+
+return ui
+)lua";
+
+// The C bridge of the ui module. Its functions are only named by the Lua source above, so they
+// are declared there and not in a header, and they are exported to the FFI by name. They call
+// the functions of UI.h as C++ does: every Begin is closed by its End, inside a frame.
+extern "C"
+{
+UI_API bool UI_BeginWindow(const char* title, bool* open)
+{
+    return UI::BeginWindow(title, open);
+}
+
+UI_API void UI_EndWindow()
+{
+    UI::EndWindow();
+}
+
+UI_API void UI_BeginRow()
+{
+    UI::BeginRow();
+}
+
+UI_API void UI_EndRow()
+{
+    UI::EndRow();
+}
+
+UI_API void UI_BeginColumn()
+{
+    UI::BeginColumn();
+}
+
+UI_API void UI_EndColumn()
+{
+    UI::EndColumn();
+}
+
+UI_API void UI_BeginPanel(const char* id, const UILayout* layout)
+{
+    UI::BeginPanel(id, *layout);
+}
+
+UI_API void UI_EndPanel()
+{
+    UI::EndPanel();
+}
+
+UI_API void UI_BeginWorldPanel(const char* id, const float* transform, const UILayout* layout)
+{
+    Matrix4x4f matrix;
+    std::memcpy(&matrix, transform, sizeof(matrix));
+
+    UI::BeginWorldPanel(id, matrix, *layout);
+}
+
+UI_API void UI_BeginScrollView(const char* id, float height)
+{
+    UI::BeginScrollView(id, height);
+}
+
+UI_API void UI_EndScrollView()
+{
+    UI::EndScrollView();
+}
+
+UI_API void UI_SetNextSize(const UISize* width, const UISize* height)
+{
+    UI::SetNextSize(*width, *height);
+}
+
+// The layout C++ starts a container from, so the Lua source does not repeat its defaults.
+UI_API void UI_GetDefaultLayout(UILayout* layout)
+{
+    *layout = UILayout();
+}
+
+UI_API bool UI_Button(const char* label)
+{
+    return UI::Button(label);
+}
+
+UI_API bool UI_Checkbox(const char* label, bool* value)
+{
+    return UI::Checkbox(label, value);
+}
+
+UI_API bool UI_SliderFloat(const char* label, float* value, float min, float max)
+{
+    return UI::SliderFloat(label, value, min, max);
+}
+
+// Edits the text in the buffer, which holds capacity characters with the terminator.
+UI_API bool UI_InputText(const char* label, char* text, uint32_t capacity)
+{
+    std::string value(text);
+    const bool changed = UI::InputText(label, &value);
+
+    const size_t length = std::min<size_t>(value.size(), capacity - 1);
+    std::memcpy(text, value.data(), length);
+    text[length] = '\0';
+
+    return changed;
+}
+
+UI_API bool UI_TreeNode(const char* label)
+{
+    return UI::TreeNode(label);
+}
+
+UI_API void UI_EndTreeNode()
+{
+    UI::EndTreeNode();
+}
+
+// The script formats the text, so it is not a format here.
+UI_API void UI_Text(const char* text)
+{
+    UI::Text("%s", text);
+}
+
+UI_API void UI_Image(uint64_t image, float width, float height)
+{
+    UI::Image(image, Vector2(width, height));
+}
+
+UI_API void UI_ProgressBar(float fraction, const char* overlay)
+{
+    UI::ProgressBar(fraction, overlay);
+}
+
+UI_API void UI_PushID(const char* id)
+{
+    UI::PushID(id);
+}
+
+UI_API void UI_PushIDInt(int32_t id)
+{
+    UI::PushID(id);
+}
+
+UI_API void UI_PopID()
+{
+    UI::PopID();
+}
+}
+
 class UIModule final : public IModule
 {
 public:
@@ -1175,6 +1566,9 @@ public:
 
     void Init() override
     {
+        // The ui module is the chunk preloaded under its name, which require runs once.
+        VM::RegisterModule("ui", UISource);
+
         TickScheduler::Register(TickScheduler::Stage::PreSimulation, 15, "UINewFrame", TickUINewFrame);
         TickScheduler::Register(TickScheduler::Stage::PostSimulation, 10, "UIEndFrame", TickUIEndFrame);
     }
