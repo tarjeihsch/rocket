@@ -61,7 +61,7 @@ namespace RHI
 
     static constexpr uint32_t           MAX_SHADER_RESOURCE_SAMPLED_TEXTURES                = 2048U;
     static constexpr uint32_t           MAX_SHADER_RESOURCE_STORAGE_TEXTURES                = 64U;
-    static constexpr uint32_t           MAX_SHADER_RESOURCE_STORAGE_BUFFERS                 = 16U;
+    static constexpr uint32_t           MAX_SHADER_RESOURCE_STORAGE_BUFFERS                 = 32U;
     static constexpr uint32_t           MAX_SHADER_RESOURCE_SAMPLERS                        = 1024U;
     static constexpr uint32_t           MAX_SHADER_RESOURCE_ACCELERATION_STRUCTURES         = 8U;
 
@@ -896,6 +896,8 @@ namespace RHI
         request_device_features.multiDrawIndirect = VK_TRUE;
         request_device_features.drawIndirectFirstInstance = VK_TRUE;
         request_device_features.shaderStorageImageArrayDynamicIndexing = VK_TRUE;
+        request_device_features.shaderStorageImageReadWithoutFormat = VK_TRUE;
+        request_device_features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
         request_device_features.pipelineStatisticsQuery = VK_TRUE;
         request_device_features.fillModeNonSolid = VK_TRUE;
 
