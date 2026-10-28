@@ -42,9 +42,9 @@ namespace
     constexpr float MaxAnisotropy = 16.0f;
 
     constexpr u32 PersistentBufferCount = 8;
-    constexpr u32 TransientBufferCount = 8;
+    constexpr u32 TransientBufferCount = 24;
 
-    constexpr u32 TransientRWTextureCount = 16;
+    constexpr u32 TransientRWTextureCount = 32;
 
     // The vertices and indices the geometry pools have room for at first. They
     // grow by half whenever a mesh does not fit.
