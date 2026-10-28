@@ -39,6 +39,16 @@ namespace Log
     // Passing nullptr unregisters the console's sink.
     void SetConsoleSink(Sink sink);
 
+    // While the queue is on, each message sent to the Console sink is also kept for a
+    // console that cannot be called from the log, such as one in a script, which takes the
+    // messages out one by one from the main thread. The queue holds the most recent
+    // messages, and turning it off or on again empties it. Any thread can log.
+    void SetConsoleQueue(bool enabled);
+
+    // Takes the oldest message out of the queue and copies it to the buffer, cut to the
+    // capacity with its terminator. Returns false when the queue is empty.
+    bool PopConsoleMessage(Level& level, char* message, u32 capacity);
+
     // Without sinks, the message goes to the terminal.
     void Printf(const char* format, ...);
     void Printf(Sinks sinks, const char* format, ...);

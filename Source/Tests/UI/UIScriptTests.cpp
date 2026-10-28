@@ -288,6 +288,98 @@ static void CheckWorldPanel()
     assert(g_ui_context.world_roots[0].node->layout.width.value == 10.0f);
 }
 
+// Each variable of the theme has a function that sets it and gives back the value it replaced.
+static void CheckTheme()
+{
+    const UITheme saved = g_ui_theme;
+
+    g_ui_theme.font = 11;
+    assert(VM::RunString("assert(SetFont(12) == 11ULL)", "=font"));
+    assert(g_ui_theme.font == 12);
+
+    g_ui_theme.font_size = 1.0f;
+    assert(VM::RunString("assert(SetFontSize(11) == 1)", "=font_size"));
+    assert(g_ui_theme.font_size == 11.0f);
+
+    g_ui_theme.border_radius = 2.0f;
+    assert(VM::RunString("assert(SetBorderRadius(12) == 2)", "=border_radius"));
+    assert(g_ui_theme.border_radius == 12.0f);
+
+    g_ui_theme.border_width = 3.0f;
+    assert(VM::RunString("assert(SetBorderWidth(13) == 3)", "=border_width"));
+    assert(g_ui_theme.border_width == 13.0f);
+
+    g_ui_theme.spacing = 4.0f;
+    assert(VM::RunString("assert(SetSpacing(14) == 4)", "=spacing"));
+    assert(g_ui_theme.spacing == 14.0f);
+
+    g_ui_theme.indent = 5.0f;
+    assert(VM::RunString("assert(SetIndent(15) == 5)", "=indent"));
+    assert(g_ui_theme.indent == 15.0f);
+
+    g_ui_theme.item_width = 6.0f;
+    assert(VM::RunString("assert(SetItemWidth(16) == 6)", "=item_width"));
+    assert(g_ui_theme.item_width == 16.0f);
+
+    g_ui_theme.scroll_speed = 7.0f;
+    assert(VM::RunString("assert(SetScrollSpeed(17) == 7)", "=scroll_speed"));
+    assert(g_ui_theme.scroll_speed == 17.0f);
+
+    g_ui_theme.window_color = Vector4(1.0f, 2.0f, 3.0f, 4.0f);
+    assert(VM::RunString("local a, b, c, d = SetWindowColor(1, 2, 3, 4) assert(a == 1 and b == 2 and c == 3 and d == 4)", "=window_color"));
+    assert(g_ui_theme.window_color.x == 1.0f && g_ui_theme.window_color.y == 2.0f && g_ui_theme.window_color.z == 3.0f && g_ui_theme.window_color.w == 4.0f);
+
+    g_ui_theme.title_color = Vector4(2.0f, 3.0f, 4.0f, 5.0f);
+    assert(VM::RunString("local a, b, c, d = SetTitleColor(1, 2, 3, 4) assert(a == 2 and b == 3 and c == 4 and d == 5)", "=title_color"));
+    assert(g_ui_theme.title_color.x == 1.0f && g_ui_theme.title_color.y == 2.0f && g_ui_theme.title_color.z == 3.0f && g_ui_theme.title_color.w == 4.0f);
+
+    g_ui_theme.border_color = Vector4(3.0f, 4.0f, 5.0f, 6.0f);
+    assert(VM::RunString("local a, b, c, d = SetBorderColor(1, 2, 3, 4) assert(a == 3 and b == 4 and c == 5 and d == 6)", "=border_color"));
+    assert(g_ui_theme.border_color.x == 1.0f && g_ui_theme.border_color.y == 2.0f && g_ui_theme.border_color.z == 3.0f && g_ui_theme.border_color.w == 4.0f);
+
+    g_ui_theme.frame_color = Vector4(4.0f, 5.0f, 6.0f, 7.0f);
+    assert(VM::RunString("local a, b, c, d = SetFrameColor(1, 2, 3, 4) assert(a == 4 and b == 5 and c == 6 and d == 7)", "=frame_color"));
+    assert(g_ui_theme.frame_color.x == 1.0f && g_ui_theme.frame_color.y == 2.0f && g_ui_theme.frame_color.z == 3.0f && g_ui_theme.frame_color.w == 4.0f);
+
+    g_ui_theme.frame_hot_color = Vector4(5.0f, 6.0f, 7.0f, 8.0f);
+    assert(VM::RunString("local a, b, c, d = SetFrameHotColor(1, 2, 3, 4) assert(a == 5 and b == 6 and c == 7 and d == 8)", "=frame_hot_color"));
+    assert(g_ui_theme.frame_hot_color.x == 1.0f && g_ui_theme.frame_hot_color.y == 2.0f && g_ui_theme.frame_hot_color.z == 3.0f && g_ui_theme.frame_hot_color.w == 4.0f);
+
+    g_ui_theme.frame_active_color = Vector4(6.0f, 7.0f, 8.0f, 9.0f);
+    assert(VM::RunString("local a, b, c, d = SetFrameActiveColor(1, 2, 3, 4) assert(a == 6 and b == 7 and c == 8 and d == 9)", "=frame_active_color"));
+    assert(g_ui_theme.frame_active_color.x == 1.0f && g_ui_theme.frame_active_color.y == 2.0f && g_ui_theme.frame_active_color.z == 3.0f && g_ui_theme.frame_active_color.w == 4.0f);
+
+    g_ui_theme.button_color = Vector4(7.0f, 8.0f, 9.0f, 10.0f);
+    assert(VM::RunString("local a, b, c, d = SetButtonColor(1, 2, 3, 4) assert(a == 7 and b == 8 and c == 9 and d == 10)", "=button_color"));
+    assert(g_ui_theme.button_color.x == 1.0f && g_ui_theme.button_color.y == 2.0f && g_ui_theme.button_color.z == 3.0f && g_ui_theme.button_color.w == 4.0f);
+
+    g_ui_theme.button_hot_color = Vector4(8.0f, 9.0f, 10.0f, 11.0f);
+    assert(VM::RunString("local a, b, c, d = SetButtonHotColor(1, 2, 3, 4) assert(a == 8 and b == 9 and c == 10 and d == 11)", "=button_hot_color"));
+    assert(g_ui_theme.button_hot_color.x == 1.0f && g_ui_theme.button_hot_color.y == 2.0f && g_ui_theme.button_hot_color.z == 3.0f && g_ui_theme.button_hot_color.w == 4.0f);
+
+    g_ui_theme.button_active_color = Vector4(9.0f, 10.0f, 11.0f, 12.0f);
+    assert(VM::RunString("local a, b, c, d = SetButtonActiveColor(1, 2, 3, 4) assert(a == 9 and b == 10 and c == 11 and d == 12)", "=button_active_color"));
+    assert(g_ui_theme.button_active_color.x == 1.0f && g_ui_theme.button_active_color.y == 2.0f && g_ui_theme.button_active_color.z == 3.0f && g_ui_theme.button_active_color.w == 4.0f);
+
+    g_ui_theme.accent_color = Vector4(10.0f, 11.0f, 12.0f, 13.0f);
+    assert(VM::RunString("local a, b, c, d = SetAccentColor(1, 2, 3, 4) assert(a == 10 and b == 11 and c == 12 and d == 13)", "=accent_color"));
+    assert(g_ui_theme.accent_color.x == 1.0f && g_ui_theme.accent_color.y == 2.0f && g_ui_theme.accent_color.z == 3.0f && g_ui_theme.accent_color.w == 4.0f);
+
+    g_ui_theme.window_padding = Vector4(11.0f, 12.0f, 13.0f, 14.0f);
+    assert(VM::RunString("local a, b, c, d = SetWindowPadding(1, 2, 3, 4) assert(a == 11 and b == 12 and c == 13 and d == 14)", "=window_padding"));
+    assert(g_ui_theme.window_padding.x == 1.0f && g_ui_theme.window_padding.y == 2.0f && g_ui_theme.window_padding.z == 3.0f && g_ui_theme.window_padding.w == 4.0f);
+
+    g_ui_theme.frame_padding = Vector4(12.0f, 13.0f, 14.0f, 15.0f);
+    assert(VM::RunString("local a, b, c, d = SetFramePadding(1, 2, 3, 4) assert(a == 12 and b == 13 and c == 14 and d == 15)", "=frame_padding"));
+    assert(g_ui_theme.frame_padding.x == 1.0f && g_ui_theme.frame_padding.y == 2.0f && g_ui_theme.frame_padding.z == 3.0f && g_ui_theme.frame_padding.w == 4.0f);
+
+    g_ui_theme.window_position = Vector2(5.0f, 6.0f);
+    assert(VM::RunString("local x, y = SetWindowPosition(7, 8) assert(x == 5 and y == 6)", "=window_position"));
+    assert(g_ui_theme.window_position.x == 7.0f && g_ui_theme.window_position.y == 8.0f);
+
+    g_ui_theme = saved;
+}
+
 int main(int argc, char** argv)
 {
     CommandLine::Init(argc, argv);
@@ -310,6 +402,7 @@ int main(int argc, char** argv)
     CheckNextSize();
     CheckWidgets();
     CheckWorldPanel();
+    CheckTheme();
 
     Module::Unregister(GetVMModule());
     Module::Unregister(GetUIModule());

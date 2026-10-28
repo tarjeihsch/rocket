@@ -1412,7 +1412,7 @@ namespace RHI
                 view_type = VK_IMAGE_VIEW_TYPE_2D;
                 break;
             }
-            case GPUTextureDimension::Texture3D:   
+            case GPUTextureDimension::Texture3D:
             {
                 texture_type = VK_IMAGE_TYPE_3D;
                 view_type = VK_IMAGE_VIEW_TYPE_3D;

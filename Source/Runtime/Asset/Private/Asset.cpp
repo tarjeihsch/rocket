@@ -287,6 +287,72 @@ AssetEntry* AssetManager::FindEntry(AssetId id)
     return existing != entries.end() ? &existing->second : nullptr;
 }
 
+AssetId AssetManager::FindId(std::string_view path)
+{
+    const AssetId id = HashName(path);
+
+    return FindEntry(id) != nullptr ? id : InvalidAssetId;
+}
+
+bool AssetManager::Exists(AssetId id)
+{
+    return FindEntry(id) != nullptr;
+}
+
+AssetState AssetManager::GetState(AssetId id)
+{
+    const AssetEntry* entry = FindEntry(id);
+
+    return entry != nullptr ? entry->state : AssetState::Unloaded;
+}
+
+bool AssetManager::LoadNow(AssetId id)
+{
+    AssetEntry* entry = FindEntry(id);
+
+    if (entry == nullptr)
+    {
+        Log::Error("[Asset] %016llx is not in the manifest\n", id);
+        return false;
+    }
+
+    StartLoad(*entry);
+    Flush(*entry);
+
+    return entry->state == AssetState::Loaded;
+}
+
+void AssetManager::LoadInBackground(AssetId id)
+{
+    AssetEntry* entry = FindEntry(id);
+
+    if (entry == nullptr)
+    {
+        Log::Error("[Asset] %016llx is not in the manifest\n", id);
+        return;
+    }
+
+    StartLoad(*entry);
+}
+
+void AssetManager::Pin(AssetId id)
+{
+    if (AssetEntry* entry = FindEntry(id))
+    {
+        ++entry->ref_count;
+    }
+}
+
+void AssetManager::Unpin(AssetId id)
+{
+    AssetEntry* entry = FindEntry(id);
+
+    if (entry != nullptr && entry->ref_count > 0)
+    {
+        --entry->ref_count;
+    }
+}
+
 bool AssetManager::LoadEntry(AssetId id, IAssetLoader& loader)
 {
     AssetEntry* entry = FindEntry(id);
@@ -533,4 +599,71 @@ IModule* GetAssetModule()
 {
     static AssetModule module;
     return &module;
+}
+
+// The pins the scripts hold, by the ID of the asset and how many of them.
+static std::unordered_map<AssetId, u32> s_retained;
+
+void ReleaseRetainedAssets()
+{
+    for (const auto& [id, count] : s_retained)
+    {
+        for (u32 pin = 0; pin < count; ++pin)
+        {
+            AssetManager::Get().Unpin(id);
+        }
+    }
+
+    s_retained.clear();
+}
+
+extern "C"
+{
+    ASSET_API uint64_t Asset_Find(const char* path)
+    {
+        return AssetManager::Get().FindId(path);
+    }
+
+    ASSET_API uint32_t Asset_GetState(uint64_t id)
+    {
+        AssetManager& asset_manager = AssetManager::Get();
+
+        return asset_manager.Exists(id) ? static_cast<uint32_t>(asset_manager.GetState(id)) : 4;
+    }
+
+    ASSET_API bool Asset_Load(uint64_t id)
+    {
+        return AssetManager::Get().LoadNow(id);
+    }
+
+    ASSET_API void Asset_LoadAsync(uint64_t id)
+    {
+        AssetManager::Get().LoadInBackground(id);
+    }
+
+    ASSET_API void Asset_Retain(uint64_t id)
+    {
+        if (AssetManager::Get().Exists(id))
+        {
+            AssetManager::Get().Pin(id);
+            ++s_retained[id];
+        }
+    }
+
+    ASSET_API void Asset_Release(uint64_t id)
+    {
+        const auto retained = s_retained.find(id);
+
+        if (retained == s_retained.end())
+        {
+            return;
+        }
+
+        AssetManager::Get().Unpin(id);
+
+        if (--retained->second == 0)
+        {
+            s_retained.erase(retained);
+        }
+    }
 }

@@ -163,6 +163,14 @@ INPUT_API bool Input_IsButtonHeldFor(uint32_t button, float seconds, uint32_t co
     return IsButton(button) && Input::IsButtonHeldFor(static_cast<Button>(button), seconds, ToContext(context));
 }
 
+INPUT_API void Input_Capture(uint32_t context, uint32_t device)
+{
+    if (context <= static_cast<uint32_t>(Input::Context::Game) && device <= static_cast<uint32_t>(Input::Device::Keyboard))
+    {
+        Input::Capture(ToContext(context), static_cast<Input::Device>(device));
+    }
+}
+
 INPUT_API float Input_GetButtonHoldTime(uint32_t button, uint32_t context)
 {
     return IsButton(button) ? Input::GetButtonHoldTime(static_cast<Button>(button), ToContext(context)) : 0.0f;

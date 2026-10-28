@@ -27,6 +27,12 @@
 // not fill the log with a frame's worth of the same, until its script is run or loaded
 // again. The Update of the others go on.
 //
+// A script can also define PreUpdate(delta_time), which the VM calls every frame in the PreSimulation
+// stage, behind the new frame of the UI and before the world's systems, in the order the scripts were
+// first run. A script that declares widgets of its own, or captures the input of a device so the game
+// does not read it, does so there, since the systems of the game have read the input by Update. It fails
+// and stops as an Update does.
+//
 // A script can also define Init and Shutdown. Init is called once, with no arguments, right
 // after the script runs for the first time and before its Update is first called, and not
 // when the script is run or loaded again, as it keeps its globals. Shutdown is called as the
@@ -91,4 +97,11 @@ extern "C"
     // Runs a line as the console does: as a command, or as setting a variable.
     // Returns whether the line was either.
     VM_API bool VM_RunCommand(const char* line);
+
+    // Sets a variable as the console does with a line that names one. Returns whether the
+    // line did.
+    VM_API bool VM_SetVariable(const char* line);
+
+    // Writes the message and a newline to the terminal only, not the console.
+    VM_API void VM_LogTerminal(const char* message);
 }

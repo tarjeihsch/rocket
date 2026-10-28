@@ -434,6 +434,117 @@ static void CheckInit()
     assert(VM::RunScript(FindScript("Scripts/LifeB.script")));
 }
 
+// The assets of the game from a script: found by path, loaded in the call or in the background, and
+// kept loaded for as long as they are retained.
+static void CheckAssets()
+{
+    AssetManager& asset_manager = AssetManager::Get();
+    const AssetId plain = HashName("Scripts/Plain.script");
+    const AssetId background = HashName("Scripts/PlainAsync.script");
+
+    assert(asset_manager.GetState(plain) == AssetState::Unloaded);
+
+    assert(VM::RunString(R"(
+        plain = FindAsset('Scripts/Plain.script')
+        assert(plain ~= nil)
+        assert(FindAsset('Scripts/NoSuch.script') == nil)
+        assert(GetAssetState(plain) == AssetState.Unloaded)
+        assert(GetAssetState(0x1234ULL) == AssetState.Missing)
+        assert(LoadAsset(plain))
+        assert(GetAssetState(plain) == AssetState.Loaded)
+        assert(not LoadAsset(0x1234ULL))
+        RetainAsset(plain)
+    )", "=assets"));
+
+    // What a script retains stays loaded, and what it let go of is free to unload. A release
+    // that has no retain is ignored.
+    asset_manager.UnloadUnused();
+    assert(asset_manager.GetState(plain) == AssetState::Loaded);
+
+    assert(VM::RunString("ReleaseAsset(plain) ReleaseAsset(plain)", "=release"));
+    asset_manager.UnloadUnused();
+    assert(asset_manager.GetState(plain) == AssetState::Unloaded);
+
+    // A load in the background is in progress when the call returns, and the script reads when it is done.
+    assert(VM::RunString(R"(
+        background = FindAsset('Scripts/PlainAsync.script')
+        LoadAssetAsync(background)
+        RetainAsset(background)
+        RetainAsset(background)
+        assert(GetAssetState(background) == AssetState.Loading)
+    )", "=background"));
+    assert(RunFramesUntil([&] { return asset_manager.GetState(background) == AssetState::Loaded; }));
+
+    // The VM lets go of the pins that are left as it shuts down.
+    asset_manager.UnloadUnused();
+    assert(asset_manager.GetState(background) == AssetState::Loaded);
+
+    ReleaseRetainedAssets();
+    asset_manager.UnloadUnused();
+    assert(asset_manager.GetState(background) == AssetState::Unloaded);
+}
+
+// The messages sent to the console are queued for a script while the queue is on, the oldest
+// first, and the queue keeps the most recent ones.
+static void CheckLogQueue()
+{
+    Log::Printf(Log::Sinks::Console, "before the queue");
+
+    assert(VM::RunString("SetConsoleQueue(true) assert(PopConsoleMessage() == nil)", "=queue"));
+
+    Log::Printf(Log::Sinks::Console, "queued %d", 1);
+    Log::Printf(Log::Sinks::Terminal, "terminal only");
+    Log::Printf(Log::Sinks::Terminal | Log::Sinks::Console, "both\nlines");
+
+    assert(VM::RunString(R"(
+        local message, level = PopConsoleMessage()
+        assert(message == 'queued 1' and level == LogLevel.Info)
+
+        message = PopConsoleMessage()
+        assert(message == 'both\nlines')
+        assert(PopConsoleMessage() == nil)
+    )", "=pop"));
+
+    for (int index = 0; index < 300; ++index)
+    {
+        Log::Printf(Log::Sinks::Console, "m%d", index);
+    }
+
+    assert(VM::RunString(R"(
+        local count = 0
+        local first = PopConsoleMessage()
+        assert(first == 'm44')
+
+        while PopConsoleMessage() do count = count + 1 end
+        assert(count == 255)
+
+        SetConsoleQueue(false)
+    )", "=cap"));
+
+    Log::Printf(Log::Sinks::Console, "after the queue");
+    assert(VM::RunString("assert(PopConsoleMessage() == nil)", "=off"));
+}
+
+// PreUpdate runs every frame in the PreSimulation stage, before the Update of the scripts, and
+// one that fails stops as an Update does.
+static void CheckPreUpdate()
+{
+    assert(VM::RunScript(FindScript("Scripts/Pre.script")));
+    assert(VM::RunScript(FindScript("Scripts/PreFail.script")));
+
+    g_reports.clear();
+    TickScheduler::Run(0.1f);
+
+    const size_t pre = g_reports.find("pre,");
+    assert(pre != std::string::npos && pre < g_reports.find("update,"));
+    assert(CountLogged("pre boom") == 1);
+
+    g_reports.clear();
+    TickScheduler::Run(0.1f);
+    assert(g_reports.find("pre,") != std::string::npos);
+    assert(CountLogged("pre boom") == 1);
+}
+
 // The VM has shut down: Shutdown was called for each script in the reverse of the order they
 // were run in, and the one that failed did not stop the others.
 static void CheckShutdown()
@@ -457,6 +568,13 @@ static void CheckBridge()
     assert(s_cvar_value.Get() == 3.5f);
 
     assert(VM::RunString("assert(not require('ffi').C.VM_RunCommand('vm_missing'))", "=missing"));
+
+    // A variable is set by name, and a command is not one.
+    assert(VM::RunString("assert(require('ffi').C.VM_SetVariable('vm_value 4.5'))", "=set"));
+    assert(s_cvar_value.Get() == 4.5f);
+    assert(VM::RunString("assert(not require('ffi').C.VM_SetVariable('vm_report a'))", "=notvariable"));
+
+    assert(VM::RunString("require('ffi').C.VM_LogTerminal('terminal')", "=terminal"));
 }
 
 int main(int argc, char** argv)
@@ -482,10 +600,22 @@ int main(int argc, char** argv)
         function Init() C.VM_RunCommand('vm_report inita') function Update(dt) C.VM_RunCommand('vm_report updatea') end end
         function Shutdown() C.VM_RunCommand('vm_report shutdowna') end
     )");
+    WriteScript("Scripts/Plain.script", "");
+    WriteScript("Scripts/PlainAsync.script", "");
+    WriteScript("Scripts/Pre.script", R"(
+        local C = require('ffi').C
+        function PreUpdate(dt) C.VM_RunCommand('vm_report pre') end
+        function Update(dt) C.VM_RunCommand('vm_report update') end
+    )");
+    WriteScript("Scripts/PreFail.script", "function PreUpdate(dt) error('pre boom') end");
     WriteScript("Scripts/LifeB.script", "function Shutdown() require('ffi').C.VM_RunCommand('vm_report shutdownb') end");
     WriteScript("Scripts/LifeFail.script", "function Init() error('init boom') end function Shutdown() error('shutdown boom') end");
     WriteScript("Scripts/LifeBroken.script", "error('chunk boom') function Init() require('ffi').C.VM_RunCommand('vm_report initbroken') end function Shutdown() require('ffi').C.VM_RunCommand('vm_report shutdownbroken') end");
     WriteManifest({
+        "Scripts/Plain.script",
+        "Scripts/PlainAsync.script",
+        "Scripts/Pre.script",
+        "Scripts/PreFail.script",
         "Scripts/LifeA.script",
         "Scripts/LifeB.script",
         "Scripts/LifeFail.script",
@@ -520,6 +650,9 @@ int main(int argc, char** argv)
     CheckHotReload();
     CheckEnvironments();
     CheckInit();
+    CheckAssets();
+    CheckLogQueue();
+    CheckPreUpdate();
 
     g_reports.clear();
     Module::Unregister(GetVMModule());

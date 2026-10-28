@@ -1,7 +1,13 @@
 #include "Log.h"
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <utility>
 
 #if defined(_WIN32)
     #include <io.h>
@@ -19,6 +25,13 @@ namespace
 
     Log::Sink g_sink = nullptr;
     Log::Sink g_console_sink = nullptr;
+
+    // The most messages the console queue keeps, and the queue.
+    constexpr size_t kConsoleQueueCapacity = 256;
+
+    std::mutex g_console_queue_mutex;
+    std::deque<std::pair<Log::Level, std::string>> g_console_queue;
+    bool g_console_queue_enabled = false;
 
     void DefaultSink(Log::Level level, const char* message)
     {
@@ -47,9 +60,24 @@ namespace
             sink(level, message);
         }
 
-        if (IsSet(sinks, Log::Sinks::Console) && g_console_sink != nullptr)
+        if (IsSet(sinks, Log::Sinks::Console))
         {
-            g_console_sink(level, message);
+            if (g_console_sink != nullptr)
+            {
+                g_console_sink(level, message);
+            }
+
+            std::lock_guard lock(g_console_queue_mutex);
+
+            if (g_console_queue_enabled)
+            {
+                if (g_console_queue.size() >= kConsoleQueueCapacity)
+                {
+                    g_console_queue.pop_front();
+                }
+
+                g_console_queue.emplace_back(level, message);
+            }
         }
     }
 }
@@ -64,6 +92,35 @@ namespace Log
     void SetConsoleSink(Sink sink)
     {
         g_console_sink = sink;
+    }
+
+    void SetConsoleQueue(bool enabled)
+    {
+        std::lock_guard lock(g_console_queue_mutex);
+
+        g_console_queue_enabled = enabled;
+        g_console_queue.clear();
+    }
+
+    bool PopConsoleMessage(Level& level, char* message, u32 capacity)
+    {
+        std::lock_guard lock(g_console_queue_mutex);
+
+        if (g_console_queue.empty() || capacity == 0)
+        {
+            return false;
+        }
+
+        const auto& [queued_level, queued_message] = g_console_queue.front();
+        const size_t length = std::min<size_t>(queued_message.size(), capacity - 1);
+
+        level = queued_level;
+        std::memcpy(message, queued_message.data(), length);
+        message[length] = '\0';
+
+        g_console_queue.pop_front();
+
+        return true;
     }
 
     void Printf(const char* format, ...)

@@ -55,6 +55,14 @@ static void WriteManifest(std::vector<std::string> paths)
     SaveFile((s_asset_dir / "Assets.manifest").string().c_str(), data);
 }
 
+// Capturing a device from a script reaches the input, and a context or a device that is not one
+// of the enum is ignored. The captures end with the frame.
+static void CheckCapture()
+{
+    assert(VM::RunString("Capture(Context.UI, Device.Keyboard) Capture(Context.Game, Device.Mouse) Capture(7, 0) Capture(0, 9)", "=capture"));
+    assert(VM::RunString("assert(not IsKeyDown(Key.A, nil, Context.Game) and not IsButtonDown(Button.Left, Context.Game))", "=captured"));
+}
+
 int main(int argc, char** argv)
 {
     CommandLine::Init(argc, argv);
@@ -72,6 +80,8 @@ int main(int argc, char** argv)
     Module::Register(GetPlatformModule());
     Module::Register(GetAssetModule());
     Module::Register(GetVMModule());
+
+    CheckCapture();
 
     Module::Unregister(GetVMModule());
     Module::Unregister(GetAssetModule());

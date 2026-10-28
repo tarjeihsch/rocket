@@ -1182,6 +1182,29 @@ static_assert(u8(UIJustify::Start) == 0 && u8(UIJustify::Center) == 1 && u8(UIJu
 static_assert(u8(UIAlign::Start) == 0 && u8(UIAlign::Center) == 1 && u8(UIAlign::End) == 2);
 static_assert(u8(UIOverflow::Visible) == 0 && u8(UIOverflow::Clip) == 1 && u8(UIOverflow::Scroll) == 2);
 
+// Sets a variable of the theme and gives back the one it replaced.
+template<typename T>
+static T SwapTheme(T& variable, T value)
+{
+    const T previous = variable;
+    variable = value;
+
+    return previous;
+}
+
+static void SwapThemeVector4(Vector4& variable, const float* value, float* previous)
+{
+    if (previous != nullptr)
+    {
+        previous[0] = variable.x;
+        previous[1] = variable.y;
+        previous[2] = variable.z;
+        previous[3] = variable.w;
+    }
+
+    variable = Vector4(value[0], value[1], value[2], value[3]);
+}
+
 // The C bridge of the ui module, declared in UI.h. Every Begin is closed by its End, inside a frame.
 extern "C"
 {
@@ -1309,6 +1332,119 @@ UI_API void UI_SetTextColor(const float* color, float* previous)
     previous[3] = text_color.A;
 
     text_color = LinearColor(color[0], color[1], color[2], color[3]);
+}
+
+UI_API uint64_t UI_SetFont(uint64_t font)
+{
+    return SwapTheme<u64>(g_ui_theme.font, font);
+}
+
+UI_API float UI_SetFontSize(float value)
+{
+    return SwapTheme(g_ui_theme.font_size, value);
+}
+
+UI_API float UI_SetBorderRadius(float value)
+{
+    return SwapTheme(g_ui_theme.border_radius, value);
+}
+
+UI_API float UI_SetBorderWidth(float value)
+{
+    return SwapTheme(g_ui_theme.border_width, value);
+}
+
+UI_API float UI_SetSpacing(float value)
+{
+    return SwapTheme(g_ui_theme.spacing, value);
+}
+
+UI_API float UI_SetIndent(float value)
+{
+    return SwapTheme(g_ui_theme.indent, value);
+}
+
+UI_API float UI_SetItemWidth(float value)
+{
+    return SwapTheme(g_ui_theme.item_width, value);
+}
+
+UI_API float UI_SetScrollSpeed(float value)
+{
+    return SwapTheme(g_ui_theme.scroll_speed, value);
+}
+
+UI_API void UI_SetWindowColor(const float* value, float* previous)
+{
+    SwapThemeVector4(g_ui_theme.window_color, value, previous);
+}
+
+UI_API void UI_SetTitleColor(const float* value, float* previous)
+{
+    SwapThemeVector4(g_ui_theme.title_color, value, previous);
+}
+
+UI_API void UI_SetBorderColor(const float* value, float* previous)
+{
+    SwapThemeVector4(g_ui_theme.border_color, value, previous);
+}
+
+UI_API void UI_SetFrameColor(const float* value, float* previous)
+{
+    SwapThemeVector4(g_ui_theme.frame_color, value, previous);
+}
+
+UI_API void UI_SetFrameHotColor(const float* value, float* previous)
+{
+    SwapThemeVector4(g_ui_theme.frame_hot_color, value, previous);
+}
+
+UI_API void UI_SetFrameActiveColor(const float* value, float* previous)
+{
+    SwapThemeVector4(g_ui_theme.frame_active_color, value, previous);
+}
+
+UI_API void UI_SetButtonColor(const float* value, float* previous)
+{
+    SwapThemeVector4(g_ui_theme.button_color, value, previous);
+}
+
+UI_API void UI_SetButtonHotColor(const float* value, float* previous)
+{
+    SwapThemeVector4(g_ui_theme.button_hot_color, value, previous);
+}
+
+UI_API void UI_SetButtonActiveColor(const float* value, float* previous)
+{
+    SwapThemeVector4(g_ui_theme.button_active_color, value, previous);
+}
+
+UI_API void UI_SetAccentColor(const float* value, float* previous)
+{
+    SwapThemeVector4(g_ui_theme.accent_color, value, previous);
+}
+
+UI_API void UI_SetWindowPadding(const float* value, float* previous)
+{
+    SwapThemeVector4(g_ui_theme.window_padding, value, previous);
+}
+
+UI_API void UI_SetFramePadding(const float* value, float* previous)
+{
+    SwapThemeVector4(g_ui_theme.frame_padding, value, previous);
+}
+
+UI_API void UI_SetWindowPosition(const float* value, float* previous)
+{
+    Vector2& position = g_ui_theme.window_position;
+
+    if (previous != nullptr)
+    {
+        previous[0] = position.x;
+        previous[1] = position.y;
+    }
+
+    position = Vector2(value[0], value[1]);
 }
 
 UI_API void UI_Image(uint64_t image, float width, float height)

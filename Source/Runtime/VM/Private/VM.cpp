@@ -43,6 +43,8 @@ void VM_Log(const char* message);
 void VM_LogWarning(const char* message);
 void VM_LogError(const char* message);
 bool VM_RunCommand(const char* line);
+bool VM_SetVariable(const char* line);
+void VM_LogTerminal(const char* message);
 
 float Math_Clamp(float value, float low, float high);
 float Math_Lerp(float a, float b, float t);
@@ -82,6 +84,7 @@ bool Input_IsKeyHeldFor(uint32_t key, float seconds, uint32_t context);
 float Input_GetKeyHoldTime(uint32_t key, uint32_t context);
 bool Input_IsButtonHeldFor(uint32_t button, float seconds, uint32_t context);
 float Input_GetButtonHoldTime(uint32_t button, uint32_t context);
+void Input_Capture(uint32_t context, uint32_t device);
 
 uint32_t ECS_AddActor();
 void ECS_RemoveActor(uint32_t actor);
@@ -134,13 +137,117 @@ bool UI_TreeNode(const char* label);
 void UI_EndTreeNode();
 void UI_Text(const char* text);
 void UI_SetTextColor(const float* color, float* previous);
+uint64_t UI_SetFont(uint64_t font);
+float UI_SetFontSize(float value);
+float UI_SetBorderRadius(float value);
+float UI_SetBorderWidth(float value);
+float UI_SetSpacing(float value);
+float UI_SetIndent(float value);
+float UI_SetItemWidth(float value);
+float UI_SetScrollSpeed(float value);
+void UI_SetWindowColor(const float* value, float* previous);
+void UI_SetTitleColor(const float* value, float* previous);
+void UI_SetBorderColor(const float* value, float* previous);
+void UI_SetFrameColor(const float* value, float* previous);
+void UI_SetFrameHotColor(const float* value, float* previous);
+void UI_SetFrameActiveColor(const float* value, float* previous);
+void UI_SetButtonColor(const float* value, float* previous);
+void UI_SetButtonHotColor(const float* value, float* previous);
+void UI_SetButtonActiveColor(const float* value, float* previous);
+void UI_SetAccentColor(const float* value, float* previous);
+void UI_SetWindowPadding(const float* value, float* previous);
+void UI_SetFramePadding(const float* value, float* previous);
+void UI_SetWindowPosition(const float* value, float* previous);
 void UI_Image(uint64_t image, float width, float height);
 void UI_ProgressBar(float fraction, const char* overlay);
 void UI_PushID(const char* id);
 void UI_PushIDInt(int32_t id);
 void UI_PopID();
 
+uint64_t Asset_Find(const char* path);
+uint32_t Asset_GetState(uint64_t id);
+bool Asset_Load(uint64_t id);
+void Asset_LoadAsync(uint64_t id);
+void Asset_Retain(uint64_t id);
+void Asset_Release(uint64_t id);
+
+void Log_SetConsoleQueue(bool enabled);
+bool Log_PopConsoleMessage(char* message, uint32_t capacity, uint8_t* level);
+
 ]]
+)lua";
+
+// The asset module: the assets of the game by path and ID, over the functions of the bridge
+// declared in Asset.h. A load is not waited for, so a script starts it and reads the state of
+// it each frame.
+static constexpr std::string_view AssetSource = R"lua(
+local ffi = require("ffi")
+local C = ffi.C
+
+AssetState = { Unloaded = 0, Loading = 1, Loaded = 2, Failed = 3, Missing = 4 }
+
+-- The ID of the asset cooked at the path, or nil when there is none. The ID is a 64 bit number
+-- the FFI holds, so it is compared with ==, and is not a key of a table.
+function FindAsset(path)
+    local id = C.Asset_Find(path)
+
+    if id == 0 then
+        return nil
+    end
+
+    return id
+end
+
+function GetAssetState(id)
+    return C.Asset_GetState(id)
+end
+
+-- Loads the asset before returning, and returns whether it is loaded.
+function LoadAsset(id)
+    return C.Asset_Load(id)
+end
+
+function LoadAssetAsync(id)
+    C.Asset_LoadAsync(id)
+end
+
+-- Keeps the asset loaded until it is released. What a script still retains is let go of as the
+-- VM shuts down.
+function RetainAsset(id)
+    C.Asset_Retain(id)
+end
+
+function ReleaseAsset(id)
+    C.Asset_Release(id)
+end
+)lua";
+
+// The log of the engine: the messages sent to the console, which a console in a script takes
+// from the queue of the log, over the functions declared in CoreModule.h.
+static constexpr std::string_view LogSource = R"lua(
+local ffi = require("ffi")
+local C = ffi.C
+
+LogLevel = { Info = 0, Warning = 1, Error = 2 }
+
+local MessageCapacity = 2048
+local message = ffi.new("char[?]", MessageCapacity)
+local level = ffi.new("uint8_t[1]")
+
+-- Keeps the messages sent to the console, up to the most recent ones, until they are taken. Turning
+-- it off or on again empties it.
+function SetConsoleQueue(enabled)
+    C.Log_SetConsoleQueue(enabled)
+end
+
+-- The oldest message of the queue and its Level, or nil when there is none.
+function PopConsoleMessage()
+    if not C.Log_PopConsoleMessage(message, MessageCapacity, level) then
+        return nil
+    end
+
+    return ffi.string(message), level[0]
+end
 )lua";
 
 // The input module: the input of the frame, over the functions of the bridge declared in
@@ -176,6 +283,7 @@ Button = enum({ "Unknown", "Left", "Middle", "Right", "X1", "X2" })
 -- The modifiers are flags, which a set of them is made of with bit.bor.
 Modifier = { None = 0, Ctrl = 1, Shift = 2, Alt = 4 }
 Context = { UI = 0, Game = 1 }
+Device = { Mouse = 0, Keyboard = 1 }
 
 local Game = Context.Game
 local axis = ffi.new("float[2]")
@@ -258,6 +366,12 @@ end
 
 function GetButtonHoldTime(button, context)
     return C.Input_GetButtonHoldTime(button, context or Game)
+end
+
+-- Hides the device from the contexts after the context until the frame ends, so the game does not
+-- read the keys a console in the UI context is typed with.
+function Capture(context, device)
+    C.Input_Capture(context, device)
 end
 
 )lua";
@@ -635,6 +749,103 @@ function SetTextColor(r, g, b, a)
     return previous[0], previous[1], previous[2], previous[3]
 end
 
+-- Sets the variable of the theme that the widgets declared after it take, and returns the value
+-- it replaced, which sets it back. The color and the padding are four numbers each, the padding
+-- as left, top, right and bottom.
+local function swapVector4(set, x, y, z, w)
+    color[0], color[1], color[2], color[3] = x, y, z, w
+    set(color, previous)
+
+    return previous[0], previous[1], previous[2], previous[3]
+end
+
+function SetFont(font)
+    return C.UI_SetFont(font)
+end
+
+function SetFontSize(value)
+    return C.UI_SetFontSize(value)
+end
+
+function SetBorderRadius(value)
+    return C.UI_SetBorderRadius(value)
+end
+
+function SetBorderWidth(value)
+    return C.UI_SetBorderWidth(value)
+end
+
+function SetSpacing(value)
+    return C.UI_SetSpacing(value)
+end
+
+function SetIndent(value)
+    return C.UI_SetIndent(value)
+end
+
+function SetItemWidth(value)
+    return C.UI_SetItemWidth(value)
+end
+
+function SetScrollSpeed(value)
+    return C.UI_SetScrollSpeed(value)
+end
+
+function SetWindowColor(r, g, b, a)
+    return swapVector4(C.UI_SetWindowColor, r, g, b, a)
+end
+
+function SetTitleColor(r, g, b, a)
+    return swapVector4(C.UI_SetTitleColor, r, g, b, a)
+end
+
+function SetBorderColor(r, g, b, a)
+    return swapVector4(C.UI_SetBorderColor, r, g, b, a)
+end
+
+function SetFrameColor(r, g, b, a)
+    return swapVector4(C.UI_SetFrameColor, r, g, b, a)
+end
+
+function SetFrameHotColor(r, g, b, a)
+    return swapVector4(C.UI_SetFrameHotColor, r, g, b, a)
+end
+
+function SetFrameActiveColor(r, g, b, a)
+    return swapVector4(C.UI_SetFrameActiveColor, r, g, b, a)
+end
+
+function SetButtonColor(r, g, b, a)
+    return swapVector4(C.UI_SetButtonColor, r, g, b, a)
+end
+
+function SetButtonHotColor(r, g, b, a)
+    return swapVector4(C.UI_SetButtonHotColor, r, g, b, a)
+end
+
+function SetButtonActiveColor(r, g, b, a)
+    return swapVector4(C.UI_SetButtonActiveColor, r, g, b, a)
+end
+
+function SetAccentColor(r, g, b, a)
+    return swapVector4(C.UI_SetAccentColor, r, g, b, a)
+end
+
+function SetWindowPadding(left, top, right, bottom)
+    return swapVector4(C.UI_SetWindowPadding, left, top, right, bottom)
+end
+
+function SetFramePadding(left, top, right, bottom)
+    return swapVector4(C.UI_SetFramePadding, left, top, right, bottom)
+end
+
+function SetWindowPosition(x, y)
+    color[0], color[1] = x, y
+    C.UI_SetWindowPosition(color, previous)
+
+    return previous[0], previous[1]
+end
+
 function Image(image, width, height)
     C.UI_Image(image, width, height)
 end
@@ -748,6 +959,7 @@ static bool RunInEnvironment(lua_State* state, VMScript& script)
     }
 
     script.update_failed = false;
+    script.pre_update_failed = false;
 
     return RunChunk(state, status);
 }
@@ -809,6 +1021,8 @@ namespace VM
         RunString(InputSource, "=input");
         RunString(ECSSource, "=ecs");
         RunString(UISource, "=ui");
+        RunString(AssetSource, "=asset");
+        RunString(LogSource, "=log");
     }
 
     void Shutdown()
@@ -819,6 +1033,10 @@ namespace VM
         {
             CallScriptFunction(g_vm_context.state, g_vm_context.scripts.at(id), "Shutdown");
         }
+
+        // What the scripts still hold of the assets and the log goes before the asset manager does.
+        ReleaseRetainedAssets();
+        Log::SetConsoleQueue(false);
 
         lua_close(g_vm_context.state);
 
@@ -960,6 +1178,16 @@ bool VM_RunCommand(const char* line)
     return CExec::Run(line) || CVarBase::SetFromLine(line);
 }
 
+bool VM_SetVariable(const char* line)
+{
+    return CVarBase::SetFromLine(line);
+}
+
+void VM_LogTerminal(const char* message)
+{
+    Log::Printf("%s\n", message);
+}
+
 // Runs a script of the VM again with the version its asset has now.
 static void ReloadScript(AssetId id)
 {
@@ -1034,6 +1262,33 @@ static void CallGlobalUpdate(float delta_time)
     }
 }
 
+// Calls the PreUpdate of each script in the order they were run in, with the time of the frame.
+// It runs in the PreSimulation stage, after the new frame of the UI and before the world's systems,
+// so a script can declare widgets and capture the input before the game reads it. One that
+// fails stops until its script is run or loaded again, as an Update does.
+static void TickVMPreUpdate(float delta_time)
+{
+    lua_State* state = g_vm_context.state;
+
+    const VMValue arguments[] = { static_cast<double>(delta_time) };
+
+    for (const AssetId id : g_vm_context.run_order)
+    {
+        VMScript& script = g_vm_context.scripts.at(id);
+
+        if (script.pre_update_failed)
+        {
+            continue;
+        }
+
+        if (!CallScriptFunction(state, script, "PreUpdate", arguments))
+        {
+            script.pre_update_failed = true;
+            Log::Error("[VM] The PreUpdate of %s stopped, until it is run or loaded again\n", script.asset->name.c_str());
+        }
+    }
+}
+
 // Calls the Update of the globals, and then that of each script in the order they were run
 // in, with the time of the frame. Scripts need not define one, so having none is not an
 // error, and one that fails does not stop the others.
@@ -1081,6 +1336,9 @@ public:
 
         TickScheduler::Register(TickScheduler::Stage::PreSimulation, 14, "VMReload", TickVMReload);
 
+        // Behind the new frame of the UI at 15, which begins the frame the scripts declare into.
+        TickScheduler::Register(TickScheduler::Stage::PreSimulation, 16, "VMPreUpdate", TickVMPreUpdate);
+
         // After the physics step and the world's systems, which run at 0, 5 and 10, so
         // the scripts see what they did, and before the overlay of the stats at 20.
         TickScheduler::Register(TickScheduler::Stage::Simulation, 15, "VMUpdate", TickVMUpdate);
@@ -1091,6 +1349,7 @@ public:
     {
         TickScheduler::Unregister("VMStats");
         TickScheduler::Unregister("VMUpdate");
+        TickScheduler::Unregister("VMPreUpdate");
         TickScheduler::Unregister("VMReload");
 
         VM::Shutdown();

@@ -98,6 +98,9 @@ struct VMScript
     // Set when the Update of the script raised an error, which stops it from raising the
     // same error every frame. The script being run or loaded again clears it.
     bool update_failed = false;
+
+    // The same for the PreUpdate of the script.
+    bool pre_update_failed = false;
 };
 
 // A Lua module a module of the engine registered with the VM. Both are string literals.

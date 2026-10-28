@@ -202,6 +202,31 @@ public:
         return AssetFuture<T>{ handle, entry };
     }
 
+    // The functions below take no type, for the callers that only know an asset by
+    // its path, such as the C bridge. The manager already knows the type of an asset
+    // from its cooked header.
+    //
+    // The ID of the asset cooked at path, or InvalidAssetId when the manifest does
+    // not list it. Never reads the asset.
+    AssetId FindId(std::string_view path);
+
+    // Where the asset is in its load, or Unloaded for an ID the manifest does not
+    // list, which Exists tells apart.
+    bool Exists(AssetId id);
+    AssetState GetState(AssetId id);
+
+    // Loads the asset and its dependencies, whatever its type, before returning
+    // (LoadNow) or in the background (LoadInBackground). LoadNow returns whether the
+    // asset is loaded.
+    bool LoadNow(AssetId id);
+    void LoadInBackground(AssetId id);
+
+    // Counts a pin on the asset, so UnloadUnused leaves it loaded as it does for an
+    // AssetRef, and removes one. A pin can be taken before the asset loads. Each
+    // Pin is matched by an Unpin before Shutdown.
+    void Pin(AssetId id);
+    void Unpin(AssetId id);
+
     // Unloads every loaded asset nothing pins, along with the dependencies only
     // those assets pinned.
     void UnloadUnused();
@@ -282,3 +307,41 @@ struct AssetFuture
 };
 
 class IModule* GetAssetModule();
+
+// Marks a function of the C bridge as exported from the executable, so that the FFI of
+// a script finds it by name in ffi.C.
+#ifndef ASSET_API
+#if defined(_WIN32)
+#define ASSET_API __declspec(dllexport)
+#else
+#define ASSET_API __attribute__((visibility("default")))
+#endif
+#endif
+
+// The C bridge of the asset module, the functions the scripts call through ffi.C. They are
+// defined in Asset.cpp. An asset is named by its path in the manifest and then by its ID, and
+// the scripts hold the pins they take with Asset_Retain, which the VM lets go of as it shuts
+// down. A script reads the state of a load it started, since a bridge function does not
+// wait for one.
+extern "C"
+{
+    // 0 (InvalidAssetId) when the manifest does not list the path.
+    ASSET_API uint64_t Asset_Find(const char* path);
+
+    // 0 Unloaded, 1 Loading, 2 Loaded, 3 Failed, and 4 for an ID the manifest does not list.
+    ASSET_API uint32_t Asset_GetState(uint64_t id);
+
+    // Asset_Load returns whether the asset is loaded once it has. Asset_LoadAsync starts
+    // the load and returns at once.
+    ASSET_API bool Asset_Load(uint64_t id);
+    ASSET_API void Asset_LoadAsync(uint64_t id);
+
+    // Keeps the asset loaded until the matching Asset_Release. A release without a retain
+    // is ignored.
+    ASSET_API void Asset_Retain(uint64_t id);
+    ASSET_API void Asset_Release(uint64_t id);
+}
+
+// Lets go of every pin Asset_Retain still holds. The VM calls it as it shuts down, ahead of
+// the asset manager's own shutdown.
+void ReleaseRetainedAssets();

@@ -131,6 +131,31 @@ extern "C"
     UI_API void UI_EndTreeNode();
     UI_API void UI_Text(const char* text);
     UI_API void UI_SetTextColor(const float* color, float* previous);
+
+    // Set a variable of the theme that the widgets declared after it take, and give back the value
+    // it replaced, which a script sets again to hand the theme back. A color or a padding is four
+    // floats, and previous can be null.
+    UI_API uint64_t UI_SetFont(uint64_t font);
+    UI_API float UI_SetFontSize(float value);
+    UI_API float UI_SetBorderRadius(float value);
+    UI_API float UI_SetBorderWidth(float value);
+    UI_API float UI_SetSpacing(float value);
+    UI_API float UI_SetIndent(float value);
+    UI_API float UI_SetItemWidth(float value);
+    UI_API float UI_SetScrollSpeed(float value);
+    UI_API void UI_SetWindowColor(const float* value, float* previous);
+    UI_API void UI_SetTitleColor(const float* value, float* previous);
+    UI_API void UI_SetBorderColor(const float* value, float* previous);
+    UI_API void UI_SetFrameColor(const float* value, float* previous);
+    UI_API void UI_SetFrameHotColor(const float* value, float* previous);
+    UI_API void UI_SetFrameActiveColor(const float* value, float* previous);
+    UI_API void UI_SetButtonColor(const float* value, float* previous);
+    UI_API void UI_SetButtonHotColor(const float* value, float* previous);
+    UI_API void UI_SetButtonActiveColor(const float* value, float* previous);
+    UI_API void UI_SetAccentColor(const float* value, float* previous);
+    UI_API void UI_SetWindowPadding(const float* value, float* previous);
+    UI_API void UI_SetFramePadding(const float* value, float* previous);
+    UI_API void UI_SetWindowPosition(const float* value, float* previous);
     UI_API void UI_Image(uint64_t image, float width, float height);
     UI_API void UI_ProgressBar(float fraction, const char* overlay);
     UI_API void UI_PushID(const char* id);
