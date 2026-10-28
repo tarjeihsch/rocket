@@ -27,6 +27,12 @@
 // not fill the log with a frame's worth of the same, until its script is run or loaded
 // again. The Update of the others go on.
 //
+// A script can also define Init and Shutdown. Init is called once, with no arguments, right
+// after the script runs for the first time and before its Update is first called, and not
+// when the script is run or loaded again, as it keeps its globals. Shutdown is called as the
+// VM shuts down, for each script in the reverse of the order the scripts were run in. Both
+// are optional, and one that raises an error is logged, and the others still go on.
+//
 // The modules that scripts require besides the scripts are registered by the modules
 // that provide them, with RegisterModule. The ecs, input and ui modules are three of them.
 namespace VM

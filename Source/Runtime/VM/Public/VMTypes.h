@@ -95,11 +95,8 @@ struct VMScript
     // the table in the registry. A module runs in the globals of the VM, and has none.
     int environment = VMNoReference;
 
-    // The Update the script defined while it ran, as a reference to the function.
-    int update = VMNoReference;
-
-    // Set when the Update raised an error, which stops it from raising the same error
-    // every frame. The script being run or loaded again clears it.
+    // Set when the Update of the script raised an error, which stops it from raising the
+    // same error every frame. The script being run or loaded again clears it.
     bool update_failed = false;
 };
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -708,8 +709,34 @@ static int CreateEnvironment(lua_State* state)
     return luaL_ref(state, LUA_REGISTRYINDEX);
 }
 
-// Runs the script in its environment, and keeps the Update it defined. The Update is
-// read from the table itself, as the one the globals of the VM have is not the script's.
+// Calls the function a script defined under a name, if it defined one. It is read from the
+// table of the script when called, as the one the globals of the VM have is not the script's,
+// and so a version of the script that was loaded again is the one that is called. Returns
+// false when the function raised an error, which is logged. A script that defined none is fine.
+static bool CallScriptFunction(lua_State* state, const VMScript& script, const char* name, std::span<const VMValue> arguments = {})
+{
+    // A raw get, as the environment falls back on the globals of the VM through its metatable.
+    lua_rawgeti(state, LUA_REGISTRYINDEX, script.environment);
+    lua_pushstring(state, name);
+    lua_rawget(state, -2);
+    lua_remove(state, -2);
+
+    if (!lua_isfunction(state, -1))
+    {
+        lua_pop(state, 1);
+        return true;
+    }
+
+    for (const VMValue& argument : arguments)
+    {
+        PushValue(state, argument);
+    }
+
+    return ProtectedCall(state, static_cast<int>(arguments.size()));
+}
+
+// Runs the script in its environment. The Update it defines is read when it is called, so
+// this only lets it try again if it stopped.
 static bool RunInEnvironment(lua_State* state, VMScript& script)
 {
     const int status = LoadScript(state, *script.asset);
@@ -720,28 +747,9 @@ static bool RunInEnvironment(lua_State* state, VMScript& script)
         lua_setfenv(state, -2);
     }
 
-    const bool ran = RunChunk(state, status);
-
-    luaL_unref(state, LUA_REGISTRYINDEX, script.update);
-    script.update = VMNoReference;
     script.update_failed = false;
 
-    lua_rawgeti(state, LUA_REGISTRYINDEX, script.environment);
-    lua_pushliteral(state, "Update");
-    lua_rawget(state, -2);
-
-    if (lua_isfunction(state, -1))
-    {
-        script.update = luaL_ref(state, LUA_REGISTRYINDEX);
-    }
-    else
-    {
-        lua_pop(state, 1);
-    }
-
-    lua_pop(state, 1);
-
-    return ran;
+    return RunChunk(state, status);
 }
 
 // Makes a module of the VM's registry visible to require.
@@ -805,6 +813,13 @@ namespace VM
 
     void Shutdown()
     {
+        // The scripts shut down in the reverse of the order they were run in, so a script
+        // still has what the ones run before it hold. One that fails does not stop the others.
+        for (const AssetId id : std::views::reverse(g_vm_context.run_order))
+        {
+            CallScriptFunction(g_vm_context.state, g_vm_context.scripts.at(id), "Shutdown");
+        }
+
         lua_close(g_vm_context.state);
 
         // Closing the state frees all it allocated, so what is left is a block the
@@ -833,7 +848,9 @@ namespace VM
         VMScript& entry = g_vm_context.scripts.try_emplace(script.id).first->second;
 
         // A script that runs again keeps its globals.
-        if (entry.environment == VMNoReference)
+        const bool created = entry.environment == VMNoReference;
+
+        if (created)
         {
             entry.environment = CreateEnvironment(state);
             g_vm_context.run_order.push_back(script.id);
@@ -843,6 +860,14 @@ namespace VM
         entry.module.clear();
 
         const bool ran = RunInEnvironment(state, entry);
+
+        // The script is initialized once, as it keeps its state when it runs again. An Init
+        // that fails is logged, and the script is still the one the VM ran.
+        if (ran && created)
+        {
+            CallScriptFunction(state, entry, "Init");
+        }
+
         g_vm_context.update_failed = false;
 
         return ran;
@@ -1018,19 +1043,18 @@ static void TickVMUpdate(float delta_time)
 
     CallGlobalUpdate(delta_time);
 
+    const VMValue arguments[] = { static_cast<double>(delta_time) };
+
     for (const AssetId id : g_vm_context.run_order)
     {
         VMScript& script = g_vm_context.scripts.at(id);
 
-        if (script.update == VMNoReference || script.update_failed)
+        if (script.update_failed)
         {
             continue;
         }
 
-        lua_rawgeti(state, LUA_REGISTRYINDEX, script.update);
-        lua_pushnumber(state, delta_time);
-
-        if (!ProtectedCall(state, 1))
+        if (!CallScriptFunction(state, script, "Update", arguments))
         {
             script.update_failed = true;
             Log::Error("[VM] The Update of %s stopped, until it is run or loaded again\n", script.asset->name.c_str());

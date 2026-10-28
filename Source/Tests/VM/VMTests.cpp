@@ -404,6 +404,45 @@ static void CheckEnvironments()
     assert(g_reports == "first2,newer,");
 }
 
+// A script's Init is called once when it first runs, before its Update, and its Shutdown is
+// called when the VM shuts down, which CheckShutdown sees. It runs after CheckEnvironments.
+static void CheckInit()
+{
+    // Init is called once, after the chunk, and can define the Update. The Init that fails is logged.
+    g_reports.clear();
+    assert(VM::RunScript(FindScript("Scripts/LifeA.script")));
+    assert(g_reports == "chunka,inita,");
+
+    assert(VM::RunScript(FindScript("Scripts/LifeFail.script")));
+    assert(CountLogged("init boom") == 1);
+
+    // A script that runs again is not initialized again.
+    g_reports.clear();
+    assert(VM::RunScript(FindScript("Scripts/LifeA.script")));
+    assert(g_reports == "chunka,");
+
+    // Init was called before the Update was read, so the Update it defined is called.
+    g_reports.clear();
+    TickScheduler::Run(0.1f);
+    assert(g_reports.find("updatea,") != std::string::npos);
+
+    // A chunk that fails is not initialized.
+    g_reports.clear();
+    assert(!VM::RunScript(FindScript("Scripts/LifeBroken.script")));
+    assert(g_reports.empty());
+
+    assert(VM::RunScript(FindScript("Scripts/LifeB.script")));
+}
+
+// The VM has shut down: Shutdown was called for each script in the reverse of the order they
+// were run in, and the one that failed did not stop the others.
+static void CheckShutdown()
+{
+    assert(g_reports.find("shutdownb,shutdowna,") != std::string::npos);
+    assert(CountLogged("shutdown boom") == 1);
+    assert(g_reports.find("shutdownbroken") == std::string::npos);
+}
+
 // Calls each function of the C bridge from a script, which fails if the FFI does not
 // find the function in the executable or the declaration does not match it.
 static void CheckBridge()
@@ -437,7 +476,20 @@ int main(int argc, char** argv)
     WriteScript("Scripts/Failing.script", "function Update(dt) error('failing boom') end");
     WriteScript("Scripts/First.script", "Runs = (Runs or 0) + 1 function Update(dt) require('ffi').C.VM_RunCommand('vm_report first' .. Runs) end");
     WriteScript("Scripts/Second.script", "function Update(dt) require('ffi').C.VM_RunCommand('vm_report second') end");
+    WriteScript("Scripts/LifeA.script", R"(
+        local C = require('ffi').C
+        C.VM_RunCommand('vm_report chunka')
+        function Init() C.VM_RunCommand('vm_report inita') function Update(dt) C.VM_RunCommand('vm_report updatea') end end
+        function Shutdown() C.VM_RunCommand('vm_report shutdowna') end
+    )");
+    WriteScript("Scripts/LifeB.script", "function Shutdown() require('ffi').C.VM_RunCommand('vm_report shutdownb') end");
+    WriteScript("Scripts/LifeFail.script", "function Init() error('init boom') end function Shutdown() error('shutdown boom') end");
+    WriteScript("Scripts/LifeBroken.script", "error('chunk boom') function Init() require('ffi').C.VM_RunCommand('vm_report initbroken') end function Shutdown() require('ffi').C.VM_RunCommand('vm_report shutdownbroken') end");
     WriteManifest({
+        "Scripts/LifeA.script",
+        "Scripts/LifeB.script",
+        "Scripts/LifeFail.script",
+        "Scripts/LifeBroken.script",
         "Scripts/Main.script",
         "Scripts/Lib.script",
         "Scripts/Nested/Util.script",
@@ -467,8 +519,12 @@ int main(int argc, char** argv)
     CheckUpdate();
     CheckHotReload();
     CheckEnvironments();
+    CheckInit();
 
+    g_reports.clear();
     Module::Unregister(GetVMModule());
+    CheckShutdown();
+
     Module::Unregister(GetAssetModule());
     Module::Unregister(GetCoreModule());
 
