@@ -1261,6 +1261,11 @@ UI_API void UI_BeginScrollView(const char* id, float height)
     UI::BeginScrollView(id, height);
 }
 
+UI_API float UI_GetViewportHeight()
+{
+    return static_cast<float>(GetViewport().extent.y);
+}
+
 UI_API void UI_EndScrollView()
 {
     UI::EndScrollView();

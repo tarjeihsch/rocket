@@ -2,6 +2,7 @@
 
 #include <Log.h>
 #include <Math/MathUtils.h>
+#include <Stats.h>
 
 #include <cstring>
 
@@ -167,6 +168,74 @@ extern "C"
         }
 
         return found;
+    }
+
+    // The stats of the engine, for the overlay of a script. A group and a stat are handles the
+    // script keeps and gives back, and its values are numbers, a cycle's times in milliseconds.
+    // The indices are those of the registration order, which is the order the overlay shows.
+    CORE_API inline uint32_t Stats_GetGroupCount()
+    {
+        return static_cast<uint32_t>(Stats::GetGroups().size());
+    }
+
+    CORE_API inline void* Stats_GetGroup(uint32_t index)
+    {
+        return Stats::GetGroups()[index];
+    }
+
+    CORE_API inline const char* Stats_GetGroupName(void* group)
+    {
+        return static_cast<StatGroup*>(group)->GetDisplayName();
+    }
+
+    CORE_API inline bool Stats_IsGroupEnabled(void* group)
+    {
+        return static_cast<StatGroup*>(group)->IsEnabled();
+    }
+
+    CORE_API inline uint32_t Stats_GetStatCount()
+    {
+        return static_cast<uint32_t>(Stats::GetStats().size());
+    }
+
+    CORE_API inline void* Stats_GetStat(uint32_t index)
+    {
+        return Stats::GetStats()[index];
+    }
+
+    CORE_API inline const char* Stats_GetStatName(void* stat)
+    {
+        return static_cast<StatBase*>(stat)->GetName();
+    }
+
+    CORE_API inline void* Stats_GetStatGroup(void* stat)
+    {
+        return &static_cast<StatBase*>(stat)->GetGroup();
+    }
+
+    CORE_API inline uint8_t Stats_GetStatType(void* stat)
+    {
+        return static_cast<uint8_t>(static_cast<StatBase*>(stat)->GetType());
+    }
+
+    CORE_API inline double Stats_GetLast(void* stat)
+    {
+        return Stats::GetLast(*static_cast<StatBase*>(stat));
+    }
+
+    CORE_API inline double Stats_GetAverage(void* stat)
+    {
+        return Stats::GetAverage(*static_cast<StatBase*>(stat));
+    }
+
+    CORE_API inline double Stats_GetPeak(void* stat)
+    {
+        return Stats::GetPeak(*static_cast<StatBase*>(stat));
+    }
+
+    CORE_API inline uint32_t Stats_GetCalls(void* stat)
+    {
+        return Stats::GetCalls(*static_cast<StatBase*>(stat));
     }
 
     CORE_API inline void Math_TRSEuler(const float* location, const float* euler, const float* scale, float* result)

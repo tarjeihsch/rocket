@@ -205,6 +205,14 @@ namespace Stats
     std::span<StatGroup* const> GetGroups();
     std::span<StatBase* const> GetStats();
 
+    // The values of a stat as numbers, for a reader that does not know its type. A cycle's
+    // times are in milliseconds, and a counter's last and peak are whole numbers. Calls is the
+    // count of a cycle's last frame, and 0 for the other types.
+    double GetLast(const StatBase& stat);
+    double GetAverage(const StatBase& stat);
+    double GetPeak(const StatBase& stat);
+    u32 GetCalls(const StatBase& stat);
+
     // Takes the groups' variables, then latches every stat. Called once per frame,
     // from the main thread, when the frame's work is done.
     void EndFrame();

@@ -127,6 +127,7 @@ void UI_EndPanel();
 void UI_BeginWorldPanel(const char* id, const float* transform, const UILayout* layout);
 void UI_BeginScrollView(const char* id, float height);
 void UI_EndScrollView();
+float UI_GetViewportHeight();
 void UI_SetNextSize(const UISize* width, const UISize* height);
 void UI_GetDefaultLayout(UILayout* layout);
 bool UI_Button(const char* label);
@@ -173,6 +174,20 @@ void Asset_Release(uint64_t id);
 
 void Log_SetConsoleQueue(bool enabled);
 bool Log_PopConsoleMessage(char* message, uint32_t capacity, uint8_t* level);
+
+uint32_t Stats_GetGroupCount();
+void* Stats_GetGroup(uint32_t index);
+const char* Stats_GetGroupName(void* group);
+bool Stats_IsGroupEnabled(void* group);
+uint32_t Stats_GetStatCount();
+void* Stats_GetStat(uint32_t index);
+const char* Stats_GetStatName(void* stat);
+void* Stats_GetStatGroup(void* stat);
+uint8_t Stats_GetStatType(void* stat);
+double Stats_GetLast(void* stat);
+double Stats_GetAverage(void* stat);
+double Stats_GetPeak(void* stat);
+uint32_t Stats_GetCalls(void* stat);
 
 ]]
 )lua";
@@ -247,6 +262,76 @@ function PopConsoleMessage()
     end
 
     return ffi.string(message), level[0]
+end
+)lua";
+
+// The stats of the engine: the groups and the stats in the order they were registered, over the
+// functions of the bridge declared in CoreModule.h. A group and a stat are handles, which a script
+// compares with ==. A stat's values are numbers, and a cycle's times are in milliseconds.
+static constexpr std::string_view StatsSource = R"lua(
+local ffi = require("ffi")
+local C = ffi.C
+
+StatType = { Cycle = 0, Float = 1, Counter = 2 }
+
+function GetStatGroups()
+    local groups = {}
+
+    for index = 0, C.Stats_GetGroupCount() - 1 do
+        groups[#groups + 1] = C.Stats_GetGroup(index)
+    end
+
+    return groups
+end
+
+function GetStatGroupName(group)
+    return ffi.string(C.Stats_GetGroupName(group))
+end
+
+function IsStatGroupEnabled(group)
+    return C.Stats_IsGroupEnabled(group)
+end
+
+function GetStats()
+    local stats = {}
+
+    for index = 0, C.Stats_GetStatCount() - 1 do
+        stats[#stats + 1] = C.Stats_GetStat(index)
+    end
+
+    return stats
+end
+
+function GetStatName(stat)
+    return ffi.string(C.Stats_GetStatName(stat))
+end
+
+-- The group a stat is in, as GetStatGroups gives it.
+function GetStatGroup(stat)
+    return C.Stats_GetStatGroup(stat)
+end
+
+-- One of StatType.
+function GetStatType(stat)
+    return C.Stats_GetStatType(stat)
+end
+
+-- The value of the last frame, the average over the frames and the peak.
+function GetStatLast(stat)
+    return C.Stats_GetLast(stat)
+end
+
+function GetStatAverage(stat)
+    return C.Stats_GetAverage(stat)
+end
+
+function GetStatPeak(stat)
+    return C.Stats_GetPeak(stat)
+end
+
+-- The calls of a cycle in its last frame, and 0 for the other types.
+function GetStatCalls(stat)
+    return C.Stats_GetCalls(stat)
 end
 )lua";
 
@@ -854,6 +939,11 @@ function ProgressBar(fraction, overlay)
     C.UI_ProgressBar(fraction, overlay)
 end
 
+-- The height of the viewport, in pixels.
+function GetViewportHeight()
+    return C.UI_GetViewportHeight()
+end
+
 function PushID(id)
     if type(id) == "number" then
         C.UI_PushIDInt(id)
@@ -1023,6 +1113,7 @@ namespace VM
         RunString(UISource, "=ui");
         RunString(AssetSource, "=asset");
         RunString(LogSource, "=log");
+        RunString(StatsSource, "=stats");
     }
 
     void Shutdown()

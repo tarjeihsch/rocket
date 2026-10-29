@@ -108,6 +108,61 @@ std::span<StatBase* const> Stats::GetStats()
     return StatRegistry();
 }
 
+double Stats::GetLast(const StatBase& stat)
+{
+    switch (stat.GetType())
+    {
+        case StatType::Cycle:
+            return static_cast<const StatCycle&>(stat).GetLast().ToMilliseconds();
+        case StatType::Float:
+            return static_cast<const StatFloat&>(stat).GetLast();
+        case StatType::Counter:
+            return static_cast<const StatCounter&>(stat).GetLast();
+    }
+
+    return 0.0;
+}
+
+double Stats::GetAverage(const StatBase& stat)
+{
+    switch (stat.GetType())
+    {
+        case StatType::Cycle:
+            return static_cast<const StatCycle&>(stat).GetAverage().ToMilliseconds();
+        case StatType::Float:
+            return static_cast<const StatFloat&>(stat).GetAverage();
+        case StatType::Counter:
+            return static_cast<const StatCounter&>(stat).GetAverage();
+    }
+
+    return 0.0;
+}
+
+double Stats::GetPeak(const StatBase& stat)
+{
+    switch (stat.GetType())
+    {
+        case StatType::Cycle:
+            return static_cast<const StatCycle&>(stat).GetPeak().ToMilliseconds();
+        case StatType::Float:
+            return static_cast<const StatFloat&>(stat).GetPeak();
+        case StatType::Counter:
+            return static_cast<const StatCounter&>(stat).GetPeak();
+    }
+
+    return 0.0;
+}
+
+u32 Stats::GetCalls(const StatBase& stat)
+{
+    if (stat.GetType() != StatType::Cycle)
+    {
+        return 0;
+    }
+
+    return static_cast<const StatCycle&>(stat).GetCalls();
+}
+
 void Stats::EndFrame()
 {
     for (StatGroup* group : GroupRegistry())
