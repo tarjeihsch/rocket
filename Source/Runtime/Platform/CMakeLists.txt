@@ -44,7 +44,6 @@ target_link_libraries(Platform
         Rocket::Core
     PRIVATE
         glfw
-        Rocket::VM
 )
 
 set_target_properties(Platform PROPERTIES POSITION_INDEPENDENT_CODE ON)

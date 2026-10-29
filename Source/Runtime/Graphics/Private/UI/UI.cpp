@@ -16,7 +16,6 @@
 #include <Math/MathUtils.h>
 #include <Module.h>
 #include <TickScheduler.h>
-#include <VM.h>
 
 #include "UI/UIGlobals.h"
 #include "UI/UIUtils.h"

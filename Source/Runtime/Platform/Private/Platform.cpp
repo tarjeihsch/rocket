@@ -5,7 +5,6 @@
 #include <Input/Input.hpp>
 #include <Module.h>
 #include <TickScheduler.h>
-#include <VM.h>
 
 void Platform::SetThreadName(const char* P_Thread_Name)
 {
