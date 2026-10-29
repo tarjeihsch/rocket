@@ -45,6 +45,10 @@ void VM_LogError(const char* message);
 bool VM_RunCommand(const char* line);
 bool VM_SetVariable(const char* line);
 void VM_LogTerminal(const char* message);
+uint32_t VM_GetCommandCount();
+const char* VM_GetCommandName(uint32_t index);
+uint32_t VM_GetVariableCount();
+const char* VM_GetVariableName(uint32_t index);
 
 float Math_Clamp(float value, float low, float high);
 float Math_Lerp(float a, float b, float t);
@@ -262,6 +266,27 @@ function PopConsoleMessage()
     end
 
     return ffi.string(message), level[0]
+end
+
+-- The names of the commands, and of the variables, in the order they were registered.
+function GetCommandNames()
+    local names = {}
+
+    for index = 0, C.VM_GetCommandCount() - 1 do
+        names[#names + 1] = ffi.string(C.VM_GetCommandName(index))
+    end
+
+    return names
+end
+
+function GetVariableNames()
+    local names = {}
+
+    for index = 0, C.VM_GetVariableCount() - 1 do
+        names[#names + 1] = ffi.string(C.VM_GetVariableName(index))
+    end
+
+    return names
 end
 )lua";
 
@@ -1277,6 +1302,26 @@ bool VM_SetVariable(const char* line)
 void VM_LogTerminal(const char* message)
 {
     Log::Printf("%s\n", message);
+}
+
+uint32_t VM_GetCommandCount()
+{
+    return static_cast<uint32_t>(CExec::GetAll().size());
+}
+
+const char* VM_GetCommandName(uint32_t index)
+{
+    return CExec::GetAll()[index]->GetName();
+}
+
+uint32_t VM_GetVariableCount()
+{
+    return static_cast<uint32_t>(CVarBase::GetAll().size());
+}
+
+const char* VM_GetVariableName(uint32_t index)
+{
+    return CVarBase::GetAll()[index]->GetName();
 }
 
 // Runs a script of the VM again with the version its asset has now.

@@ -104,4 +104,11 @@ extern "C"
 
     // Writes the message and a newline to the terminal only, not the console.
     VM_API void VM_LogTerminal(const char* message);
+
+    // The commands and the variables by their index, in the order they were registered, for
+    // the console to suggest a name from. A name is valid until the program ends.
+    VM_API uint32_t VM_GetCommandCount();
+    VM_API const char* VM_GetCommandName(uint32_t index);
+    VM_API uint32_t VM_GetVariableCount();
+    VM_API const char* VM_GetVariableName(uint32_t index);
 }
