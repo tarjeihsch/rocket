@@ -44,6 +44,7 @@ target_link_libraries(VM
         Rocket::Core
         Rocket::Asset
     PRIVATE
+        Rocket::ECS
         luajit
 )
 

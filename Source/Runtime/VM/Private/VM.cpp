@@ -14,6 +14,7 @@
 #include <CExec.h>
 #include <Color.h>
 #include <CVar.h>
+#include <ECS.h>
 #include <Log.h>
 #include <Math/Quaternion.h>
 #include <Math/Vector.h>
@@ -97,6 +98,7 @@ uint32_t ECS_AddActor();
 void ECS_RemoveActor(uint32_t actor);
 bool ECS_IsValidActor(uint32_t actor);
 uint32_t ECS_GetActorCount();
+bool ECS_SpawnLevel(uint64_t level);
 uint32_t ECS_FindComponent(const char* name);
 uint32_t ECS_GetComponentSize(uint32_t component);
 bool ECS_GetField(uint32_t component, uint32_t index, const char** name, const char** type, uint32_t* offset);
@@ -592,6 +594,11 @@ end
 
 function GetActorCount()
     return C.ECS_GetActorCount()
+end
+
+-- Spawns the loaded level in place of the one the ECS holds, and returns whether it spawned.
+function SpawnLevel(level)
+    return C.ECS_SpawnLevel(level)
 end
 
 function AddComponent(actor, component)
@@ -1332,7 +1339,8 @@ const char* VM_GetVariableName(uint32_t index)
     return CVarBase::GetAll()[index]->GetName();
 }
 
-// Runs a script of the VM again with the version its asset has now.
+// Runs a script of the VM again with the version its asset has now. When the ECS holds a level,
+// the script ends it and begins it again, as the script is new, and the others are not told.
 static void ReloadScript(AssetId id)
 {
     VMScript& script = g_vm_context.scripts.at(id);
@@ -1343,14 +1351,23 @@ static void ReloadScript(AssetId id)
     if (script.module.empty())
     {
         RunInEnvironment(state, script);
-        return;
+    }
+    else
+    {
+        // The chunk of the module is an argument of the function that keeps its table.
+        luaL_loadbuffer(state, ReloadModuleSource.data(), ReloadModuleSource.size(), "=VM");
+        lua_pushstring(state, script.module.c_str());
+        LoadScript(state, *script.asset);
+        ProtectedCall(state, 2);
     }
 
-    // The chunk of the module is an argument of the function that keeps its table.
-    luaL_loadbuffer(state, ReloadModuleSource.data(), ReloadModuleSource.size(), "=VM");
-    lua_pushstring(state, script.module.c_str());
-    LoadScript(state, *script.asset);
-    ProtectedCall(state, 2);
+    if (!ECS::CurrentLevel.empty())
+    {
+        const VMValue arguments[] = { std::string_view(ECS::CurrentLevel) };
+
+        CallScriptFunction(state, script, "EndLevel", arguments);
+        CallScriptFunction(state, script, "BeginLevel", arguments);
+    }
 }
 
 // Runs the scripts whose assets were loaded again. The asset manager reloads them before
@@ -1476,6 +1493,23 @@ static void TickVMStats(float delta_time)
     RecordHeapStats(g_vm_context.heap);
 }
 
+// The bindings of the VM to the level delegates of the ECS, which are taken away as it shuts down.
+static DelegateHandle s_level_loaded_handle;
+static DelegateHandle s_level_unloaded_handle;
+
+// Calls the function of each script in the order they were run in, with the name of the level.
+// A script without the function is skipped, and one that fails does not stop the others.
+static void CallLevelFunction(const char* name, std::string_view level)
+{
+    lua_State* state = g_vm_context.state;
+    const VMValue arguments[] = { level };
+
+    for (const AssetId id : g_vm_context.run_order)
+    {
+        CallScriptFunction(state, g_vm_context.scripts.at(id), name, arguments);
+    }
+}
+
 class VMModule final : public IModule
 {
 public:
@@ -1487,6 +1521,9 @@ public:
     void Init() override
     {
         VM::Initialize();
+
+        s_level_loaded_handle = ECS::OnLevelLoaded.Add([](std::string_view level) { CallLevelFunction("BeginLevel", level); });
+        s_level_unloaded_handle = ECS::OnLevelUnloaded.Add([](std::string_view level) { CallLevelFunction("EndLevel", level); });
 
         TickScheduler::Register(TickScheduler::Stage::PreSimulation, 14, "VMReload", TickVMReload);
 
@@ -1505,6 +1542,9 @@ public:
         TickScheduler::Unregister("VMUpdate");
         TickScheduler::Unregister("VMPreUpdate");
         TickScheduler::Unregister("VMReload");
+
+        ECS::OnLevelUnloaded.Remove(s_level_unloaded_handle);
+        ECS::OnLevelLoaded.Remove(s_level_loaded_handle);
 
         VM::Shutdown();
     }
