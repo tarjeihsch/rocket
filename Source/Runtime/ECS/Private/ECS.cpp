@@ -10,7 +10,6 @@
 #include <Asset.h>
 #include <Math/MathTypes.h>
 #include <Module.h>
-#include <VM.h>
 
 #include "ECSGlobals.h"
 
@@ -259,11 +258,11 @@ namespace ECS
     }
 }
 
-// The set of a component a script names by its index, or nullptr. Only those with members
-// are there to a script.
+// The set of a component a script names by its index, or nullptr. Only those with a
+// ComponentName are there to a script, with or without members.
 static ComponentStorage* GetScriptStorage(uint32_t component)
 {
-    return component < g_ecs_component_count && !g_ecs_components[component]->fields.empty() ? g_ecs_components[component] : nullptr;
+    return component < g_ecs_component_count && !g_ecs_components[component]->name.empty() ? g_ecs_components[component] : nullptr;
 }
 
 // The C bridge of the ecs module, declared in ECS.h.
@@ -287,6 +286,11 @@ ECS_API bool ECS_IsValidActor(uint32_t actor)
 ECS_API uint32_t ECS_GetActorCount()
 {
     return ECS::GetActorCount();
+}
+
+ECS_API bool ECS_SpawnLevel(uint64_t level)
+{
+    return ECS::SpawnLevel(level);
 }
 
 ECS_API uint32_t ECS_FindComponent(const char* name)
@@ -387,6 +391,49 @@ ECS_API uint32_t ECS_GetComponentActors(uint32_t component, uint32_t* actors, ui
 
     return written;
 }
+}
+
+namespace ECS
+{
+    MulticastDelegate<void(std::string_view)> OnLevelLoaded;
+    MulticastDelegate<void(std::string_view)> OnLevelUnloaded;
+
+    std::string CurrentLevel;
+}
+
+bool ECS::SpawnLevel(AssetId id)
+{
+    const AssetRef<Level> level = AssetManager::Get().Get(AssetHandle<Level>{ id });
+
+    if (!level.IsValid())
+    {
+        Log::Error("[ECS] Failed to spawn a level that is not loaded\n");
+        return false;
+    }
+
+    // The level it replaces ends first, while its actors are still there.
+    const std::string name(AssetManager::Get().GetName(id));
+
+    if (!CurrentLevel.empty())
+    {
+        OnLevelUnloaded.Broadcast(CurrentLevel);
+        CurrentLevel.clear();
+    }
+
+    MemoryReader reader(level->image);
+    Serialize(reader);
+
+    if (reader.IsError())
+    {
+        Clear();
+        Log::Error("Failed to spawn level %s\n", name.c_str());
+        return false;
+    }
+
+    CurrentLevel = name;
+    OnLevelLoaded.Broadcast(CurrentLevel);
+
+    return true;
 }
 
 class ECSModule final : public IModule

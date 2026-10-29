@@ -38,12 +38,11 @@ target_include_directories(ECS
 )
 
 # The worlds and their components, and the bridge that gives them to the scripts. The VM
-# runs the scripts and registers the ecs module.
+# finds the bridge by name through the FFI, so ECS does not link it.
 target_link_libraries(ECS
     PUBLIC
         Rocket::Core
         Rocket::Asset
-        Rocket::VM
 )
 
 set_target_properties(ECS PROPERTIES POSITION_INDEPENDENT_CODE ON)

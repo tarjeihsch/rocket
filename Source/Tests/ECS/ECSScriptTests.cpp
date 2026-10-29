@@ -110,8 +110,8 @@ template<> struct ComponentMetadata<TestLight>
     static constexpr auto members = std::tuple{ ComponentField{ "kind", &TestLight::kind }, ComponentField{ "color", &TestLight::color }, ComponentField{ "intensity", &TestLight::intensity } };
 };
 
-// A component in level images that has no members, and one that says nothing. Neither is
-// there to a script.
+// A component in level images that has no members, and one that has no name. Only the first
+// is there to a script.
 struct TestHidden
 {
     u32 value;
@@ -269,7 +269,7 @@ static void CheckLight()
     assert(light.kind == TestLight::Kind::Point && light.color.y == 0.5f && light.intensity == 200.0f);
 }
 
-// Only the components that have members are there to a script, whatever index it asks for.
+// Only the components with a ComponentName are there to a script, whatever index it asks for.
 static void CheckHiddenComponents()
 {
     ResetECS();
@@ -286,10 +286,10 @@ static void CheckHiddenComponents()
             end
         end
 
-        assert(added == 5)
+        assert(added == 6)
     )", "=hidden"));
 
-    assert(ECS::FindComponent<TestHidden>(0) == nullptr && ECS::FindComponent<TestPlain>(0) == nullptr);
+    assert(ECS::FindComponent<TestHidden>(0) != nullptr && ECS::FindComponent<TestPlain>(0) == nullptr);
 }
 
 // Adding, removing and counting, and what the ECS releases on the way.

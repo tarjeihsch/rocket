@@ -1,8 +1,12 @@
 #pragma once
 
+#include <string>
+#include <string_view>
 #include <tuple>
 
+#include <AssetTypes.h>
 #include <Assertion.h>
+#include <Delegate.h>
 #include <ECSTypes.h>
 
 // The actors of the game and their components. An actor is an ID, and a component is a
@@ -45,6 +49,18 @@ namespace ECS
     // reads one in their place. A load clears first, and calls OnCreate of what it read once
     // all of it is in. It fails on an image of other components, or of other limits.
     void Serialize(Archive& archive);
+
+    // Broadcast with the name of a level once it is spawned, and with the name of the level it
+    // replaces, before the replacement spawns.
+    extern MulticastDelegate<void(std::string_view)> OnLevelLoaded;
+    extern MulticastDelegate<void(std::string_view)> OnLevelUnloaded;
+
+    // The name of the level the ECS holds, or empty while it holds none.
+    extern std::string CurrentLevel;
+
+    // Spawns a loaded level in place of the one the ECS holds, and makes it the current level.
+    // Returns false when the level is not loaded or its image is not a level.
+    bool SpawnLevel(AssetId level);
 
     // The actor must be live, and must not have one already.
     template<typename T>

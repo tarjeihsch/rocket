@@ -114,7 +114,8 @@ struct ComponentSet
 
         storage =
         {
-            .stride = sizeof(T),
+            // A type without data takes no bytes in the set, which is what the scripts see too.
+            .stride = std::is_empty_v<T> ? 0 : sizeof(T),
             .capacity = Capacity,
             .dense = dense,
             .actors = actors,
@@ -157,9 +158,9 @@ template<typename T>
 inline ComponentSet<T> g_components;
 
 /**
- * A cooked level: the image of the ECS that LevelEncoder.py writes. The asset stays as
- * it was cooked; spawning it copies the image into the components with ECS::Serialize,
- * which checks it against the components that are in level images.
+ * A cooked level: the image of the ECS that LevelEncoder.py writes. Loading it keeps the
+ * image; ECS::SpawnLevel copies the image into the components with ECS::Serialize, which
+ * makes the level the current one.
  */
 struct Level
 {
