@@ -274,6 +274,7 @@ void AssetManager::Mount()
     {
         AssetEntry& entry = entries[record.id];
         entry.id = record.id;
+        entry.name = record.path;
         entry.path = (root / record.path).string();
     }
 
@@ -285,6 +286,13 @@ AssetEntry* AssetManager::FindEntry(AssetId id)
     const auto existing = entries.find(id);
 
     return existing != entries.end() ? &existing->second : nullptr;
+}
+
+std::string_view AssetManager::GetName(AssetId id)
+{
+    const AssetEntry* entry = FindEntry(id);
+
+    return entry != nullptr ? std::string_view(entry->name) : std::string_view();
 }
 
 AssetId AssetManager::FindId(std::string_view path)

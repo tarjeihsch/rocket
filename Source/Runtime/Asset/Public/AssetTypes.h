@@ -93,6 +93,9 @@ struct AssetEntry
 {
     AssetId id = InvalidAssetId;
 
+    // The name the manifest gives the file, which the scripts find it by.
+    std::string name;
+
     // The cooked file, from the manifest.
     std::string path;
 

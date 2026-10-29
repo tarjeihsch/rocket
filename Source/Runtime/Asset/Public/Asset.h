@@ -210,6 +210,10 @@ public:
     // not list it. Never reads the asset.
     AssetId FindId(std::string_view path);
 
+    // The name the asset is found by, as FindId takes it, or an empty name when the
+    // manifest does not list the ID.
+    std::string_view GetName(AssetId id);
+
     // Where the asset is in its load, or Unloaded for an ID the manifest does not
     // list, which Exists tells apart.
     bool Exists(AssetId id);
