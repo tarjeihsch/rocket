@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -14,6 +15,7 @@
 #include <BulkData.h>
 #include <CoreTypes.h>
 #include <Jobs/Task.h>
+#include <Stats.h>
 
 #include "VMMacros.h"
 
@@ -101,6 +103,11 @@ struct VMScript
 
     // The same for the PreUpdate of the script.
     bool pre_update_failed = false;
+
+    // The time of the Update of the script, as "Update: <name>" in the VM group. The name
+    // is declared first, as the stat keeps a pointer to it and is destroyed before it.
+    std::string update_stat_name;
+    std::unique_ptr<StatCycle> update_stat;
 };
 
 // A Lua module a module of the engine registered with the VM. Both are string literals.

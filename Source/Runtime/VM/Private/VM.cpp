@@ -18,10 +18,13 @@
 #include <Math/Quaternion.h>
 #include <Math/Vector.h>
 #include <Module.h>
+#include <Stats.h>
 #include <TickScheduler.h>
 
 #include "VMGlobals.h"
 #include "VMUtils.h"
+
+DECLARE_STAT_GROUP_EXTERN(VM);
 
 // The math types the components are made of, as the declarations below lay them out.
 static_assert(std::is_same_v<Real, float>);
@@ -1188,6 +1191,11 @@ namespace VM
         {
             entry.environment = CreateEnvironment(state);
             g_vm_context.run_order.push_back(script.id);
+
+#if STATS_ENABLED
+            entry.update_stat_name = "Update: " + asset->name;
+            entry.update_stat = std::make_unique<StatCycle>(entry.update_stat_name.c_str(), StatGroup_VM);
+#endif
         }
 
         entry.asset = std::move(asset);
@@ -1425,6 +1433,16 @@ static void TickVMPreUpdate(float delta_time)
     }
 }
 
+// Calls the Update of a script, and times it in the stat of the script.
+static bool CallScriptUpdate(lua_State* state, VMScript& script, std::span<const VMValue> arguments)
+{
+#if STATS_ENABLED
+    StatCycleScope timing(*script.update_stat);
+#endif
+
+    return CallScriptFunction(state, script, "Update", arguments);
+}
+
 // Calls the Update of the globals, and then that of each script in the order they were run
 // in, with the time of the frame. Scripts need not define one, so having none is not an
 // error, and one that fails does not stop the others.
@@ -1445,7 +1463,7 @@ static void TickVMUpdate(float delta_time)
             continue;
         }
 
-        if (!CallScriptFunction(state, script, "Update", arguments))
+        if (!CallScriptUpdate(state, script, arguments))
         {
             script.update_failed = true;
             Log::Error("[VM] The Update of %s stopped, until it is run or loaded again\n", script.asset->name.c_str());

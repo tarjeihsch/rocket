@@ -11,6 +11,7 @@
 #include <Log.h>
 #include <Stats.h>
 
+// Shared with VM.cpp, which declares the stats of the scripts in it.
 DECLARE_STAT_GROUP(VM, "VM");
 DECLARE_FLOAT_STAT(Memory, "Memory (KB)", VM);
 DECLARE_COUNTER_STAT(Allocations, "Allocations", VM);
