@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include <Asset.h>
+#include <Math/MathTypes.h>
 #include <Module.h>
 #include <VM.h>
 
@@ -381,7 +382,7 @@ ECS_API uint32_t ECS_GetComponentActors(uint32_t component, uint32_t* actors, ui
         return 0;
     }
 
-    const uint32_t written = std::min(storage->count, capacity);
+    const uint32_t written = Math::Min(storage->count, capacity);
     std::copy_n(storage->actors, written, actors);
 
     return written;
