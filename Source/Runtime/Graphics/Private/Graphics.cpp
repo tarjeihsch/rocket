@@ -386,7 +386,7 @@ namespace
     DECLARE_FLOAT_STAT(UploadMemory, "VRAM Upload (MB)", GPU);
     DECLARE_FLOAT_STAT(GeometryMemory, "VRAM Geometry (MB)", GPU);
     DECLARE_FLOAT_STAT(TextureMemory, "VRAM Textures (MB)", GPU);
-    DECLARE_FLOAT_STAT(AccelerationStructureMemory, "VRAM Acceleration Structures (MB)", GPU);
+    DECLARE_FLOAT_STAT(AccelerationStructureMemory, "VRAM Accel. Structures (MB)", GPU);
 
     // A span of the frame between two of its timestamps, whose time goes to the stat
     // once the GPU has finished the frame.

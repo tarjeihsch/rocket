@@ -1,0 +1,27 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25
+  },
+  "configurePresets": [
+    {
+      "name": "debug-config",
+      "displayName": "Debug Configure",
+      "description": "Configures the project in Debug mode inside the build directory",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "debug-build",
+      "displayName": "Debug Build",
+      "description": "Builds the project using the Debug configuration",
+      "configurePreset": "debug-config",
+      "configuration": "Debug"
+    }
+  ]
+}
