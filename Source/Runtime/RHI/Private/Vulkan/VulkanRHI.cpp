@@ -1889,6 +1889,14 @@ namespace RHI
         return memory_pool;
     }
 
+    uint64_t VulkanRHI::GetMemoryPoolUsage(const GPUMemoryPool* pool) const
+    {
+        VmaStatistics statistics = {};
+        vmaGetPoolStatistics(g_memory_allocator, static_cast<const VulkanGPUMemoryPool*>(pool)->pool, &statistics);
+
+        return statistics.allocationBytes;
+    }
+
     GPUAccelerationStructureBuilder* VulkanRHI::CreateAccelerationStructureBuilder(GPUAccelerationStructureType type)
     {
         return new VulkanGPUAccelerationStructureBuilder(type);

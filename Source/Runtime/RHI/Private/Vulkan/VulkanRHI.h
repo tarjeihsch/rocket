@@ -231,5 +231,6 @@ namespace RHI
         GPUTimingQueryResult GetTimingQueryResult() override;
         uint32_t GetTimestampResults(double* milliseconds, uint32_t capacity) override;
         GPUPipelineQueryResult GetPipelineQueryResult() override;
+        uint64_t GetMemoryPoolUsage(const GPUMemoryPool* pool) const override;
     };
 }

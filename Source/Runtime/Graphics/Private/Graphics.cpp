@@ -368,6 +368,26 @@ namespace
 
     DECLARE_STAT_GROUP(GPU, "GPU (3 frames late)");
 
+    DECLARE_FLOAT_STAT(FrameTime, "Frame Time (ms)", GPU);
+    DECLARE_FLOAT_STAT(FPS, "FPS", GPU);
+
+    DECLARE_COUNTER_STAT(DrawCalls, "Draw Calls", GPU);
+    DECLARE_COUNTER_STAT(BatchDrawCalls, "Batch Draw Calls", GPU);
+    DECLARE_COUNTER_STAT(Instances, "Instances", GPU);
+    DECLARE_COUNTER_STAT(Vertices, "Vertices", GPU);
+    DECLARE_COUNTER_STAT(Triangles, "Triangles", GPU);
+
+    DECLARE_COUNTER_STAT(RenderPasses, "Render Passes", GPU);
+    DECLARE_COUNTER_STAT(ComputePasses, "Compute Passes", GPU);
+    DECLARE_COUNTER_STAT(CopyPasses, "Copy Passes", GPU);
+    DECLARE_COUNTER_STAT(CulledPasses, "Culled Passes", GPU);
+
+    DECLARE_FLOAT_STAT(RenderGraphMemory, "VRAM Render Graph (MB)", GPU);
+    DECLARE_FLOAT_STAT(UploadMemory, "VRAM Upload (MB)", GPU);
+    DECLARE_FLOAT_STAT(GeometryMemory, "VRAM Geometry (MB)", GPU);
+    DECLARE_FLOAT_STAT(TextureMemory, "VRAM Textures (MB)", GPU);
+    DECLARE_FLOAT_STAT(AccelerationStructureMemory, "VRAM Acceleration Structures (MB)", GPU);
+
     // A span of the frame between two of its timestamps, whose time goes to the stat
     // once the GPU has finished the frame.
     struct GPUTiming
@@ -399,6 +419,17 @@ namespace
         }
 
         return entry->second.get();
+    }
+
+    // The memory a pool holds, in megabytes, which is 0 for a pool not created yet.
+    float GetPoolMegabytes(const RHI::GPUMemoryPool* pool)
+    {
+        if (pool == nullptr)
+        {
+            return 0.0f;
+        }
+
+        return static_cast<float>(RHI::GetRHI()->GetMemoryPoolUsage(pool) / (1024.0 * 1024.0));
     }
 
     PipelineCache s_pipeline_cache;
@@ -1846,10 +1877,18 @@ void RenderGraph::Execute()
     {
         if (live[pass_index] == 0)
         {
+            ADD_COUNTER_STAT(CulledPasses, 1);
             continue;
         }
 
         PassRecord& pass = state->passes[pass_index];
+
+        switch (pass.type)
+        {
+            case PassType::Render:  ADD_COUNTER_STAT(RenderPasses, 1); break;
+            case PassType::Compute: ADD_COUNTER_STAT(ComputePasses, 1); break;
+            case PassType::Copy:    ADD_COUNTER_STAT(CopyPasses, 1); break;
+        }
 
         const bool timed = StatGroup_GPU.IsEnabled();
         const u32 timing_begin = timed ? state->command_list->BeginTimelineQuery() : 0;
@@ -1962,6 +2001,9 @@ void RenderGraph::Execute()
 
                 if (command.indirect_buffer != nullptr)
                 {
+                    // The GPU sizes indirect draws, so only their call is counted here.
+                    ADD_COUNTER_STAT(BatchDrawCalls, 1);
+
                     state->command_list->SetIndexBuffer(s_geometry_pool.index_buffer.get(), 0);
                     state->command_list->DrawIndexedIndirectCount(
                         command.indirect_buffer,
@@ -1972,6 +2014,11 @@ void RenderGraph::Execute()
                 }
                 else
                 {
+                    ADD_COUNTER_STAT(DrawCalls, 1);
+                    ADD_COUNTER_STAT(Instances, static_cast<i32>(command.instance_count));
+                    ADD_COUNTER_STAT(Vertices, static_cast<i32>(command.vertex_count * command.instance_count));
+                    ADD_COUNTER_STAT(Triangles, static_cast<i32>(command.vertex_count / 3 * command.instance_count));
+
                     state->command_list->Draw(
                         command.vertex_count,
                         command.instance_count,
@@ -2108,6 +2155,36 @@ bool EndFrame()
     {
         return false;
     }
+
+    // The frame time is the interval between this frame's end and the last one, which
+    // includes the wait for vsync. A stretch with the group off resets it, so the
+    // frame that follows does not report that stretch.
+    static u64 last_end_ticks = 0;
+
+    if (StatGroup_GPU.IsEnabled())
+    {
+        const u64 end_ticks = Clock::GetTicks();
+
+        if (last_end_ticks != 0)
+        {
+            const float frame_ms = static_cast<float>(Clock::GetDelta(last_end_ticks, end_ticks).ToMilliseconds());
+
+            SET_FLOAT_STAT(FrameTime, frame_ms);
+            SET_FLOAT_STAT(FPS, 1000.0f / frame_ms);
+        }
+
+        last_end_ticks = end_ticks;
+    }
+    else
+    {
+        last_end_ticks = 0;
+    }
+
+    SET_FLOAT_STAT(RenderGraphMemory, GetPoolMegabytes(s_memory_pools.render_graph.get()));
+    SET_FLOAT_STAT(UploadMemory, GetPoolMegabytes(s_memory_pools.upload.get()));
+    SET_FLOAT_STAT(GeometryMemory, GetPoolMegabytes(s_memory_pools.geometry.get()));
+    SET_FLOAT_STAT(TextureMemory, GetPoolMegabytes(s_memory_pools.textures.get()));
+    SET_FLOAT_STAT(AccelerationStructureMemory, GetPoolMegabytes(s_memory_pools.acceleration_structures.get()));
 
     // The frame draws what the transfer queue uploaded since the last one. Each
     // texture changes hands with the barrier its upload released it with, and the

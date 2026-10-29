@@ -230,6 +230,9 @@ namespace RHI
         // frame's command list begins.
         virtual uint32_t GetTimestampResults(double* milliseconds, uint32_t capacity) = 0;
         virtual GPUPipelineQueryResult GetPipelineQueryResult() = 0;
+
+        // The bytes the resources created in the pool take up.
+        virtual uint64_t GetMemoryPoolUsage(const GPUMemoryPool* pool) const = 0;
 	};
 
     void Initialize(GPUDriver driver);
