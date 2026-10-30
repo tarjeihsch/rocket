@@ -22,6 +22,8 @@
     #include <vulkan/vulkan_xlib.h>
 #endif
 
+#define VULKAN_VALIDATION_LAYER 0
+
 RHI::IRHI* CreateVulkanRHI()
 {
     return new RHI::VulkanRHI();
@@ -104,7 +106,7 @@ namespace RHI
     static std::vector<VkSemaphoreSubmitInfo> g_compute_queue_waits;
     static std::vector<VkSemaphoreSubmitInfo> g_transfer_queue_waits;
 
-#if RK_DEBUG
+#if VULKAN_VALIDATION_LAYER
     static VKAPI_ATTR VkBool32 VKAPI_CALL ExecDebugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT Type, const VkDebugUtilsMessengerCallbackDataEXT* CallbackData, void* UserData)
     {
         if (severity < VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT)
@@ -640,7 +642,7 @@ namespace RHI
         application_info.engineVersion = VK_MAKE_API_VERSION(1, 0, 0, 0);
         application_info.apiVersion = VK_API_VERSION_1_3;
 
-#if RK_DEBUG
+#if VULKAN_VALIDATION_LAYER
         VkDebugUtilsMessengerCreateInfoEXT debug_utils_messenger_create_info = {};
         debug_utils_messenger_create_info.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
         debug_utils_messenger_create_info.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
@@ -659,7 +661,7 @@ namespace RHI
 #endif
         };
 
-#if RK_DEBUG
+#if VULKAN_VALIDATION_LAYER
         std::vector<const char*> validation_extensions = 
         {
             "VK_LAYER_KHRONOS_validation",
@@ -680,7 +682,7 @@ namespace RHI
             "VK_KHR_deferred_host_operations"
         };
 
-#if RK_DEBUG
+#if VULKAN_VALIDATION_LAYER
         std::vector<VkValidationFeatureEnableEXT> validation_feature_extensions =
         {
             VK_VALIDATION_FEATURE_ENABLE_DEBUG_PRINTF_EXT
@@ -698,7 +700,7 @@ namespace RHI
         instance_create_info.pApplicationInfo = &application_info;
         instance_create_info.ppEnabledExtensionNames = instance_extensions.data();
         instance_create_info.enabledExtensionCount = instance_extensions.size();
-#if RK_DEBUG
+#if VULKAN_VALIDATION_LAYER
         instance_create_info.ppEnabledLayerNames = validation_extensions.data();
         instance_create_info.enabledLayerCount = validation_extensions.size();
         instance_create_info.pNext = &validation_feature_data;
