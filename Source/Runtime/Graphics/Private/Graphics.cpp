@@ -2205,9 +2205,6 @@ bool EndFrame()
 
     s_frame.graph->Execute();
 
-    BarrierBatch<0, 1> barrier;
-    barrier.Add(s_frame.swapchain->GetBackBufferTexture(), RHI::GPUTextureLayout::Undefined, RHI::GPUTextureLayout::Present);
-    barrier.Submit(s_frame.command_list);
 
     const u32 frame_end = s_frame.command_list->EndTimelineQuery();
 
