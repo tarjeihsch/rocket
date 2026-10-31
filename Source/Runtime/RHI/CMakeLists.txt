@@ -5,6 +5,13 @@ project(RHI LANGUAGES CXX)
 add_library(RHI STATIC)
 add_library(Rocket::RHI ALIAS RHI)
 
+# The AMD/RenderDoc capture path is stable with acceleration structures disabled.
+# Keep hardware ray tracing an explicit opt-in; software voxel rays are unaffected.
+option(ROCKET_VULKAN_RAYTRACING "Enable Vulkan acceleration structures and ray queries" OFF)
+target_compile_definitions(RHI PRIVATE
+    ROCKET_VULKAN_RAYTRACING=$<BOOL:${ROCKET_VULKAN_RAYTRACING}>
+)
+
 file(GLOB_RECURSE RHI_PUBLIC_HEADERS
     ${CMAKE_CURRENT_LIST_DIR}/Public/*.h
     ${CMAKE_CURRENT_LIST_DIR}/Public/*.hpp

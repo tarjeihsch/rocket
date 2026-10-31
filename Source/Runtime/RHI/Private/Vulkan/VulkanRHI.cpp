@@ -850,7 +850,7 @@ namespace RHI
             RHI::vkGetPhysicalDeviceFeatures2(g_physical_device, &query_raytracing_features);
         }
 
-        g_adapter.raytracing_support = query_acceleration_structure_features.accelerationStructure && query_ray_query_features.rayQuery && g_adapter.bindless_support && query_acceleration_structure_features.descriptorBindingAccelerationStructureUpdateAfterBind;
+        g_adapter.raytracing_support = ROCKET_VULKAN_RAYTRACING && query_acceleration_structure_features.accelerationStructure && query_ray_query_features.rayQuery && g_adapter.bindless_support && query_acceleration_structure_features.descriptorBindingAccelerationStructureUpdateAfterBind;
 
         VkPhysicalDeviceVulkan12Features request_device_features_1_2 = {};
         request_device_features_1_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
@@ -1460,7 +1460,10 @@ namespace RHI
 
         VmaAllocationCreateInfo memory_allocation_info = {};
         memory_allocation_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-        SetMemoryPool(memory_allocation_info, texture_desc.pool);
+        // Dedicated image memory, together with disabled hardware ray tracing,
+        // avoids the device loss reproduced under RenderDoc on AMD. Do not attach
+        // the image to a custom pool: buffers retain their existing pool policy.
+        memory_allocation_info.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
 
         VkResult result = vmaCreateImage(g_memory_allocator, &texture_create_info, &memory_allocation_info, &texture->texture, &texture->allocation, nullptr);
         ensure(result == VK_SUCCESS);
