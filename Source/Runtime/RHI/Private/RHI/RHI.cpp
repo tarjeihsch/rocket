@@ -1,25 +1,52 @@
 #include "Common/RHI.h"
 
-RHI::IRHI *CreateVulkanRHI();
+#include <stdexcept>
+#include <Module.h>
+
+#if RK_RHI_VULKAN
+    #include <VulkanRHIModule.h>
+#endif
 
 RHI::IRHI* RHI::g_rhi = nullptr;
 
 uint64_t RHI::g_frame_counter = 0;
 
+bool RHI::IsDriverAvailable(GPUDriver driver)
+{
+    switch (driver)
+    {
+#if RK_RHI_VULKAN
+        case GPUDriver::Vulkan: return true;
+#endif
+        default: return false;
+    }
+}
+
 void RHI::Initialize(GPUDriver driver)
 {
-    if (g_rhi)
+    if (!IsDriverAvailable(driver))
     {
-        delete g_rhi;
+        throw std::invalid_argument("Requested RHI backend was not built");
     }
+
+    Shutdown();
 
     switch (driver)
     {
-        case RHI::GPUDriver::Vulkan: g_rhi = ::CreateVulkanRHI();
+#if RK_RHI_VULKAN
+        case GPUDriver::Vulkan: g_rhi = ::CreateVulkanRHI(); break;
+#endif
+        default: break;
     }
 }
 
 void RHI::Shutdown()
 {
-    delete g_rhi;
+    if (g_rhi)
+    {
+        g_rhi->WaitIdle();
+        delete g_rhi;
+        g_rhi = nullptr;
+    }
+    g_frame_counter = 0;
 }

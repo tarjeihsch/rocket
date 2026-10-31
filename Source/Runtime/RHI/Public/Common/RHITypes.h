@@ -23,15 +23,9 @@ namespace RHI
     {
         Unknown,
 
-        OpenGL,
-
         Vulkan,
 
         Direct3D12,
-
-        Metal,
-
-        WebGPU
     };
 
     enum class GPUFormat

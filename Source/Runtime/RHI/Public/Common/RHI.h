@@ -17,6 +17,11 @@ namespace RHI
         virtual ~GPUBuffer() = default;
 
         virtual void SetDebugName(const char* debug_name) = 0;
+        // The native GPU virtual address, stable for this buffer's lifetime.
+        // Interior addresses are formed by adding byte offsets within the buffer.
+        // Shaders may store these values and follow them through the backend's
+        // address-load helpers; D3D12 resolves them through registered buffer views.
+        // All GPU accesses must finish before the buffer or its address is retired.
         virtual uint64_t GetVirtualAddress() const = 0;
 
         virtual void* Lock() = 0;
@@ -194,20 +199,14 @@ namespace RHI
         virtual GPUFence* CreateFence() = 0;
         virtual GPUMemoryPool* CreateMemoryPool(const GPUMemoryPoolDesc& desc) = 0;
 
-        // Only with GPUAdapter::raytracing_support.
         virtual GPUAccelerationStructureBuilder* CreateAccelerationStructureBuilder(GPUAccelerationStructureType type) = 0;
         virtual GPUAccelerationStructure* CreateAccelerationStructure(GPUAccelerationStructureType type, GPUBuffer* buffer) = 0;
-
-        // Writes the instance in the form a build reads it, ACCELERATION_STRUCTURE_INSTANCE_SIZE
-        // bytes, into the memory of the destination.
         virtual void WriteAccelerationStructureInstance(void* destination, const GPUAccelerationStructureInstance& instance) = 0;
 
         virtual void SetTexture(uint32_t index, const GPUTexture* texture) = 0;
         virtual void SetRWTexture(uint32_t index, const GPUTexture* texture, uint32_t mip) = 0;
         virtual void SetBuffer(uint32_t index, const GPUBuffer* buffer) = 0;
         virtual void SetSampler(uint32_t index, const GPUSampler* sampler) = 0;
-
-        // Only with GPUAdapter::raytracing_support.
         virtual void SetAccelerationStructure(uint32_t index, const GPUAccelerationStructure* acceleration_structure) = 0;
 
         virtual void Submit(GPUCommandList* command_list, GPUSwapchain* swapchain) = 0;
@@ -220,7 +219,6 @@ namespace RHI
         // Makes the next Submit to the queue wait on the GPU until the fence reaches
         // the value, so its work sees what the signalling queue wrote.
         virtual void Wait(GPUQueueFlags queue, GPUFence* fence, uint64_t value) = 0;
-
         virtual void WaitIdle() = 0;
 
         virtual GPUTimingQueryResult GetTimingQueryResult() = 0;
@@ -235,6 +233,8 @@ namespace RHI
         virtual uint64_t GetMemoryPoolUsage(const GPUMemoryPool* pool) const = 0;
 	};
 
+    // Whether this backend was compiled in, independent of hardware support.
+    bool IsDriverAvailable(GPUDriver driver);
     void Initialize(GPUDriver driver);
     void Shutdown();
 

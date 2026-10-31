@@ -28,13 +28,19 @@ add_compile_definitions(ROCKET_SRC=\"${CMAKE_CURRENT_SOURCE_DIR}/Source\")
 add_compile_definitions(ROCKET_CONTENT=\"${CMAKE_CURRENT_SOURCE_DIR}/Content\")
 
 # Third Party modules
+option(ROCKET_ENABLE_VULKAN "Build the Vulkan RHI backend" ON)
 add_subdirectory(Source/ThirdParty/glfw EXCLUDE_FROM_ALL)
-add_subdirectory(Source/ThirdParty/vulkan EXCLUDE_FROM_ALL)
+if(ROCKET_ENABLE_VULKAN)
+    add_subdirectory(Source/ThirdParty/vulkan EXCLUDE_FROM_ALL)
+endif()
 add_subdirectory(Source/ThirdParty/luajit EXCLUDE_FROM_ALL)
 
 # Rocket modules
 add_subdirectory(Source/Runtime/Core)
 add_subdirectory(Source/Runtime/Platform)
+if(ROCKET_ENABLE_VULKAN)
+    add_subdirectory(Source/Runtime/VulkanRHI)
+endif()
 add_subdirectory(Source/Runtime/RHI)
 add_subdirectory(Source/Runtime/Geometry)
 add_subdirectory(Source/Runtime/Graphics)
@@ -44,6 +50,10 @@ add_subdirectory(Source/Runtime/VM)
 add_subdirectory(Source/Runtime/ECS)
 
 enable_testing()
+option(ROCKET_BUILD_RHI_TESTS "Build RHI hardware and shader conformance tests" OFF)
+if(ROCKET_BUILD_RHI_TESTS)
+    add_subdirectory(Source/Tests/RHI)
+endif()
 add_subdirectory(Source/Tests/Core)
 add_test(NAME Color COMMAND ColorTest)
 add_test(NAME Delegate COMMAND DelegateTest)
@@ -81,6 +91,10 @@ set(ROCKET_EXPORT_LIBS
     ECS
 )
 
+if(ROCKET_ENABLE_VULKAN)
+    list(APPEND ROCKET_EXPORT_LIBS VulkanRHI)
+endif()
+
 configure_package_config_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/CMake/RocketConfig.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/RocketConfig.cmake
@@ -108,7 +122,7 @@ install(FILES
 foreach(module IN LISTS ROCKET_EXPORT_LIBS)
     install(DIRECTORY Source/Runtime/${module}/Public/
         DESTINATION include/${module}
-        FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+        FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp" PATTERN "*.hlsl")
 endforeach()
 
 configure_file(

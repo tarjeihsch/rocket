@@ -38,4 +38,7 @@ namespace Module
     // Hands the module back. Callers unwind in reverse registration order, so a
     // module still resolves what a module registered after it owns.
     void Unregister(IModule* module);
+
+    bool IsRegistered(IModule* module);
+    bool IsRegistered(std::string_view module_name);
 }

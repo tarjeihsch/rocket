@@ -5,12 +5,15 @@
 #include <Utils/Time.h>
 
 #include "Log.h"
+#include "Module.h"
+#include "Module.h"
 
 struct ModuleEntry
 {
     IModule* module;
 };
 
+// TODO: Use an unordered map, hash key set to IModule::GetHashCode()
 static std::vector<ModuleEntry> s_modules;
 
 static ModuleEntry* FindModule(u64 hash)
@@ -60,4 +63,28 @@ void Module::Unregister(IModule* module)
             return;
         }
     }
+}
+
+bool Module::IsRegistered(IModule *module)
+{
+    for (auto iterator = s_modules.begin(); iterator != s_modules.end(); ++iterator)
+    {
+        if (iterator->module->GetName() == module->GetName())
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Module::IsRegistered(std::string_view module_name)
+{
+    for (auto iterator = s_modules.begin(); iterator != s_modules.end(); ++iterator)
+    {
+        if (iterator->module->GetName() == module_name)
+        {
+            return true;
+        }
+    }
+    return false;
 }

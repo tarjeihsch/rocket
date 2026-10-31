@@ -1,11 +1,13 @@
-﻿#include "VulkanRHI.h"
+#include "VulkanRHI.h"
 
 #include "Common/RHI.h"
-#include "VulkanTypes.h"
+#include "VulkanRHITypes.h"
+#include <VulkanRHIModule.h>
 #include "Application.h"
 
 #include <vector>
 #include <Assertion.h>
+#include <CommandLine.h>
 #include <Log.h>
 #include <unordered_set>
 #include <string_view>
@@ -22,7 +24,13 @@
     #include <vulkan/vulkan_xlib.h>
 #endif
 
+#ifndef VULKAN_VALIDATION_LAYER
 #define VULKAN_VALIDATION_LAYER 0
+#endif
+
+#ifndef VULKAN_RAYTRACING
+#define VULKAN_RAYTRACING 0
+#endif
 
 RHI::IRHI* CreateVulkanRHI()
 {
@@ -74,6 +82,10 @@ namespace RHI
     static constexpr uint32_t           BINDING_ACCELERATION_STRUCTURES                     = 4U;
 
     static constexpr uint32_t           MAX_BARRIER_COUNT                                   = 8;
+
+    #if VULKAN_VALIDATION_LAYER
+    static VkDebugUtilsMessengerEXT g_debug_messenger = VK_NULL_HANDLE;
+#endif
 
     static VkInstance                   g_instance                                          = nullptr;
     static VkPhysicalDevice             g_physical_device                                   = nullptr;
@@ -214,7 +226,7 @@ namespace RHI
     }
 
     // Points the allocation at the memory pool, if the resource is created in one.
-    static void SetMemoryPool(VmaAllocationCreateInfo& memory_allocation_info, const GPUMemoryPool* pool)
+    static void SetMemoryPool(VmaAllocationCreateInfo& memory_allocation_info, const GPUMemoryPool* pool, bool image = false)
     {
         if (pool == nullptr)
         {
@@ -471,12 +483,9 @@ namespace RHI
 
     bool VulkanGPUSwapchain::AcquireNextBackBuffer()
     {
-        RHI::vkWaitForFences(g_logical_device, 1, &g_in_flight_fence[CURRENT_FRAME], VK_TRUE, UINT64_MAX);
-
+        VkResult wait_result = RHI::vkWaitForFences(g_logical_device, 1, &g_in_flight_fence[CURRENT_FRAME], VK_TRUE, UINT64_MAX);
         VkResult result = RHI::vkAcquireNextImageKHR(g_logical_device, swapchain, UINT64_MAX, image_available_semaphores[CURRENT_FRAME], VK_NULL_HANDLE, &current_image_index);
 
-        // No image was acquired, so no frame is submitted to signal the fence again.
-        // Resetting it first would leave the next acquire waiting on it forever.
         if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
         {
             return false;
@@ -632,6 +641,15 @@ namespace RHI
 
     VulkanRHI::VulkanRHI()
     {
+        g_physical_device = nullptr;
+        g_graphics_family = UINT32_MAX;
+        g_compute_family = UINT32_MAX;
+        g_transfer_family = UINT32_MAX;
+        g_adapter = {};
+        g_graphics_queue_waits.clear();
+        g_compute_queue_waits.clear();
+        g_transfer_queue_waits.clear();
+        std::fill(std::begin(g_query_pool_counter), std::end(g_query_pool_counter), 0);
         RHI::LoadVulkanLibrary();
 
         VkApplicationInfo application_info = {};
@@ -685,7 +703,7 @@ namespace RHI
 #if VULKAN_VALIDATION_LAYER
         std::vector<VkValidationFeatureEnableEXT> validation_feature_extensions =
         {
-            VK_VALIDATION_FEATURE_ENABLE_DEBUG_PRINTF_EXT
+            VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
         };
 
         VkValidationFeaturesEXT validation_feature_data = {};
@@ -712,6 +730,9 @@ namespace RHI
         ensure(result == VK_SUCCESS, "Result: %d", result);
 
         RHI::LoadVulkanInstance(g_instance);
+#if VULKAN_VALIDATION_LAYER
+        RHI::vkCreateDebugUtilsMessengerEXT(g_instance, &debug_utils_messenger_create_info, nullptr, &g_debug_messenger);
+#endif
 
         uint32_t physical_device_count = 0;
         RHI::vkEnumeratePhysicalDevices(g_instance, &physical_device_count, nullptr);
@@ -850,7 +871,7 @@ namespace RHI
             RHI::vkGetPhysicalDeviceFeatures2(g_physical_device, &query_raytracing_features);
         }
 
-        g_adapter.raytracing_support = ROCKET_VULKAN_RAYTRACING && query_acceleration_structure_features.accelerationStructure && query_ray_query_features.rayQuery && g_adapter.bindless_support && query_acceleration_structure_features.descriptorBindingAccelerationStructureUpdateAfterBind;
+        g_adapter.raytracing_support = VULKAN_RAYTRACING && query_acceleration_structure_features.accelerationStructure && query_ray_query_features.rayQuery && g_adapter.bindless_support && query_acceleration_structure_features.descriptorBindingAccelerationStructureUpdateAfterBind;
 
         VkPhysicalDeviceVulkan12Features request_device_features_1_2 = {};
         request_device_features_1_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
@@ -978,16 +999,18 @@ namespace RHI
 
         RHI::LoadVulkanDevice(g_logical_device);
 
-        RHI::vkGetDeviceQueue(g_logical_device, g_graphics_family, 0, &g_graphics_queue);
+        if (g_compute_family == UINT32_MAX)
+        {
+            g_compute_family = g_graphics_family;
+        }
 
-        // A GPU without a transfer family of its own copies on its graphics queue: a
-        // transfer command list is created for the graphics family and submitted to
-        // the graphics queue, which the transfer queue then names as well.
         if (g_transfer_family == UINT32_MAX)
         {
             g_transfer_family = g_graphics_family;
         }
 
+        RHI::vkGetDeviceQueue(g_logical_device, g_graphics_family, 0, &g_graphics_queue);
+        RHI::vkGetDeviceQueue(g_logical_device, g_compute_family, 0, &g_compute_queue);
         RHI::vkGetDeviceQueue(g_logical_device, g_transfer_family, 0, &g_transfer_queue);
 
         VmaVulkanFunctions allocator_functions = {};
@@ -1029,7 +1052,7 @@ namespace RHI
         // committed and zeroed when it is allocated, so blocks are kept small enough
         // to take while a frame runs. VMA gives a resource larger than half a block
         // dedicated memory.
-        memory_allocator_create_info.preferredLargeHeapBlockSize = 64ull << 20;
+        memory_allocator_create_info.preferredLargeHeapBlockSize = 64ull << 22;
 
         // VMA keeps its own copy of the callbacks.
         VmaDeviceMemoryCallbacks device_memory_callbacks = {};
@@ -1042,8 +1065,7 @@ namespace RHI
         VkDescriptorBindingFlags descriptor_binding_flags[MAX_SHADER_BINDINGS];
         std::fill(descriptor_binding_flags, descriptor_binding_flags + MAX_SHADER_BINDINGS, VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT);
 
-        // The acceleration structures are the last binding, which only a device with
-        // ray tracing has.
+        // The acceleration structures are the last binding, which only a device with ray tracing has.
         const uint32_t shader_binding_count = g_adapter.raytracing_support ? MAX_SHADER_BINDINGS : MAX_SHADER_BINDINGS - 1;
 
         VkDescriptorSetLayoutBindingFlagsCreateInfo descriptor_set_layout_binding_flags_create_info = {};
@@ -1149,8 +1171,6 @@ namespace RHI
             RHI::vkCreateQueryPool(g_logical_device, &pipeline_query_pool_create_info, nullptr, &g_pipeline_query_pool_data[index]);
             RHI::vkResetQueryPool(g_logical_device, g_pipeline_query_pool_data[index], 0, 1);
         }
-
-        std::printf("[RHI] GPU:\n\tVendor: %s\n\tName: %s\n\tID: %d\n", LexToString(g_adapter.vendor), g_adapter.device_name, g_adapter.device_id);
     }
 
     VulkanRHI::~VulkanRHI()
@@ -1169,6 +1189,9 @@ namespace RHI
         vmaDestroyAllocator(g_memory_allocator);
 
         RHI::vkDestroyDevice(g_logical_device, nullptr);
+#if VULKAN_VALIDATION_LAYER
+        RHI::vkDestroyDebugUtilsMessengerEXT(g_instance, g_debug_messenger, nullptr);
+#endif
         RHI::vkDestroyInstance(g_instance, nullptr);
     }
 
@@ -1206,13 +1229,15 @@ namespace RHI
         submit_info.pSignalSemaphoreInfos = &signal_semaphore_info;
 
         VkResult result = RHI::vkQueueSubmit2(g_graphics_queue, 1, &submit_info, g_in_flight_fence[CURRENT_FRAME]);
-        ensure(result == VK_SUCCESS);
+        ensure(result == VK_SUCCESS, "vkQueueSubmit2 returned VkResult %d", static_cast<int>(result));
 
         g_graphics_queue_waits.clear();
     }
 
     void VulkanRHI::SubmitImmediate(GPUCommandList *command_list)
     {
+        const VulkanGPUCommandList* vulkan_command_list = static_cast<const VulkanGPUCommandList*>(command_list);
+        std::vector<VkSemaphoreSubmitInfo>& waits = GetQueueWaits(vulkan_command_list->queue_flags);
         VkCommandBufferSubmitInfo command_buffer_submit_info = {};
         command_buffer_submit_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
         command_buffer_submit_info.commandBuffer = static_cast<VulkanGPUCommandList*>(command_list)->command_buffer_data[CURRENT_FRAME];
@@ -1221,6 +1246,8 @@ namespace RHI
         submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
         submit_info.commandBufferInfoCount = 1;
         submit_info.pCommandBufferInfos = &command_buffer_submit_info;
+        submit_info.waitSemaphoreInfoCount = static_cast<uint32_t>(waits.size());
+        submit_info.pWaitSemaphoreInfos = waits.data();
 
         VkFenceCreateInfo fence_info = {};
         fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
@@ -1229,8 +1256,9 @@ namespace RHI
         VkFence fence;
         RHI::vkCreateFence(g_logical_device, &fence_info, nullptr, &fence);
 
-        VkResult result = RHI::vkQueueSubmit2(g_graphics_queue, 1, &submit_info, fence);
+        VkResult result = RHI::vkQueueSubmit2(GetQueue(vulkan_command_list->queue_flags), 1, &submit_info, fence);
         ensure(result == VK_SUCCESS);
+        waits.clear();
 
         RHI::vkWaitForFences(g_logical_device, 1, &fence, VK_TRUE, UINT64_MAX);
         RHI::vkDestroyFence(g_logical_device, fence, nullptr);
@@ -1463,6 +1491,8 @@ namespace RHI
         // Dedicated image memory, together with disabled hardware ray tracing,
         // avoids the device loss reproduced under RenderDoc on AMD. Do not attach
         // the image to a custom pool: buffers retain their existing pool policy.
+        // NOTE: Will crash in RenderDoc if not set to this flag.
+        // TODO: This is only recommended for special, big resources, like fullscreen images used as attachments.
         memory_allocation_info.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
 
         VkResult result = vmaCreateImage(g_memory_allocator, &texture_create_info, &memory_allocation_info, &texture->texture, &texture->allocation, nullptr);
@@ -2066,7 +2096,10 @@ namespace RHI
             return;
         }
 
-        RHI::vkCmdBindDescriptorSets(command_buffer_data[CURRENT_FRAME], VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipeline_layout, 0, 1, &g_descriptor_set, 0, nullptr);
+        if (queue_flags == GPUQueueFlag::Graphics)
+        {
+            RHI::vkCmdBindDescriptorSets(command_buffer_data[CURRENT_FRAME], VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipeline_layout, 0, 1, &g_descriptor_set, 0, nullptr);
+        }
         RHI::vkCmdBindDescriptorSets(command_buffer_data[CURRENT_FRAME], VK_PIPELINE_BIND_POINT_COMPUTE, g_pipeline_layout, 0, 1, &g_descriptor_set, 0, nullptr);
 
         RHI::vkCmdResetQueryPool(command_buffer_data[CURRENT_FRAME], g_timeline_query_pool_data[CURRENT_FRAME], 0, MAX_TIMESTAMP_COUNT);

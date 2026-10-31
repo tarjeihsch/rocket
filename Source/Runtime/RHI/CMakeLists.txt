@@ -48,8 +48,11 @@ target_link_libraries(RHI
     PUBLIC
         Rocket::Core
         Rocket::Platform
-    PRIVATE
-        $<BUILD_INTERFACE:vulkan::vulkan>
 )
+
+if(ROCKET_ENABLE_VULKAN)
+    target_link_libraries(RHI PRIVATE Rocket::VulkanRHI)
+    target_compile_definitions(RHI PRIVATE RK_RHI_VULKAN=1)
+endif()
 
 set_target_properties(RHI PROPERTIES POSITION_INDEPENDENT_CODE ON)
