@@ -2608,7 +2608,7 @@ public:
         swapchain_desc.backbuffer_format = BackBufferFormat;
         swapchain_desc.backbuffer_width = static_cast<u32>(extent.x);
         swapchain_desc.backbuffer_height = static_cast<u32>(extent.y);
-        swapchain_desc.present_mode = RHI::GPUPresentMode::FIFO;
+        swapchain_desc.present_mode = RHI::GPUPresentMode::Immediate;
         swapchain_desc.window_platform.hwnd = static_cast<HWND>(window->GetNativeWindowHandle());
 
         s_frame.window = window;
