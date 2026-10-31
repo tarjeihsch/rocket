@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <algorithm>
+#include <numeric>
+#include <stdexcept>
 
 #ifdef _WIN32
     #include <wtypes.h>
@@ -613,6 +616,18 @@ namespace RHI
         uint64_t scratch_size = 0;
     };
 
+    // Source layout of a mip/layer in a transfer buffer. Compressed textures
+    // count rows of blocks. size includes all depth slices and row padding.
+    struct GPUTextureCopyFootprint
+    {
+        uint64_t size = 0;
+        uint64_t row_size = 0;
+        uint64_t row_pitch = 0;
+        uint64_t slice_pitch = 0;
+        uint32_t row_count = 0;
+        uint32_t offset_alignment = 1;
+    };
+
     struct GPUTextureDesc
     {
         GPUFormat format = GPUFormat::Unknown;
@@ -858,6 +873,35 @@ namespace RHI
             case GPUFormat::RGBA32_SINT:        return 16;
             default:                            return 0;
         }
+    }
+
+    inline GPUTextureCopyFootprint GetTightlyPackedTextureCopyFootprint(const GPUTextureDesc& desc, uint32_t mip, uint32_t layer)
+    {
+        if (!desc.width || !desc.height || !desc.depth || mip >= desc.mip_level_count || mip >= 32 ||
+            layer >= desc.layer_count || desc.sample_count != 1 ||
+            desc.format == GPUFormat::D16_UNORM || desc.format == GPUFormat::D32_FLOAT ||
+            desc.format == GPUFormat::D24_UNORM_S8 || desc.format == GPUFormat::D32_FLOAT_S8)
+        {
+            throw std::invalid_argument("Invalid texture subresource for a copy footprint");
+        }
+        const bool compressed = desc.format == GPUFormat::BC5_UNORM ||
+            desc.format == GPUFormat::BC7_UNORM || desc.format == GPUFormat::BC7_SRGB;
+        const uint32_t block_size = compressed ? 16 : GetFormatBytesPerPixel(desc.format);
+        if (!block_size)
+        {
+            throw std::invalid_argument("Texture copy format is required");
+        }
+        const uint32_t width = std::max<uint32_t>(1u, desc.width >> mip);
+        const uint32_t height = std::max<uint32_t>(1u, desc.height >> mip);
+        GPUTextureCopyFootprint footprint;
+        footprint.row_size = compressed ? static_cast<uint64_t>((width + 3) / 4) * 16 :
+            static_cast<uint64_t>(width) * GetFormatBytesPerPixel(desc.format);
+        footprint.row_pitch = footprint.row_size;
+        footprint.row_count = compressed ? (height + 3) / 4 : height;
+        footprint.slice_pitch = footprint.row_pitch * footprint.row_count;
+        footprint.size = footprint.slice_pitch * std::max<uint32_t>(1u, desc.depth >> mip);
+        footprint.offset_alignment = std::lcm(4u, block_size);
+        return footprint;
     }
 
     inline const char* LexToString(GPUAdapterVendor adapter_vendor)

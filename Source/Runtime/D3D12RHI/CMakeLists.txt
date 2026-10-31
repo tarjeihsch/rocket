@@ -1,0 +1,35 @@
+cmake_minimum_required(VERSION 3.16)
+
+project(D3D12RHI LANGUAGES CXX)
+
+add_library(D3D12RHI STATIC)
+add_library(Rocket::D3D12RHI ALIAS D3D12RHI)
+
+file(GLOB_RECURSE D3D12RHI_PUBLIC_HEADERS ${CMAKE_CURRENT_LIST_DIR}/Public/*.h)
+file(GLOB_RECURSE D3D12RHI_PRIVATE_HEADERS ${CMAKE_CURRENT_LIST_DIR}/Private/*.h)
+file(GLOB_RECURSE D3D12RHI_PRIVATE_SOURCES ${CMAKE_CURRENT_LIST_DIR}/Private/*.cpp)
+
+target_sources(D3D12RHI PRIVATE
+    ${D3D12RHI_PUBLIC_HEADERS}
+    ${D3D12RHI_PRIVATE_HEADERS}
+    ${D3D12RHI_PRIVATE_SOURCES}
+)
+
+source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/Public" PREFIX "Public" FILES ${D3D12RHI_PUBLIC_HEADERS})
+source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/Private" PREFIX "Private" FILES ${D3D12RHI_PRIVATE_HEADERS} ${D3D12RHI_PRIVATE_SOURCES})
+
+target_include_directories(D3D12RHI
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Public>
+        $<INSTALL_INTERFACE:include/D3D12RHI>
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/Private
+        ${CMAKE_CURRENT_SOURCE_DIR}/../RHI/Public
+)
+
+# The facade links the backend; the backend only consumes RHI headers.
+target_link_libraries(D3D12RHI PRIVATE Rocket::Core d3d12 dxgi dxguid)
+target_compile_definitions(D3D12RHI PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+
+option(ROCKET_D3D12_VALIDATION "Enable the D3D12 debug layer and GPU validation" OFF)
+target_compile_definitions(D3D12RHI PRIVATE D3D12_VALIDATION=$<BOOL:${ROCKET_D3D12_VALIDATION}>)

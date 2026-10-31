@@ -20,9 +20,13 @@ int main()
         assert(RHI::GetRHI() == nullptr);
     }
 
-    if (RHI::IsDriverAvailable(RHI::GPUDriver::Vulkan))
+    for (const auto driver : { RHI::GPUDriver::Vulkan, RHI::GPUDriver::Direct3D12 })
     {
-        RHI::Initialize(RHI::GPUDriver::Vulkan);
+        if (!RHI::IsDriverAvailable(driver))
+        {
+            continue;
+        }
+        RHI::Initialize(driver);
         {
             RHI::IRHI* rhi = RHI::GetRHI();
             std::unique_ptr<RHI::GPUBuffer> source(rhi->CreateBuffer(RHI::GPUBufferDesc::UploadBuffer(256)));
@@ -55,7 +59,7 @@ int main()
             assert(actual == expected);
         }
         RHI::Shutdown();
-        RHI::Initialize(RHI::GPUDriver::Vulkan);
+        RHI::Initialize(driver);
         assert(RHI::GetRHI() != nullptr);
         std::unique_ptr<RHI::GPUFence> fence(RHI::GetRHI()->CreateFence());
         assert(fence->GetCompletedValue() == 0);

@@ -15,12 +15,6 @@ add_test(NAME VulkanShaderBufferPointers
         -Fo ${CMAKE_CURRENT_BINARY_DIR}/ShaderBufferPointers.spv
         ${CMAKE_CURRENT_SOURCE_DIR}/ShaderBufferPointers.hlsl)
 
-add_test(NAME VulkanBufferAddressHelpers
-    COMMAND ${RHI_DXC} -T cs_6_6 -E main -spirv
-        -fspv-target-env=vulkan1.3
-        -Fo ${CMAKE_CURRENT_BINARY_DIR}/BufferAddressHelpers.spv
-        ${CMAKE_CURRENT_SOURCE_DIR}/BufferAddressHelpers.hlsl)
-
 if(RHI_SLANGC)
     add_test(NAME SlangVulkanShaderBufferPointers
         COMMAND ${RHI_SLANGC} ${CMAKE_CURRENT_SOURCE_DIR}/ShaderBufferPointers.slang
@@ -32,4 +26,39 @@ if(TARGET RHI)
     add_executable(RHIBackendTest Backend.cpp)
     target_link_libraries(RHIBackendTest PRIVATE Rocket::RHI)
     add_test(NAME RHIBackend COMMAND RHIBackendTest)
+
+    add_executable(RHIComputeTest Compute.cpp)
+    target_link_libraries(RHIComputeTest PRIVATE Rocket::RHI)
+
+    foreach(backend IN ITEMS Vulkan D3D12)
+        if((backend STREQUAL "Vulkan" AND NOT ROCKET_ENABLE_VULKAN) OR
+           (backend STREQUAL "D3D12" AND NOT ROCKET_ENABLE_D3D12))
+            continue()
+        endif()
+        set(shader_options)
+        set(shader_extension dxil)
+        if(backend STREQUAL "Vulkan")
+            set(shader_options -spirv -fspv-target-env=vulkan1.3)
+            set(shader_extension spv)
+        endif()
+        foreach(shader IN ITEMS Write Read)
+            set(shader_definitions)
+            if(shader STREQUAL "Read")
+                set(shader_definitions -DRHI_READ_TEXTURE=1)
+            endif()
+            set(shader_output ${CMAKE_CURRENT_BINARY_DIR}/${backend}${shader}.${shader_extension})
+            add_custom_command(OUTPUT ${shader_output}
+                COMMAND ${RHI_DXC} -T cs_6_6 -E CSMain ${shader_options} ${shader_definitions}
+                    -I ${CMAKE_CURRENT_SOURCE_DIR}/../../Runtime/RHI/Public
+                    -Fo ${shader_output} ${CMAKE_CURRENT_SOURCE_DIR}/Compute.hlsl
+                DEPENDS Compute.hlsl ../../Runtime/RHI/Public/Shaders/Bindings.h
+                VERBATIM)
+            list(APPEND compute_shaders ${shader_output})
+        endforeach()
+        add_test(NAME ${backend}Compute COMMAND RHIComputeTest ${backend}
+            ${CMAKE_CURRENT_BINARY_DIR}/${backend}Write.${shader_extension}
+            ${CMAKE_CURRENT_BINARY_DIR}/${backend}Read.${shader_extension})
+    endforeach()
+    add_custom_target(RHIComputeShaders DEPENDS ${compute_shaders})
+    add_dependencies(RHIComputeTest RHIComputeShaders)
 endif()

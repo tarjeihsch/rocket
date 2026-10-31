@@ -6,6 +6,9 @@
 #if RK_RHI_VULKAN
     #include <VulkanRHIModule.h>
 #endif
+#if RK_RHI_D3D12
+    #include <D3D12RHIModule.h>
+#endif
 
 RHI::IRHI* RHI::g_rhi = nullptr;
 
@@ -17,6 +20,9 @@ bool RHI::IsDriverAvailable(GPUDriver driver)
     {
 #if RK_RHI_VULKAN
         case GPUDriver::Vulkan: return true;
+#endif
+#if RK_RHI_D3D12
+        case GPUDriver::Direct3D12: return true;
 #endif
         default: return false;
     }
@@ -35,6 +41,9 @@ void RHI::Initialize(GPUDriver driver)
     {
 #if RK_RHI_VULKAN
         case GPUDriver::Vulkan: g_rhi = ::CreateVulkanRHI(); break;
+#endif
+#if RK_RHI_D3D12
+        case GPUDriver::Direct3D12: g_rhi = ::CreateD3D12RHI(); break;
 #endif
         default: break;
     }

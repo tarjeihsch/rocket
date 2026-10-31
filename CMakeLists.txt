@@ -29,6 +29,10 @@ add_compile_definitions(ROCKET_CONTENT=\"${CMAKE_CURRENT_SOURCE_DIR}/Content\")
 
 # Third Party modules
 option(ROCKET_ENABLE_VULKAN "Build the Vulkan RHI backend" ON)
+option(ROCKET_ENABLE_D3D12 "Build the D3D12 RHI backend" ${WIN32})
+if(ROCKET_ENABLE_D3D12 AND NOT WIN32)
+    message(FATAL_ERROR "D3D12 requires Windows")
+endif()
 add_subdirectory(Source/ThirdParty/glfw EXCLUDE_FROM_ALL)
 if(ROCKET_ENABLE_VULKAN)
     add_subdirectory(Source/ThirdParty/vulkan EXCLUDE_FROM_ALL)
@@ -40,6 +44,9 @@ add_subdirectory(Source/Runtime/Core)
 add_subdirectory(Source/Runtime/Platform)
 if(ROCKET_ENABLE_VULKAN)
     add_subdirectory(Source/Runtime/VulkanRHI)
+endif()
+if(ROCKET_ENABLE_D3D12)
+    add_subdirectory(Source/Runtime/D3D12RHI)
 endif()
 add_subdirectory(Source/Runtime/RHI)
 add_subdirectory(Source/Runtime/Geometry)
@@ -93,6 +100,9 @@ set(ROCKET_EXPORT_LIBS
 
 if(ROCKET_ENABLE_VULKAN)
     list(APPEND ROCKET_EXPORT_LIBS VulkanRHI)
+endif()
+if(ROCKET_ENABLE_D3D12)
+    list(APPEND ROCKET_EXPORT_LIBS D3D12RHI)
 endif()
 
 configure_package_config_file(

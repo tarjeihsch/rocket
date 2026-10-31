@@ -55,4 +55,9 @@ if(ROCKET_ENABLE_VULKAN)
     target_compile_definitions(RHI PRIVATE RK_RHI_VULKAN=1)
 endif()
 
+if(ROCKET_ENABLE_D3D12)
+    target_link_libraries(RHI PRIVATE Rocket::D3D12RHI)
+    target_compile_definitions(RHI PRIVATE RK_RHI_D3D12=1)
+endif()
+
 set_target_properties(RHI PROPERTIES POSITION_INDEPENDENT_CODE ON)

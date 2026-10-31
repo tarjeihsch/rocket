@@ -19,8 +19,8 @@ namespace RHI
         virtual void SetDebugName(const char* debug_name) = 0;
         // The native GPU virtual address, stable for this buffer's lifetime.
         // Interior addresses are formed by adding byte offsets within the buffer.
-        // Shaders may store these values and follow them through the backend's
-        // address-load helpers; D3D12 resolves them through registered buffer views.
+        // Shader-side address dereferencing is backend-specific. D3D12 uses
+        // native addresses for API bindings and descriptor indices in shaders.
         // All GPU accesses must finish before the buffer or its address is retired.
         virtual uint64_t GetVirtualAddress() const = 0;
 
@@ -154,6 +154,7 @@ namespace RHI
         virtual void Dispatch(uint32_t x, uint32_t y, uint32_t z) = 0;
         virtual void FillBuffer(GPUBuffer* buffer, uint64_t size, uint64_t offset, uint32_t value) = 0;
         virtual void CopyBufferToBuffer(GPUBuffer* src, GPUBuffer* dst, uint64_t size, uint64_t src_offset, uint64_t dst_offset) = 0;
+        // Source alignment and row packing follow GetTextureCopyFootprint.
         virtual void CopyBufferToTexture(GPUBuffer* src, uint64_t src_offset, GPUTexture* dst, uint32_t width, uint32_t height, uint32_t mip, uint32_t layer) = 0;
         virtual void CopyTextureToTexture(GPUTexture* src, GPUTexture* dst, uint32_t width, uint32_t height) = 0;
         virtual void Barrier(const GPUBufferBarrier* buffer_barriers, uint32_t buffer_barrier_count, const GPUTextureBarrier* texture_barriers, uint32_t texture_barrier_count) = 0;
@@ -190,6 +191,12 @@ namespace RHI
 
         virtual GPUBuffer* CreateBuffer(const GPUBufferDesc& buffer_desc) = 0;
         virtual GPUTexture* CreateTexture(const GPUTextureDesc& texture_desc) = 0;
+        // The transfer-buffer layout of one mip/layer. The default is tightly
+        // packed; backends with copy alignment requirements override it.
+        virtual GPUTextureCopyFootprint GetTextureCopyFootprint(const GPUTextureDesc& desc, uint32_t mip, uint32_t layer) const
+        {
+            return GetTightlyPackedTextureCopyFootprint(desc, mip, layer);
+        }
         virtual GPUSampler* CreateSampler(const GPUSamplerDesc& sampler_desc) = 0;
         virtual GPUGraphicsPipeline* CreateGraphicsPipeline(const GPUGraphicsPipelineDesc& pipeline_desc) = 0;
         virtual GPUComputePipeline* CreateComputePipeline(const GPUComputePipelineDesc& pipeline_desc) = 0;
@@ -203,6 +210,9 @@ namespace RHI
         virtual GPUAccelerationStructure* CreateAccelerationStructure(GPUAccelerationStructureType type, GPUBuffer* buffer) = 0;
         virtual void WriteAccelerationStructureInstance(void* destination, const GPUAccelerationStructureInstance& instance) = 0;
 
+        // Global bindless tables. Storage buffers support both reads and writes.
+        // Slots and resources stay live until all GPU accesses finish; the caller
+        // synchronizes replacement and reuse. Registration never waits for work.
         virtual void SetTexture(uint32_t index, const GPUTexture* texture) = 0;
         virtual void SetRWTexture(uint32_t index, const GPUTexture* texture, uint32_t mip) = 0;
         virtual void SetBuffer(uint32_t index, const GPUBuffer* buffer) = 0;
