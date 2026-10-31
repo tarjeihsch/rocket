@@ -73,6 +73,7 @@ extern "C"
     INPUT_API float Input_GetKeyHoldTime(uint32_t key, uint32_t context);
     INPUT_API bool Input_IsButtonHeldFor(uint32_t button, float seconds, uint32_t context);
     INPUT_API float Input_GetButtonHoldTime(uint32_t button, uint32_t context);
+    INPUT_API void Window_CloseMainWindow();
 
     // Hides the device (0 the mouse, 1 the keyboard) from the contexts after the context
     // until the frame ends. A context or a device that is not one of the enum is ignored.

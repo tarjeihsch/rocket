@@ -93,6 +93,7 @@ float Input_GetKeyHoldTime(uint32_t key, uint32_t context);
 bool Input_IsButtonHeldFor(uint32_t button, float seconds, uint32_t context);
 float Input_GetButtonHoldTime(uint32_t button, uint32_t context);
 void Input_Capture(uint32_t context, uint32_t device);
+void Window_CloseMainWindow();
 
 uint32_t ECS_AddActor();
 void ECS_RemoveActor(uint32_t actor);
@@ -487,6 +488,10 @@ end
 -- read the keys a console in the UI context is typed with.
 function Capture(context, device)
     C.Input_Capture(context, device)
+end
+
+function CloseMainWindow()
+    C.Window_CloseMainWindow()
 end
 
 )lua";

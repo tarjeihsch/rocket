@@ -5,6 +5,8 @@
 #include <Input/Input.hpp>
 #include <Module.h>
 #include <TickScheduler.h>
+#include "Platform.h"
+#include "Window.h"
 
 void Platform::SetThreadName(const char* P_Thread_Name)
 {
@@ -174,6 +176,11 @@ INPUT_API float Input_GetButtonHoldTime(uint32_t button, uint32_t context)
 {
     return IsButton(button) ? Input::GetButtonHoldTime(static_cast<Button>(button), ToContext(context)) : 0.0f;
 }
+}
+
+INPUT_API void Window_CloseMainWindow()
+{
+    Application::Get().GetMainWindow()->RequestClose();
 }
 
 #if RK_PLATFORM_WINDOWS
