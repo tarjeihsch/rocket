@@ -2,13 +2,12 @@
 
 #include <algorithm>
 #include <Assertion.h>
+#include <cstring>
+#include <stdexcept>
+
+#include <Shaders/Bindings.h>
 
 #include "Macros.h"
-
-namespace GraphicsInternal
-{
-    u64 UploadFrameData(const void* data, u64 size, u64 alignment);
-}
 
 MeshBuilder& MeshBuilder::AddTriangle(const Vertex& a, const Vertex& b, const Vertex& c)
 {
@@ -127,40 +126,210 @@ Mesh PrimitiveBuilder::BuildBox() const
         .Build();
 }
 
+ShaderBufferReference MakeBufferReference(const BufferSlice& slice)
+{
+    if (!slice.buffer || slice.index >= RHI_BUFFER_COUNT || (slice.offset & 3) != 0)
+    {
+        throw std::invalid_argument("Invalid shader buffer slice");
+    }
+
+    ShaderBufferReference reference;
+    switch (RHI::GetDriver())
+    {
+        case RHI::GPUDriver::Vulkan:
+            reference.address = slice.buffer->GetVirtualAddress() + slice.offset;
+            break;
+        case RHI::GPUDriver::Direct3D12:
+            reference.descriptor = { slice.index, slice.offset };
+            break;
+        default:
+            throw std::logic_error("Shader buffer references require an initialized RHI");
+    }
+    return reference;
+}
+
+UploadBuffer::~UploadBuffer()
+{
+    Reset();
+}
+
+void UploadBuffer::Initialize(u32 frame_capacity, u32 buffer_index, RHI::GPUMemoryPool* upload_pool)
+{
+    if (upload_buffer)
+    {
+        throw std::logic_error("Upload buffer is already initialized");
+    }
+    if (frame_capacity == 0 || frame_capacity % GRAPHICS_TRANSIENT_BUFFER_ALIGNMENT != 0 ||
+        frame_capacity > UINT32_MAX / RHI::CONCURRENT_FRAME_COUNT || buffer_index >= RHI_BUFFER_COUNT)
+    {
+        throw std::invalid_argument("Invalid upload buffer capacity or slot");
+    }
+    if (!RHI::GetRHI())
+    {
+        throw std::logic_error("Upload buffers require an initialized RHI");
+    }
+
+    const u64 size = static_cast<u64>(frame_capacity) * RHI::CONCURRENT_FRAME_COUNT;
+    const bool staging = RHI::GetDriver() == RHI::GPUDriver::Direct3D12;
+    auto desc = RHI::GPUBufferDesc::UploadBuffer(size, staging ? RHI::GPUBufferFlag::None : RHI::GPUBufferFlag::Storage);
+    desc.pool = upload_pool;
+    std::unique_ptr<RHI::GPUBuffer> upload(RHI::GetRHI()->CreateBuffer(desc));
+    std::unique_ptr<RHI::GPUBuffer> device;
+    upload->SetDebugName("Frame Upload Buffer");
+    if (staging)
+    {
+        device.reset(RHI::GetRHI()->CreateBuffer(RHI::GPUBufferDesc::DefaultBuffer(size, RHI::GPUBufferFlag::Storage)));
+        device->SetDebugName("Frame Shader Buffer");
+    }
+    RHI::GetRHI()->SetBuffer(buffer_index, device ? device.get() : upload.get());
+
+    this->frame_capacity = frame_capacity;
+    this->buffer_index = buffer_index;
+    upload_buffer = std::move(upload);
+    device_buffer = std::move(device);
+}
+
+void UploadBuffer::Reset()
+{
+    if (mapped)
+    {
+        upload_buffer->Unlock();
+        mapped = nullptr;
+    }
+    device_buffer.reset();
+    upload_buffer.reset();
+    frame_capacity = 0;
+    buffer_index = InvalidResourceIndex;
+    frame = InvalidResourceIndex;
+    offset = 0;
+    flushed = true;
+    device_initialized = false;
+}
+
+void UploadBuffer::BeginFrame(u32 frame)
+{
+    if (!upload_buffer || !flushed || frame >= RHI::CONCURRENT_FRAME_COUNT)
+    {
+        throw std::logic_error("BeginFrame requires an initialized, flushed upload buffer and a valid frame slot");
+    }
+    this->frame = frame;
+    offset = 0;
+    mapped = static_cast<u8*>(upload_buffer->Lock());
+    flushed = false;
+}
+
+BufferSlice UploadBuffer::Upload(const void* data, u32 size, u32 alignment)
+{
+    if (!mapped || flushed)
+    {
+        throw std::logic_error("Uploads require an active frame before Flush");
+    }
+    if (!data || size == 0 || alignment == 0 || (alignment & (alignment - 1)) != 0)
+    {
+        throw std::invalid_argument("Invalid upload data, size or alignment");
+    }
+    alignment = std::max<u32>(alignment, GRAPHICS_TRANSIENT_BUFFER_ALIGNMENT);
+    const u64 start = static_cast<u64>(frame) * frame_capacity;
+    const u64 aligned = (start + offset + alignment - 1) & ~(static_cast<u64>(alignment) - 1);
+    if (aligned + size > start + frame_capacity)
+    {
+        throw std::overflow_error("Frame upload buffer capacity exceeded");
+    }
+    std::memcpy(mapped + aligned, data, size);
+    offset = static_cast<u32>(aligned - start + size);
+    return GetBufferSlice(static_cast<u32>(aligned));
+}
+
+BufferSlice UploadBuffer::GetBufferSlice(u32 offset) const
+{
+    if (!upload_buffer || offset >= static_cast<u64>(frame_capacity) * RHI::CONCURRENT_FRAME_COUNT)
+    {
+        throw std::out_of_range("Invalid upload buffer slice");
+    }
+    return { device_buffer ? device_buffer.get() : upload_buffer.get(), buffer_index, offset };
+}
+
+bool UploadBuffer::HasPendingCopies() const
+{
+    return device_buffer && offset != 0 && !flushed;
+}
+
+void UploadBuffer::Flush(RHI::GPUCommandList* command_list)
+{
+    if (flushed)
+    {
+        return;
+    }
+    if (HasPendingCopies() && !command_list)
+    {
+        throw std::invalid_argument("D3D12 uploads require a command list for Flush");
+    }
+    upload_buffer->Unlock();
+    mapped = nullptr;
+
+    if (HasPendingCopies())
+    {
+        const u64 start = static_cast<u64>(frame) * frame_capacity;
+        command_list->Barrier({ device_buffer.get(), device_initialized ? RHI::GPUAccessType::General : RHI::GPUAccessType::Undefined,
+            RHI::GPUAccessType::TransferDst });
+        command_list->CopyBufferToBuffer(upload_buffer.get(), device_buffer.get(), offset, start, start);
+        command_list->Barrier({ device_buffer.get(), RHI::GPUAccessType::TransferDst, RHI::GPUAccessType::General });
+        device_initialized = true;
+    }
+    flushed = true;
+}
+
 void UserBufferBuilder::Append(const void* source, size_t size, size_t alignment)
 {
-    // Shaders read entries through typed pointers, which assume the alignment of
-    // their widest member rather than the one of the CPU type.
+    if (!source || size == 0 || entries.size() >= MaxUserBufferEntries)
+    {
+        throw std::invalid_argument("Invalid user buffer entry or too many entries");
+    }
     alignment = std::max<size_t>(alignment, GRAPHICS_TRANSIENT_BUFFER_ALIGNMENT);
 
     const size_t offset = (data.size() + alignment - 1) & ~(alignment - 1);
+    if (size > UINT32_MAX || offset > UINT32_MAX - size)
+    {
+        throw std::overflow_error("User buffer exceeds the byte offset range");
+    }
     data.resize(offset);
 
     const u8* bytes = static_cast<const u8*>(source);
     data.insert(data.end(), bytes, bytes + size);
-    entries.push_back({ offset, 0, false });
+    entries.push_back({ offset, {} });
+    this->alignment = std::max<u32>(this->alignment, static_cast<u32>(alignment));
 }
 
-UserBufferBuilder& UserBufferBuilder::AddAddress(u64 address)
+UserBufferBuilder& UserBufferBuilder::AddBuffer(const BufferSlice& buffer)
 {
-    entries.push_back({ 0, address, true });
+    if (!buffer.buffer || buffer.index >= RHI_BUFFER_COUNT || (buffer.offset & 3) != 0 || entries.size() >= MaxUserBufferEntries)
+    {
+        throw std::invalid_argument("Invalid external user buffer entry or too many entries");
+    }
+    entries.push_back({ 0, buffer });
     return *this;
 }
 
-UserBuffer UserBufferBuilder::Build()
+UserBuffer UserBufferBuilder::Build(UploadBuffer& upload_buffer)
 {
-    u64 base_address = 0;
+    BufferSlice base;
     if (!data.empty())
     {
-        base_address = GraphicsInternal::UploadFrameData(data.data(), data.size(), GRAPHICS_TRANSIENT_BUFFER_ALIGNMENT);
+        base = upload_buffer.Upload(data.data(), static_cast<u32>(data.size()), alignment);
     }
 
     UserBuffer user_buffer;
-    user_buffer.addresses.reserve(entries.size());
+    user_buffer.references.reserve(entries.size());
 
     for (const Entry& entry : entries)
     {
-        user_buffer.addresses.push_back(entry.is_external_address ? entry.address : base_address + entry.offset);
+        BufferSlice slice = entry.buffer;
+        if (!slice.buffer)
+        {
+            slice = base;
+            slice.offset += static_cast<u32>(entry.offset);
+        }
+        user_buffer.references.push_back(MakeBufferReference(slice));
     }
 
     return user_buffer;
@@ -170,6 +339,7 @@ void UserBufferBuilder::Clear()
 {
     data.clear();
     entries.clear();
+    alignment = GRAPHICS_TRANSIENT_BUFFER_ALIGNMENT;
 }
 
 u32 UserBufferBuilder::GetEntryCount() const

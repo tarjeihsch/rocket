@@ -11,6 +11,7 @@
 #endif
 
 RHI::IRHI* RHI::g_rhi = nullptr;
+static RHI::GPUDriver g_driver = RHI::GPUDriver::Unknown;
 
 uint64_t RHI::g_frame_counter = 0;
 
@@ -26,6 +27,11 @@ bool RHI::IsDriverAvailable(GPUDriver driver)
 #endif
         default: return false;
     }
+}
+
+RHI::GPUDriver RHI::GetDriver()
+{
+    return g_driver;
 }
 
 void RHI::Initialize(GPUDriver driver)
@@ -47,6 +53,7 @@ void RHI::Initialize(GPUDriver driver)
 #endif
         default: break;
     }
+    g_driver = driver;
 }
 
 void RHI::Shutdown()
@@ -58,4 +65,5 @@ void RHI::Shutdown()
         g_rhi = nullptr;
     }
     g_frame_counter = 0;
+    g_driver = GPUDriver::Unknown;
 }

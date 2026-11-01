@@ -9,6 +9,7 @@
 
 int main()
 {
+    assert(RHI::GetDriver() == RHI::GPUDriver::Unknown);
     assert(!RHI::IsDriverAvailable(RHI::GPUDriver::Unknown));
     try
     {
@@ -27,6 +28,7 @@ int main()
             continue;
         }
         RHI::Initialize(driver);
+        assert(RHI::GetDriver() == driver);
         {
             RHI::IRHI* rhi = RHI::GetRHI();
             std::unique_ptr<RHI::GPUBuffer> source(rhi->CreateBuffer(RHI::GPUBufferDesc::UploadBuffer(256)));
@@ -67,5 +69,6 @@ int main()
     RHI::Shutdown();
     RHI::Shutdown();
     assert(RHI::GetRHI() == nullptr);
+    assert(RHI::GetDriver() == RHI::GPUDriver::Unknown);
     assert(RHI::GetCurrentFrame() == 0);
 }

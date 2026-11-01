@@ -3,7 +3,9 @@
 The first D3D12 milestone implements initialization, committed resources, global
 bindless descriptor tables, compute pipelines, copies, barriers, queues and fences.
 VulkanRHI remains the reference backend and its implementation is unchanged.
-Graphics and companion renderer shaders are a separate milestone.
+The next increment implements Graphics' upload allocator and explicit shader
+buffer references, verified through a headless compute test. Full Graphics and
+companion renderer shaders remain a separate milestone.
 
 ## Build and run
 
@@ -11,8 +13,8 @@ Use the top-level Rocket build with CMake, a Windows SDK and DXC on PATH:
 
 ```powershell
 cmake -S . -B build -DROCKET_BUILD_RHI_TESTS=ON -DROCKET_ENABLE_D3D12=ON -DROCKET_D3D12_VALIDATION=ON
-cmake --build build --config Debug --target RHIBackendTest RHIComputeTest --parallel 1
-ctest --test-dir build -C Debug -R "RHIBackend|D3D12Compute|VulkanCompute" --output-on-failure
+cmake --build build --config Debug --target RHIBackendTest RHIComputeTest RHIUserBufferTest --parallel 1
+ctest --test-dir build -C Debug -R "RHIBackend|Compute|UserBuffer" --output-on-failure
 ```
 
 The same targets and tests support Release. `ROCKET_ENABLE_D3D12` defaults on for
@@ -52,6 +54,56 @@ packing upload data. The default RHI implementation preserves Vulkan's tightly
 packed layout. D3D12 uses `GetCopyableFootprints` and copies complete mip/layer
 subresources. Resource objects do not retain the desc used for the query.
 
+## User buffers and frame uploads
+
+`UploadBuffer` and `UserBufferBuilder` live in the existing GraphicsUtils files.
+An upload buffer registers one global storage-buffer slot at initialization and
+divides its capacity into three frame slices. Vulkan writes mapped storage memory
+directly. D3D12 writes Upload staging memory and batches a copy of the used range
+into a Default storage buffer. The global descriptor remains stable across frames.
+
+The caller retires every consumer of a frame slice before `BeginFrame(slot)`.
+`Flush(command_list)` records the D3D12 copy and barriers on the consuming queue,
+outside render passes. Submit those copies before the consuming command lists;
+recording consumers before the flush is supported. Retire slices against the
+consumers' completion, rather than the copy fence alone. Vulkan uses `Flush()`
+without a copy command list. `Reset()` and destruction also require retired GPU
+users; the caller owns the registered slot and its lifetime.
+
+Graphics begins the slice after swapchain acquisition and flushes it after graph
+callbacks finish recording. D3D12 copies are submitted ahead of the main graphics
+command list on the same queue. The swapchain's frame retirement protects reuse.
+The headless test uses explicit per-slot consumer fences instead.
+
+Migrate `builder.Build()` to `builder.Build(upload_buffer)`. Inside a normal
+Graphics frame, use `builder.Build(GetFrameUploadBuffer())`. Replace
+`AddAddress(address)` with `AddBuffer({buffer, global_buffer_index, byte_offset})`.
+The external buffer must be registered through `SetBuffer` and remain live with
+its slot through GPU completion. `Add<T>` and array packing retain at least 16-byte
+alignment, preserve larger type alignments, and copy trivially copyable data.
+Capacity and entry-count violations throw before overwriting storage.
+
+`UserBuffer::GetReferences()` returns eight-byte `ShaderBufferReference` payloads
+for push constants. Vulkan keeps the native-address payload. D3D12 encodes the
+global storage-buffer index and byte offset on the CPU. For nested references,
+explicitly call `MakeBufferReference(slice)` before adding the containing struct;
+the builder does not scan data or convert native addresses inside copied structs.
+
+Shaders include `Graphics/Public/Shaders/BufferReference.hlsl` and use
+`LoadBuffer<T>(reference, byte_offset)` / `StoreBuffer<T>(reference, byte_offset, value)`.
+For Vulkan loads/stores containing 64-bit members, specify the required alignment,
+for example `LoadBuffer<Parameters, 8>(reference)`. CPU and shader field offsets and
+array strides must match. D3D12 references use `uint2`, allowing two references per
+16-byte push-constant register; avoid cbuffer arrays, whose elements have 16-byte
+strides. Vulkan references use `uint64_t`.
+
+Descriptor indices must be uniform within each wave, including nested references;
+byte offsets may vary per lane. The helpers use direct heap indexing and typed raw
+loads/stores without lookup loops, branching or nonuniform-index fallbacks. This
+constraint follows the native [SM6.6 heap-indexing contract](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html).
+The test checks DXIL control flow and uniform-index flags; final instruction
+selection remains the driver's responsibility.
+
 ## Coverage
 
 - `RHIBackend` runs upload/readback, fences, immediate submission, queue waits,
@@ -68,6 +120,13 @@ subresources. Resource objects do not retain the desc used for the query.
 - `VulkanShaderBufferPointers` and optional `SlangVulkanShaderBufferPointers` retain
   the independent SPIR-V native-address compiler probes. These are compilation
   tests, not hardware pointer tests or D3D12 pointer emulation.
+- `VulkanUserBuffer` and `D3D12UserBuffer` run the actual Graphics allocator and
+  builder through compute and exact readback across eleven frames. They cover
+  mixed struct/array data, interior external slices, explicitly encoded nested
+  references, alignment, overflow rejection, late copy submission and reuse
+  against consumer fences with multiple frames in flight.
+- `D3D12UserBufferShader` rejects branches, loops and nonuniform heap accesses in
+  the compiled integration kernel.
 
 D3D12 graphics pipelines/presentation, memory-pool suballocation, acceleration
 structures and profiling queries are deferred. Calls to deferred operations fail

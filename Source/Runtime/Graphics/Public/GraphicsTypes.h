@@ -111,23 +111,46 @@ struct PassDesc
     std::span<const BufferUse> buffers;
 };
 
+// A CPU-side slice. The caller keeps its buffer and global slot live until all
+// GPU work using it has finished.
+struct BufferSlice
+{
+    const RHI::GPUBuffer* buffer = nullptr;
+    u32 index = InvalidResourceIndex;
+    u32 offset = 0;
+};
+
+// The push-constant payload: a native address on Vulkan, or a global storage
+// buffer index and byte offset on D3D12. Encode once when building CPU data.
+union ShaderBufferReference
+{
+    u64 address = 0;
+    struct
+    {
+        u32 index;
+        u32 offset;
+    } descriptor;
+};
+
+static_assert(sizeof(ShaderBufferReference) == 8);
+
 struct UserBuffer
 {
-    std::vector<u64> addresses;
+    std::vector<ShaderBufferReference> references;
 
     bool IsEmpty() const
     {
-        return addresses.empty();
+        return references.empty();
     }
 
-    std::span<const u64> GetAddresses() const
+    std::span<const ShaderBufferReference> GetReferences() const
     {
-        return addresses;
+        return references;
     }
 
     void Clear()
     {
-        addresses.clear();
+        references.clear();
     }
 };
 

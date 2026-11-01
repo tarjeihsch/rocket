@@ -245,6 +245,7 @@ namespace RHI
 
     // Whether this backend was compiled in, independent of hardware support.
     bool IsDriverAvailable(GPUDriver driver);
+    GPUDriver GetDriver();
     void Initialize(GPUDriver driver);
     void Shutdown();
 

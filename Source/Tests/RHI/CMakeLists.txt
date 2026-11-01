@@ -29,6 +29,8 @@ if(TARGET RHI)
 
     add_executable(RHIComputeTest Compute.cpp)
     target_link_libraries(RHIComputeTest PRIVATE Rocket::RHI)
+    add_executable(RHIUserBufferTest UserBuffer.cpp)
+    target_link_libraries(RHIUserBufferTest PRIVATE Rocket::Graphics)
 
     foreach(backend IN ITEMS Vulkan D3D12)
         if((backend STREQUAL "Vulkan" AND NOT ROCKET_ENABLE_VULKAN) OR
@@ -58,7 +60,26 @@ if(TARGET RHI)
         add_test(NAME ${backend}Compute COMMAND RHIComputeTest ${backend}
             ${CMAKE_CURRENT_BINARY_DIR}/${backend}Write.${shader_extension}
             ${CMAKE_CURRENT_BINARY_DIR}/${backend}Read.${shader_extension})
+
+        set(user_buffer_shader ${CMAKE_CURRENT_BINARY_DIR}/${backend}UserBuffer.${shader_extension})
+        add_custom_command(OUTPUT ${user_buffer_shader}
+            COMMAND ${RHI_DXC} -T cs_6_6 -E CSMain ${shader_options}
+                -I ${CMAKE_CURRENT_SOURCE_DIR}/../../Runtime/Graphics/Public
+                -I ${CMAKE_CURRENT_SOURCE_DIR}/../../Runtime/RHI/Public
+                -Fo ${user_buffer_shader} ${CMAKE_CURRENT_SOURCE_DIR}/UserBuffer.hlsl
+            DEPENDS UserBuffer.hlsl ../../Runtime/Graphics/Public/Shaders/BufferReference.hlsl
+                ../../Runtime/RHI/Public/Shaders/Bindings.h
+            VERBATIM)
+        list(APPEND user_buffer_shaders ${user_buffer_shader})
+        add_test(NAME ${backend}UserBuffer COMMAND RHIUserBufferTest ${backend} ${user_buffer_shader})
+        if(backend STREQUAL "D3D12")
+            add_test(NAME D3D12UserBufferShader
+                COMMAND ${CMAKE_COMMAND} -DDXC=${RHI_DXC} -DSHADER=${user_buffer_shader}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/VerifyUserBufferShader.cmake)
+        endif()
     endforeach()
     add_custom_target(RHIComputeShaders DEPENDS ${compute_shaders})
     add_dependencies(RHIComputeTest RHIComputeShaders)
+    add_custom_target(RHIUserBufferShaders DEPENDS ${user_buffer_shaders})
+    add_dependencies(RHIUserBufferTest RHIUserBufferShaders)
 endif()

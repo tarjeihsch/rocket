@@ -51,7 +51,7 @@ namespace
     constexpr u32 VertexPoolCapacity = 1u << 19;
     constexpr u32 IndexPoolCapacity = 1u << 21;
 
-    constexpr u64 UploadFrameCapacity = (GRAPHICS_TRANSIENT_BUFFER_CAPACITY + GRAPHICS_TRANSIENT_BUFFER_ALIGNMENT - 1) & ~(GRAPHICS_TRANSIENT_BUFFER_ALIGNMENT - 1);
+    constexpr u32 UploadFrameCapacity = (GRAPHICS_TRANSIENT_BUFFER_CAPACITY + GRAPHICS_TRANSIENT_BUFFER_ALIGNMENT - 1) & ~(GRAPHICS_TRANSIENT_BUFFER_ALIGNMENT - 1);
 
     // The staging memory of the uploads in flight. It holds the largest cooked
     // bitmap twice over, so the next asset can fill its block while the last one
@@ -219,10 +219,10 @@ namespace
 
     struct FrameUpload
     {
-        RHI::GPUBuffer* buffer = nullptr;
-
-        std::array<u64, RHI::CONCURRENT_FRAME_COUNT> offsets = {};
-        u32 frame = InvalidResourceIndex;
+        UploadBuffer buffer;
+        std::unique_ptr<RHI::GPUCommandList> command_list;
+        std::unique_ptr<RHI::GPUFence> fence;
+        u64 value = 0;
     };
 
     // A block of the upload ring and the copies that read it.
@@ -717,28 +717,6 @@ namespace
         resource.used = false;
     }
 
-    void EnsureFrameUploadBuffer()
-    {
-        if (s_frame_upload.buffer != nullptr)
-        {
-            return;
-        }
-
-        RHI::GPUBufferDesc desc = RHI::GPUBufferDesc::StorageBuffer(UploadFrameCapacity * RHI::CONCURRENT_FRAME_COUNT);
-        desc.pool = s_memory_pools.upload.get();
-
-        s_frame_upload.buffer = RHI::GetRHI()->CreateBuffer(desc);
-        s_frame_upload.buffer->SetDebugName("Frame Upload Buffer");
-    }
-
-    void ResetFrameUpload()
-    {
-        const u32 frame = RHI::GetCurrentFrame();
-
-        s_frame_upload.offsets[frame] = 0;
-        s_frame_upload.frame = frame;
-    }
-
     // Gives back the blocks of the uploads the GPU has finished, in the order they
     // were taken.
     void RetireUploads()
@@ -1124,67 +1102,43 @@ struct RenderGraphState
     std::vector<PassRecord> passes;
 };
 
-namespace GraphicsInternal
+UploadBuffer& GetFrameUploadBuffer()
 {
-    u64 UploadFrameData(const void* data, u64 size, u64 alignment)
-    {
-        EnsureFrameUploadBuffer();
-
-        const u32 frame = RHI::GetCurrentFrame();
-
-        if (s_frame_upload.frame != frame)
-        {
-            s_frame_upload.offsets[frame] = 0;
-            s_frame_upload.frame = frame;
-        }
-
-        const u64 offset = (s_frame_upload.offsets[frame] + alignment - 1) & ~(alignment - 1);
-        const u64 byte_offset = static_cast<u64>(frame) * UploadFrameCapacity + offset;
-
-        ensure(offset + size <= UploadFrameCapacity);
-
-        s_frame_upload.offsets[frame] = offset + size;
-
-        void* mapped = s_frame_upload.buffer->Lock();
-        memcpy(static_cast<u8*>(mapped) + byte_offset, data, size);
-        s_frame_upload.buffer->Unlock();
-
-        return s_frame_upload.buffer->GetVirtualAddress() + byte_offset;
-    }
+    return s_frame_upload.buffer;
 }
 
 void DrawList::Clear()
 {
     entries.clear();
-    addresses.clear();
+    references.clear();
 }
 
 void DrawList::Reserve(u32 draw_count)
 {
     entries.reserve(draw_count);
-    addresses.reserve(static_cast<size_t>(draw_count) * MaxUserBufferEntries);
+    references.reserve(static_cast<size_t>(draw_count) * MaxUserBufferEntries);
 }
 
 void DrawList::Add(const DrawCommand& command)
 {
     Entry entry;
     entry.command = command;
-    entry.address_offset = static_cast<u32>(addresses.size());
-    entry.address_count = 0;
+    entry.reference_offset = static_cast<u32>(references.size());
+    entry.reference_count = 0;
     entries.push_back(entry);
 }
 
 void DrawList::Add(const DrawCommand& command, const UserBuffer& user_buffer)
 {
-    ensure(user_buffer.addresses.size() <= MaxUserBufferEntries);
+    ensure(user_buffer.references.size() <= MaxUserBufferEntries);
 
     Entry entry;
     entry.command = command;
-    entry.address_offset = static_cast<u32>(addresses.size());
-    entry.address_count = static_cast<u32>(user_buffer.addresses.size());
+    entry.reference_offset = static_cast<u32>(references.size());
+    entry.reference_count = static_cast<u32>(user_buffer.references.size());
 
     entries.push_back(entry);
-    addresses.insert(addresses.end(), user_buffer.addresses.begin(), user_buffer.addresses.end());
+    references.insert(references.end(), user_buffer.references.begin(), user_buffer.references.end());
 }
 
 u32 DrawList::GetDrawCount() const
@@ -1244,15 +1198,15 @@ void ComputePassContext::Dispatch(
     const DispatchCommand& command,
     const UserBuffer& user_buffer)
 {
-    ensure(user_buffer.addresses.size() <= MaxUserBufferEntries);
+    ensure(user_buffer.references.size() <= MaxUserBufferEntries);
 
     command_list->SetComputePipeline(command.pipeline);
 
-    if (!user_buffer.addresses.empty())
+    if (!user_buffer.references.empty())
     {
         command_list->SetPushConstants(
-            user_buffer.addresses.data(),
-            static_cast<u32>(user_buffer.addresses.size() * sizeof(u64)));
+            user_buffer.references.data(),
+            static_cast<u32>(user_buffer.references.size() * sizeof(ShaderBufferReference)));
     }
 
     command_list->Dispatch(
@@ -1992,11 +1946,11 @@ void RenderGraph::Execute()
                     bound_scissor = scissor;
                 }
 
-                if (entry.address_count > 0)
+                if (entry.reference_count > 0)
                 {
                     state->command_list->SetPushConstants(
-                        pass.draw_list.addresses.data() + entry.address_offset,
-                        static_cast<u32>(entry.address_count * sizeof(u64)));
+                        pass.draw_list.references.data() + entry.reference_offset,
+                        static_cast<u32>(entry.reference_count * sizeof(ShaderBufferReference)));
                 }
 
                 if (command.indirect_buffer != nullptr)
@@ -2122,7 +2076,8 @@ bool BeginFrame()
         return false;
     }
 
-    ResetFrameUpload();
+    // AcquireNextBackBuffer retired the GPU consumers of this frame's slice.
+    s_frame_upload.buffer.BeginFrame(RHI::GetCurrentFrame());
 
     std::vector<GPUTiming>& timings = GetFrameGPUTimings();
 
@@ -2215,6 +2170,20 @@ bool EndFrame()
 
     s_frame.command_list->EndPipelineQuery();
     s_frame.command_list->End();
+
+    // Pass callbacks may have built user buffers while recording the graph.
+    // Submit their copies first on the same queue, outside every render pass.
+    if (s_frame_upload.buffer.HasPendingCopies())
+    {
+        s_frame_upload.command_list->Begin();
+        s_frame_upload.buffer.Flush(s_frame_upload.command_list.get());
+        s_frame_upload.command_list->End();
+        RHI::GetRHI()->Submit(s_frame_upload.command_list.get(), s_frame_upload.fence.get(), ++s_frame_upload.value);
+    }
+    else
+    {
+        s_frame_upload.buffer.Flush();
+    }
 
     RHI::GetRHI()->Submit(s_frame.command_list, s_frame.swapchain);
 
@@ -2506,7 +2475,11 @@ void ShutdownGraphics()
     delete s_frame.graph;
     delete s_frame.command_list;
     delete s_frame.swapchain;
-    delete s_frame_upload.buffer;
+    GetDescriptorRegistry().persistent_buffers.Release(s_frame_upload.buffer.GetBufferSlice().index);
+    s_frame_upload.buffer.Reset();
+    s_frame_upload.command_list.reset();
+    s_frame_upload.fence.reset();
+    s_frame_upload.value = 0;
     s_upload_queue.ring_buffer->Unlock();
 
     s_acceleration_structures = AccelerationStructures();
@@ -2518,7 +2491,6 @@ void ShutdownGraphics()
     s_gpu_stats.clear();
 
     s_frame = FrameState();
-    s_frame_upload = FrameUpload();
     s_upload_queue = UploadQueue();
     s_pipeline_cache = PipelineCache();
     s_geometry_pool = GeometryPool();
@@ -2625,6 +2597,14 @@ public:
         s_memory_pools.upload.reset(RHI::GetRHI()->CreateMemoryPool(RHI::GPUMemoryPoolDesc::Dedicated(RHI::GPUHeapType::Upload)));
         s_memory_pools.geometry.reset(RHI::GetRHI()->CreateMemoryPool(RHI::GPUMemoryPoolDesc::Dedicated(RHI::GPUHeapType::Default)));
         s_memory_pools.textures.reset(RHI::GetRHI()->CreateMemoryPool(RHI::GPUMemoryPoolDesc::Blocks(RHI::GPUHeapType::Default)));
+
+        s_frame_upload.buffer.Initialize(UploadFrameCapacity, GetDescriptorRegistry().persistent_buffers.Allocate(), s_memory_pools.upload.get());
+        if (RHI::GetDriver() == RHI::GPUDriver::Direct3D12)
+        {
+            s_frame_upload.command_list.reset(RHI::GetRHI()->CreateCommandList({ RHI::GPUQueueFlag::Graphics }));
+            s_frame_upload.fence.reset(RHI::GetRHI()->CreateFence());
+            s_frame_upload.fence->SetDebugName("Frame Upload Fence");
+        }
 
         RHI::GPUBufferDesc vertex_buffer_desc = RHI::GPUBufferDesc::DefaultBuffer(static_cast<u64>(VertexPoolCapacity) * sizeof(Vertex), RHI::GPUBufferFlag::Storage);
         vertex_buffer_desc.pool = s_memory_pools.geometry.get();

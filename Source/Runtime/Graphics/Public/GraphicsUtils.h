@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <type_traits>
 #include <vector>
 
 #include <Color.h>
@@ -49,12 +50,45 @@ private:
     Vector3 extent;
 };
 
+ShaderBufferReference MakeBufferReference(const BufferSlice& slice);
+
+// Each frame owns a fixed slice. BeginFrame requires the caller to have retired
+// its previous GPU consumers. Flush records copies on the consuming queue,
+// outside a render pass, before submitting any work that reads the slice.
+class UploadBuffer
+{
+public:
+    ~UploadBuffer();
+
+    void Initialize(u32 frame_capacity, u32 buffer_index, RHI::GPUMemoryPool* upload_pool = nullptr);
+    void Reset();
+    void BeginFrame(u32 frame);
+    BufferSlice Upload(const void* data, u32 size, u32 alignment = 16);
+    BufferSlice GetBufferSlice(u32 offset = 0) const;
+
+    bool HasPendingCopies() const;
+    void Flush(RHI::GPUCommandList* command_list = nullptr);
+
+private:
+    std::unique_ptr<RHI::GPUBuffer> upload_buffer;
+    std::unique_ptr<RHI::GPUBuffer> device_buffer;
+    u8* mapped = nullptr;
+    u32 frame_capacity = 0;
+    u32 buffer_index = InvalidResourceIndex;
+    u32 frame = InvalidResourceIndex;
+    u32 offset = 0;
+    bool flushed = true;
+    bool device_initialized = false;
+};
+
 class UserBufferBuilder
 {
 public:
     template <typename T>
+        requires (!std::is_pointer_v<T>)
     UserBufferBuilder& Add(const T& value)
     {
+        static_assert(std::is_trivially_copyable_v<T>);
         Append(&value, sizeof(T), alignof(T));
         return *this;
     }
@@ -62,13 +96,14 @@ public:
     template <typename T>
     UserBufferBuilder& Add(const T* values, u32 count = 1)
     {
+        static_assert(std::is_trivially_copyable_v<T> && !std::is_pointer_v<T>);
         Append(values, sizeof(T) * count, alignof(T));
         return *this;
     }
 
-    UserBufferBuilder& AddAddress(u64 address);
+    UserBufferBuilder& AddBuffer(const BufferSlice& buffer);
 
-    UserBuffer Build();
+    UserBuffer Build(UploadBuffer& upload_buffer);
 
     void Clear();
     u32 GetEntryCount() const;
@@ -77,14 +112,14 @@ private:
     struct Entry
     {
         size_t offset;
-        u64 address;
-        bool is_external_address;
+        BufferSlice buffer;
     };
 
     void Append(const void* source, size_t size, size_t alignment);
 
     std::vector<u8> data;
     std::vector<Entry> entries;
+    u32 alignment = 16;
 };
 
 template<size_t BufferCount = 8, size_t TextureCount = 8>

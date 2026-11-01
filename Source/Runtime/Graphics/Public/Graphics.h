@@ -12,6 +12,7 @@
 
 struct RenderGraphState;
 class RenderGraph;
+class UploadBuffer;
 
 class DrawList
 {
@@ -31,12 +32,12 @@ private:
     struct Entry
     {
         DrawCommand command;
-        u32 address_offset = 0;
-        u32 address_count = 0;
+        u32 reference_offset = 0;
+        u32 reference_count = 0;
     };
 
     std::vector<Entry> entries;
-    std::vector<u64> addresses;
+    std::vector<ShaderBufferReference> references;
 };
 
 class RenderPassContext
@@ -181,6 +182,7 @@ private:
 
 bool BeginFrame();
 bool EndFrame();
+UploadBuffer& GetFrameUploadBuffer();
 
 void ShutdownGraphics();
 
