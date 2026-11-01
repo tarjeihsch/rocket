@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -7,6 +8,7 @@
 
 #include <Color.h>
 #include <CoreTypes.h>
+#include <GraphicsTypes.h>
 #include <Input/Input.hpp>
 #include <Math/Matrix.h>
 #include <Math/Vector.h>
@@ -193,14 +195,16 @@ struct UIQuadData
     Vector4 uv_rect;
     Vector4 color;
     Vector4 border_color;
-    u32 texture_index;
-    u32 sampler_index;
+    ShaderTextureReference texture;
     float border_radius;
     float border_width;
     Vector2 unit_range;
     UIQuadKind kind;
     u32 padding;
 };
+
+static_assert(offsetof(UIQuadData, texture) == 64);
+static_assert(sizeof(UIQuadData) == 96);
 
 // A run of quads that share a scissor, which are drawn as one instanced draw.
 struct UIDrawBatch

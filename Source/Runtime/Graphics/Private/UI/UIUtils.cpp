@@ -36,8 +36,7 @@ void AddImageQuad(std::vector<UIQuadData>& quads, const Vector4& rect, const UIN
     quad.uv_rect = Vector4(0.0f, 0.0f, 1.0f, 1.0f);
     quad.color = node.image_tint;
     // A UI image is color art, so it is read through the sRGB view that follows its slot.
-    quad.texture_index = texture->texture_index + 1;
-    quad.sampler_index = texture->sampler_index;
+    quad.texture = { texture->texture_index + 1, texture->sampler_index };
     quad.kind = UIQuadKind::Image;
 
     quads.push_back(quad);
@@ -63,8 +62,7 @@ void AddTextQuads(std::vector<UIQuadData>& quads, const Vector2& position, const
 
     UIQuadData quad = {};
     quad.color = Vector4(color.R, color.G, color.B, color.A);
-    quad.texture_index = atlas->texture_index;
-    quad.sampler_index = atlas->sampler_index;
+    quad.texture = { atlas->texture_index, atlas->sampler_index };
     quad.unit_range = Vector2(data.range / data.width, data.range / data.height);
     quad.kind = UIQuadKind::Text;
 

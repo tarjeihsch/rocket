@@ -134,6 +134,16 @@ union ShaderBufferReference
 
 static_assert(sizeof(ShaderBufferReference) == 8);
 
+// The bindless texture and sampler indices carried in shader data. The resource
+// owner keeps both descriptor slots live until their GPU consumers finish.
+struct ShaderTextureReference
+{
+    u32 texture_index = InvalidResourceIndex;
+    u32 sampler_index = InvalidResourceIndex;
+};
+
+static_assert(sizeof(ShaderTextureReference) == 8);
+
 struct UserBuffer
 {
     std::vector<ShaderBufferReference> references;
