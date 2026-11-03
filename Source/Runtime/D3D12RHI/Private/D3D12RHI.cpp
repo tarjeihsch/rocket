@@ -735,6 +735,33 @@ namespace RHI
         GetCommands()->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     }
 
+    void D3D12GPUCommandList::CopyTextureToBuffer(GPUTexture* src, uint32_t width, uint32_t height,
+        uint32_t mip, uint32_t layer, GPUBuffer* dst, uint64_t dst_offset)
+    {
+        CheckArgument(src != nullptr, "Texture copy needs a source");
+        const auto* source = static_cast<const D3D12GPUTexture*>(src);
+        const auto* destination = static_cast<const D3D12GPUBuffer*>(dst);
+        const auto desc = source->resource->GetDesc();
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout = {};
+        const auto footprint = GetD3D12CopyFootprint(rhi->device.Get(), desc, mip, layer, &layout);
+        CheckBufferRange(destination, dst_offset, footprint.size);
+        CheckArgument(GetD3D12HeapType(destination->resource.Get()) != D3D12_HEAP_TYPE_UPLOAD,
+            "Upload buffers are read-only on the GPU");
+        CheckArgument(dst_offset % footprint.offset_alignment == 0 &&
+            width == layout.Footprint.Width && height == layout.Footprint.Height,
+            "Texture copy must use an aligned complete mip/layer footprint");
+        D3D12_TEXTURE_COPY_LOCATION from = {};
+        from.pResource = source->resource.Get();
+        from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        from.SubresourceIndex = mip + layer * desc.MipLevels;
+        D3D12_TEXTURE_COPY_LOCATION to = {};
+        to.pResource = destination->resource.Get();
+        to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        to.PlacedFootprint = layout;
+        to.PlacedFootprint.Offset = dst_offset;
+        GetCommands()->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    }
+
     void D3D12GPUCommandList::CopyTextureToTexture(GPUTexture* src, GPUTexture* dst, uint32_t width, uint32_t height)
     {
         CheckArgument(src && dst && src != dst, "Texture copy requires distinct textures");

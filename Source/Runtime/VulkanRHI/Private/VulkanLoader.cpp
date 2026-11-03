@@ -118,6 +118,7 @@ namespace RHI
     PFN_vkCmdCopyBuffer2 vkCmdCopyBuffer2 = nullptr;
     PFN_vkCmdBlitImage2 vkCmdBlitImage2 = nullptr;
     PFN_vkCmdCopyBufferToImage2 vkCmdCopyBufferToImage2 = nullptr;
+    PFN_vkCmdCopyImageToBuffer2 vkCmdCopyImageToBuffer2 = nullptr;
     PFN_vkCmdPipelineBarrier2 vkCmdPipelineBarrier2 = nullptr;
     PFN_vkCreateAccelerationStructureKHR vkCreateAccelerationStructureKHR = nullptr;
     PFN_vkDestroyAccelerationStructureKHR vkDestroyAccelerationStructureKHR = nullptr;
@@ -288,6 +289,7 @@ namespace RHI
         LOAD_DEVICE(device, vkCmdBlitImage2);
         LOAD_DEVICE(device, vkCmdPipelineBarrier2);
         LOAD_DEVICE(device, vkCmdCopyBufferToImage2);
+        LOAD_DEVICE(device, vkCmdCopyImageToBuffer2);
         LOAD_DEVICE(device, vkCreateAccelerationStructureKHR);
         LOAD_DEVICE(device, vkDestroyAccelerationStructureKHR);
         LOAD_DEVICE(device, vkGetAccelerationStructureBuildSizesKHR);
