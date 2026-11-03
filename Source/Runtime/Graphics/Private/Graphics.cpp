@@ -406,7 +406,7 @@ namespace
 
     std::vector<GPUTiming>& GetFrameGPUTimings()
     {
-        return s_gpu_timings[RHI::g_frame_counter % RHI::CONCURRENT_FRAME_COUNT];
+        return s_gpu_timings[RHI::GetFrameCounter() % RHI::CONCURRENT_FRAME_COUNT];
     }
 
     StatCycle* GetGPUStat(const std::string& name)
@@ -2337,7 +2337,7 @@ void RequestReadback(TextureHandle texture, const RHI::GPUTextureDesc& desc)
     slot.readback.width = desc.width;
     slot.readback.height = desc.height;
     slot.readback.format = desc.format;
-    slot.readback.frame = RHI::g_frame_counter;
+    slot.readback.frame = RHI::GetFrameCounter();
     slot.pending = true;
 
     RenderGraph& graph = *s_frame.graph;

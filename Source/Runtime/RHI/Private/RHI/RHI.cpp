@@ -10,10 +10,30 @@
     #include <D3D12RHIModule.h>
 #endif
 
-RHI::IRHI* RHI::g_rhi = nullptr;
+static RHI::IRHI* s_rhi = nullptr;
 static RHI::GPUDriver g_driver = RHI::GPUDriver::Unknown;
 
-uint64_t RHI::g_frame_counter = 0;
+static uint64_t s_frame_counter = 0;
+
+RHI::IRHI* RHI::GetRHI()
+{
+    return s_rhi;
+}
+
+void RHI::SetRHI(IRHI* rhi)
+{
+    s_rhi = rhi;
+}
+
+uint64_t RHI::GetFrameCounter()
+{
+    return s_frame_counter;
+}
+
+void RHI::SetFrameCounter(uint64_t frame_counter)
+{
+    s_frame_counter = frame_counter;
+}
 
 bool RHI::IsDriverAvailable(GPUDriver driver)
 {
@@ -46,10 +66,10 @@ void RHI::Initialize(GPUDriver driver)
     switch (driver)
     {
 #if RK_RHI_VULKAN
-        case GPUDriver::Vulkan: g_rhi = ::CreateVulkanRHI(); break;
+        case GPUDriver::Vulkan: s_rhi = ::CreateVulkanRHI(); break;
 #endif
 #if RK_RHI_D3D12
-        case GPUDriver::Direct3D12: g_rhi = ::CreateD3D12RHI(); break;
+        case GPUDriver::Direct3D12: s_rhi = ::CreateD3D12RHI(); break;
 #endif
         default: break;
     }
@@ -58,12 +78,12 @@ void RHI::Initialize(GPUDriver driver)
 
 void RHI::Shutdown()
 {
-    if (g_rhi)
+    if (s_rhi)
     {
-        g_rhi->WaitIdle();
-        delete g_rhi;
-        g_rhi = nullptr;
+        s_rhi->WaitIdle();
+        delete s_rhi;
+        s_rhi = nullptr;
     }
-    g_frame_counter = 0;
+    s_frame_counter = 0;
     g_driver = GPUDriver::Unknown;
 }

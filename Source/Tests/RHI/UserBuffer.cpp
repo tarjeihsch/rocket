@@ -185,7 +185,7 @@ namespace
             ExpectFailure<std::logic_error>([&] { upload.Upload(&value, sizeof(value)); });
             rhi->Submit(commands.get(), fence.get(), ++fence_value);
             retired[slot] = fence_value;
-            ++RHI::g_frame_counter;
+            RHI::SetFrameCounter(RHI::GetFrameCounter() + 1);
         }
         fence->Wait(fence_value);
         const auto* results = static_cast<const u32*>(readback->Lock());

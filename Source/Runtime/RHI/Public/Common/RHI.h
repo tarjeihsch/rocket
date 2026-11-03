@@ -252,12 +252,9 @@ namespace RHI
     void Initialize(GPUDriver driver);
     void Shutdown();
 
-    extern IRHI* g_rhi;
-
-    inline IRHI* GetRHI()
-    {
-        return g_rhi;
-    }
+    // The RHI of the driver Initialize brought up, or none.
+    IRHI* GetRHI();
+    void SetRHI(IRHI* rhi);
 
     template<typename T>
     T* CastRHI() 
@@ -269,12 +266,14 @@ namespace RHI
     static constexpr uint32_t CONCURRENT_FRAME_COUNT = 3;
     static constexpr uint32_t MAX_TIMESTAMP_COUNT = 128;
 
-    extern uint64_t g_frame_counter;
+    // The frames presented since Initialize, which the backend raises as it presents.
+    uint64_t GetFrameCounter();
+    void SetFrameCounter(uint64_t frame_counter);
 
-    #define CURRENT_FRAME g_frame_counter % CONCURRENT_FRAME_COUNT
+    #define CURRENT_FRAME RHI::GetCurrentFrame()
 
     inline static uint32_t GetCurrentFrame()
     {
-        return g_frame_counter % CONCURRENT_FRAME_COUNT;
+        return GetFrameCounter() % CONCURRENT_FRAME_COUNT;
     }
 };

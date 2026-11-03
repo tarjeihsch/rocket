@@ -508,7 +508,7 @@ namespace RHI
 
         VkResult result = RHI::vkQueuePresentKHR(g_graphics_queue, &present_info);
 
-        g_frame_counter++;
+        SetFrameCounter(GetFrameCounter() + 1);
 
         return result == VK_SUCCESS;
     }
@@ -1329,7 +1329,7 @@ namespace RHI
 
     uint32_t VulkanRHI::GetTimestampResults(double* milliseconds, uint32_t capacity)
     {
-        if (g_frame_counter < CONCURRENT_FRAME_COUNT)
+        if (GetFrameCounter() < CONCURRENT_FRAME_COUNT)
         {
             return 0;
         }
@@ -1354,7 +1354,7 @@ namespace RHI
     GPUPipelineQueryResult VulkanRHI::GetPipelineQueryResult()
     {
         GPUPipelineQueryResult pipeline_query_result = {};
-        if (g_frame_counter < CONCURRENT_FRAME_COUNT)
+        if (GetFrameCounter() < CONCURRENT_FRAME_COUNT)
         {
             return pipeline_query_result;
         }
