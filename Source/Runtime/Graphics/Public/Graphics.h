@@ -167,6 +167,7 @@ public:
 
 private:
     friend bool EndFrame();
+    friend void RequestReadback(TextureHandle texture, const RHI::GPUTextureDesc& desc);
 
     friend class RenderPassContext;
     friend class ComputePassContext;
@@ -183,6 +184,29 @@ private:
 bool BeginFrame();
 bool EndFrame();
 UploadBuffer& GetFrameUploadBuffer();
+
+// A texture the GPU copied for the CPU, with its rows packed tightly. The pixels
+// stay valid until the next BeginFrame.
+struct TextureReadback
+{
+    u32 width = 0;
+    u32 height = 0;
+    RHI::GPUFormat format = RHI::GPUFormat::Unknown;
+
+    // The frame the copy was requested in.
+    u64 frame = 0;
+
+    std::span<const u8> pixels;
+};
+
+// Copies the first mip of the texture to the CPU after the passes added before it,
+// once a frame. The desc describes the texture, since an imported one has no
+// description in the graph, and it has the TransferSrc flag.
+void RequestReadback(TextureHandle texture, const RHI::GPUTextureDesc& desc);
+
+// The newest copy the GPU has finished, which arrives as the slot of the frame
+// that requested it comes round again, CONCURRENT_FRAME_COUNT frames later.
+bool GetLatestReadback(TextureReadback& readback);
 
 void ShutdownGraphics();
 
@@ -215,3 +239,35 @@ u64 GetIndexPoolAddress();
 u64 GetVertexPoolAddress();
 
 class IModule* GetGraphicsModule();
+
+// Marks a function of the C bridge as exported from the executable, so that the FFI of
+// a script or the editor finds it by name.
+#ifndef GRAPHICS_API
+#if defined(_WIN32)
+#define GRAPHICS_API __declspec(dllexport)
+#else
+#define GRAPHICS_API __attribute__((visibility("default")))
+#endif
+#endif
+
+// The C bridge of the graphics module, the functions the editor calls to read back what
+// the frames render. They are defined in Graphics.cpp and called on the thread that runs
+// the frames. A request is taken at the end of the next frame, after every pass, and its
+// pixels arrive CONCURRENT_FRAME_COUNT frames later, so a caller polls for a newer frame.
+extern "C"
+{
+    // Reads back the image the next frame presents, which the frame imports into its graph.
+    GRAPHICS_API void Graphics_RequestBackBufferReadback();
+
+    // Reads back the texture the graph of the next frame created under the name, which has
+    // the TransferSrc flag. An imported texture has no description, and is not read back.
+    GRAPHICS_API void Graphics_RequestReadback(const char* texture_name);
+
+    // The size, the RHI::GPUFormat and the frame of the newest finished read-back, or false
+    // when none has finished.
+    GRAPHICS_API bool Graphics_GetLatestReadbackInfo(uint32_t* width, uint32_t* height, uint32_t* format, uint64_t* frame);
+
+    // Copies the newest finished read-back into the destination of size bytes, a row every
+    // stride bytes, or gives false when none has finished or it does not fit.
+    GRAPHICS_API bool Graphics_CopyLatestReadback(void* destination, uint64_t stride, uint64_t size);
+}

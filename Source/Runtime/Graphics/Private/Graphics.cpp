@@ -421,6 +421,69 @@ namespace
         return entry->second.get();
     }
 
+    // The copy a frame requested, in the read-back buffer of its slot.
+    struct ReadbackSlot
+    {
+        std::unique_ptr<RHI::GPUBuffer> buffer;
+        u64 buffer_size = 0;
+
+        RHI::GPUTextureCopyFootprint footprint;
+        TextureReadback readback;
+
+        bool pending = false;
+    };
+
+    struct ReadbackState
+    {
+        // One slot per frame in flight, as the GPU has finished the copy of a frame
+        // when its slot comes round again.
+        std::array<ReadbackSlot, RHI::CONCURRENT_FRAME_COUNT> slots;
+
+        // The newest finished copy, which the pixels of latest point at.
+        std::vector<u8> pixels;
+        TextureReadback latest;
+        bool has_latest = false;
+
+        // The texture the C bridge asked for, which the end of the next frame reads back.
+        std::string requested_texture;
+        bool requested_back_buffer = false;
+        bool requested = false;
+    };
+
+    ReadbackState s_readback;
+
+    // Takes the copy out of the current frame slot, whose GPU work has finished,
+    // packing its rows tightly.
+    void RetireReadback()
+    {
+        ReadbackSlot& slot = s_readback.slots[RHI::GetCurrentFrame()];
+
+        if (!slot.pending)
+        {
+            return;
+        }
+
+        const RHI::GPUTextureCopyFootprint& footprint = slot.footprint;
+        s_readback.pixels.resize(footprint.row_size * footprint.row_count);
+
+        const u8* source = static_cast<const u8*>(slot.buffer->Lock());
+
+        for (u32 row = 0; row < footprint.row_count; ++row)
+        {
+            std::memcpy(
+                s_readback.pixels.data() + row * footprint.row_size,
+                source + row * footprint.row_pitch,
+                footprint.row_size);
+        }
+
+        slot.buffer->Unlock();
+        slot.pending = false;
+
+        s_readback.latest = slot.readback;
+        s_readback.latest.pixels = s_readback.pixels;
+        s_readback.has_latest = true;
+    }
+
     // The memory a pool holds, in megabytes, which is 0 for a pool not created yet.
     float GetPoolMegabytes(const RHI::GPUMemoryPool* pool)
     {
@@ -2078,6 +2141,7 @@ bool BeginFrame()
 
     // AcquireNextBackBuffer retired the GPU consumers of this frame's slice.
     s_frame_upload.buffer.BeginFrame(RHI::GetCurrentFrame());
+    RetireReadback();
 
     std::vector<GPUTiming>& timings = GetFrameGPUTimings();
 
@@ -2102,6 +2166,57 @@ bool BeginFrame()
     s_frame.active = true;
 
     return true;
+}
+
+// Adds the read-back the C bridge asked for after the passes of the frame.
+static void AddRequestedReadback(RenderGraphState& state)
+{
+    if (!s_readback.requested)
+    {
+        return;
+    }
+
+    s_readback.requested = false;
+
+    if (s_readback.slots[RHI::GetCurrentFrame()].pending)
+    {
+        Log::Printf("[Graphics] The frame reads back a texture already\n");
+        return;
+    }
+
+    if (s_readback.requested_back_buffer)
+    {
+        // The graph knows the back buffer under the name the frame imported it as.
+        const RHI::GPUTexture* back_buffer = s_frame.swapchain->GetBackBufferTexture();
+
+        for (const TextureResource& texture : state.textures)
+        {
+            if (texture.imported && GetTextureImage(texture) == back_buffer)
+            {
+                const Vector2i size = s_frame.swapchain->GetBackBufferSize();
+
+                RequestReadback(texture.handle, RHI::GPUTextureDesc::Texture2D(
+                    BackBufferFormat,
+                    static_cast<u32>(size.x),
+                    static_cast<u32>(size.y),
+                    RHI::GPUTextureFlag::RenderTarget | RHI::GPUTextureFlag::TransferSrc));
+                return;
+            }
+        }
+
+        Log::Printf("[Graphics] The frame did not import the back buffer to read back\n");
+        return;
+    }
+
+    const TextureResource* texture = state.FindTexture(s_readback.requested_texture);
+
+    if (texture == nullptr || !texture->owned_texture || !(texture->desc.flags & RHI::GPUTextureFlag::TransferSrc))
+    {
+        Log::Printf("[Graphics] The frame created no texture %s to read back\n", s_readback.requested_texture.c_str());
+        return;
+    }
+
+    RequestReadback(texture->handle, texture->desc);
 }
 
 bool EndFrame()
@@ -2158,6 +2273,7 @@ bool EndFrame()
         s_upload_queue.acquire_value = 0;
     }
 
+    AddRequestedReadback(*s_frame.graph->state);
     s_frame.graph->Execute();
 
 
@@ -2196,6 +2312,69 @@ bool EndFrame()
     }
 
     return presented;
+}
+
+void RequestReadback(TextureHandle texture, const RHI::GPUTextureDesc& desc)
+{
+    ensure(s_frame.active);
+    ensure(desc.flags & RHI::GPUTextureFlag::TransferSrc);
+
+    ReadbackSlot& slot = s_readback.slots[RHI::GetCurrentFrame()];
+
+    // The slot holds one copy, so a frame requests one.
+    ensure(!slot.pending);
+
+    slot.footprint = RHI::GetRHI()->GetTextureCopyFootprint(desc, 0, 0);
+
+    // The GPU finished with the buffer of the slot when BeginFrame acquired it.
+    if (slot.buffer_size < slot.footprint.size)
+    {
+        slot.buffer.reset(RHI::GetRHI()->CreateBuffer(RHI::GPUBufferDesc::ReadbackBuffer(slot.footprint.size)));
+        slot.buffer->SetDebugName("Readback");
+        slot.buffer_size = slot.footprint.size;
+    }
+
+    slot.readback.width = desc.width;
+    slot.readback.height = desc.height;
+    slot.readback.format = desc.format;
+    slot.readback.frame = RHI::g_frame_counter;
+    slot.pending = true;
+
+    RenderGraph& graph = *s_frame.graph;
+
+    const BufferHandle buffer = graph.ImportBuffer(
+        "Readback",
+        slot.buffer.get(),
+        RHI::GPUAccessType::TransferDst,
+        RHI::GPUAccessType::TransferDst);
+
+    const TextureUse texture_use{ texture, RHI::GPUTextureLayout::TransferSrc, ResourceUsage::Read };
+    const BufferUse buffer_use{ buffer, RHI::GPUAccessType::TransferDst, ResourceUsage::Write };
+
+    PassDesc pass_desc;
+    pass_desc.info = { "Readback", true };
+    pass_desc.textures = { &texture_use, 1 };
+    pass_desc.buffers = { &buffer_use, 1 };
+
+    // Imported back buffers are raw images, which the pass context does not resolve.
+    RHI::GPUTexture* image = GetTextureImage(graph.state->textures[texture.index]);
+
+    graph.AddCopyPass(pass_desc, [image, buffer, width = desc.width, height = desc.height](CopyPassContext& context)
+    {
+        context.GetCommandList()->CopyTextureToBuffer(image, width, height, 0, 0, context.GetBuffer(buffer), 0);
+    });
+}
+
+bool GetLatestReadback(TextureReadback& readback)
+{
+    if (!s_readback.has_latest)
+    {
+        return false;
+    }
+
+    readback = s_readback.latest;
+
+    return true;
 }
 
 static bool RegisterTexture2D(Texture2D* texture)
@@ -2482,6 +2661,7 @@ void ShutdownGraphics()
     s_frame_upload.value = 0;
     s_upload_queue.ring_buffer->Unlock();
 
+    s_readback = ReadbackState();
     s_acceleration_structures = AccelerationStructures();
     s_models.clear();
     s_textures.clear();
@@ -2688,4 +2868,68 @@ IModule* GetGraphicsModule()
 {
     static GraphicsModule module;
     return &module;
+}
+
+// The C bridge of the graphics module, declared in Graphics.h. Requests are taken at the
+// end of the next frame.
+extern "C"
+{
+GRAPHICS_API void Graphics_RequestBackBufferReadback()
+{
+    s_readback.requested_texture.clear();
+    s_readback.requested_back_buffer = true;
+    s_readback.requested = true;
+}
+
+GRAPHICS_API void Graphics_RequestReadback(const char* texture_name)
+{
+    s_readback.requested_texture = texture_name;
+    s_readback.requested_back_buffer = false;
+    s_readback.requested = true;
+}
+
+GRAPHICS_API bool Graphics_GetLatestReadbackInfo(uint32_t* width, uint32_t* height, uint32_t* format, uint64_t* frame)
+{
+    TextureReadback readback;
+
+    if (!GetLatestReadback(readback))
+    {
+        return false;
+    }
+
+    *width = readback.width;
+    *height = readback.height;
+    *format = static_cast<uint32_t>(readback.format);
+    *frame = readback.frame;
+
+    return true;
+}
+
+GRAPHICS_API bool Graphics_CopyLatestReadback(void* destination, uint64_t stride, uint64_t size)
+{
+    TextureReadback readback;
+
+    if (!GetLatestReadback(readback) || readback.height == 0)
+    {
+        return false;
+    }
+
+    // The rows of the read-back are packed tightly.
+    const u64 row_size = readback.pixels.size() / readback.height;
+
+    if (stride < row_size || size < stride * (readback.height - 1) + row_size)
+    {
+        return false;
+    }
+
+    for (u32 row = 0; row < readback.height; ++row)
+    {
+        std::memcpy(
+            static_cast<u8*>(destination) + row * stride,
+            readback.pixels.data() + row * row_size,
+            row_size);
+    }
+
+    return true;
+}
 }
