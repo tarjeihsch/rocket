@@ -118,6 +118,16 @@ void OSWindow::SetTitle(const ANSICHAR* title)
     glfwSetWindowTitle(static_cast<GLFWwindow*>(WindowHandle), title);
 }
 
+void OSWindow::SetSize(int32_t width, int32_t height)
+{
+    if (!IsValid())
+    {
+        return;
+    }
+
+    glfwSetWindowSize(static_cast<GLFWwindow*>(WindowHandle), width, height);
+}
+
 void OSWindow::WaitEvents()
 {
     glfwWaitEvents();

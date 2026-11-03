@@ -42,6 +42,9 @@ public:
 
     void SetTitle(const ANSICHAR* title);
 
+    /* Resizes the window to the size in screen coordinates, which reports the resize as a user resizing it does */
+    void SetSize(int32_t width, int32_t height);
+
     void WaitEvents();
 
     /* Size in screen coordinates, which is not the size in pixels on a scaled display */
