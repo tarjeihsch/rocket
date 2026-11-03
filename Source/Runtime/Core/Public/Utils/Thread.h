@@ -9,8 +9,10 @@
 #include <utility>
 #include <vector>
 
-#include "Platform.h"
 #include "Math/MathTypes.h"
+
+// Names the calling thread, as a debugger and a profiler show it.
+void SetCurrentThreadName(const char* name);
 
 enum class ThreadState
 {
@@ -43,7 +45,7 @@ public:
         M_State.store(ThreadState::Starting, std::memory_order_release);
         M_Thread = std::thread([this]
         {
-            Platform::SetThreadName(M_Name.c_str());
+            SetCurrentThreadName(M_Name.c_str());
 
             M_State.store(ThreadState::Running, std::memory_order_release);
             OnStart();

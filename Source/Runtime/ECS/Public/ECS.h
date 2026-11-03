@@ -117,8 +117,8 @@ namespace ECS
     }
 }
 
-// Initializes the ecs module of the scripts, and clears the ECS as it shuts down. It runs
-// after the VM, which it is the bridge of.
+// Registers the level asset, and clears the ECS as it shuts down. It runs after the asset
+// module, which its levels are loaded by.
 class IModule* GetECSModule();
 
 // Marks a function of the C bridge as exported from the executable, so that the FFI of

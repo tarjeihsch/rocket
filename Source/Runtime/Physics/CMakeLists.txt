@@ -80,6 +80,5 @@ target_compile_definitions(Physics PRIVATE "$<$<CONFIG:RELWITHDEBINFO>:B3_ENABLE
 target_link_libraries(Physics
     PUBLIC
         Rocket::Core
-        Rocket::Platform
         Rocket::RHI
 )

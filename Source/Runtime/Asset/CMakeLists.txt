@@ -42,7 +42,6 @@ target_include_directories(Asset
 target_link_libraries(Asset
     PUBLIC
         Rocket::Core
-        Rocket::Platform
         Rocket::RHI
     PRIVATE
         Rocket::Graphics

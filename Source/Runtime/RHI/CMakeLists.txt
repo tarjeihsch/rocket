@@ -47,7 +47,6 @@ target_include_directories(RHI
 target_link_libraries(RHI
     PUBLIC
         Rocket::Core
-        Rocket::Platform
 )
 
 if(ROCKET_ENABLE_VULKAN)

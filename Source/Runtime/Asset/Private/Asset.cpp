@@ -9,13 +9,13 @@
 #include <unordered_map>
 #include <utility>
 
+#include <Utils/DirectoryWatcher.h>
 #include <Utils/File.h>
 #include <Utils/Time.h>
 
 #include <Archive.h>
 #include <CommandLine.h>
 #include <CVar.h>
-#include <DirectoryWatcher.h>
 #include <GraphicsTypes.h>
 #include <Jobs/JobSystem.h>
 #include <Log.h>

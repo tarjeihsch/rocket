@@ -37,9 +37,4 @@ target_include_directories(Core
         ${CMAKE_CURRENT_SOURCE_DIR}/Private
 )
 
-target_link_libraries(Core
-    PRIVATE
-        Rocket::Platform
-)
-
 set_target_properties(Core PROPERTIES POSITION_INDEPENDENT_CODE ON)

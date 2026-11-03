@@ -1,13 +1,15 @@
-#include "DirectoryWatcher.h"
+#include "Utils/DirectoryWatcher.h"
 
 #include <functional>
 #include <mutex>
 #include <set>
 #include <thread>
 
-#include "Platform.h"
+#include "Utils/Thread.h"
 
 #if defined(_WIN32)
+
+#include <Windows.h>
 
 // The most changes the system holds for the thread between two of its reads. A burst
 // past it is lost, which the debounce of the asset manager makes unlikely.
@@ -56,7 +58,7 @@ static void AddChanges(DirectoryWatcher::State& state, const std::vector<char>& 
 
 static void Watch(DirectoryWatcher::State& state)
 {
-    Platform::SetThreadName("DirectoryWatcher");
+    SetCurrentThreadName("DirectoryWatcher");
 
     std::vector<char> buffer(BufferSize);
 
