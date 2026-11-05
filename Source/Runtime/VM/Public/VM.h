@@ -111,4 +111,8 @@ extern "C"
     VM_API const char* VM_GetCommandName(uint32_t index);
     VM_API uint32_t VM_GetVariableCount();
     VM_API const char* VM_GetVariableName(uint32_t index);
+
+    // Writes the value of the variable with the name, as text, to the buffer, cut to its
+    // capacity. Names ignore case. Returns whether there is such a variable.
+    VM_API bool VM_GetVariableValue(const char* name, char* buffer, uint32_t capacity);
 }

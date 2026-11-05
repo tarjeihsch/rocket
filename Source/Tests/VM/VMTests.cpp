@@ -574,6 +574,12 @@ static void CheckBridge()
     assert(s_cvar_value.Get() == 4.5f);
     assert(VM::RunString("assert(not require('ffi').C.VM_SetVariable('vm_report a'))", "=notvariable"));
 
+    // A variable's value is read by name, ignoring case, and a name that is none has no value.
+    assert(VM::RunString(
+        "local ffi = require('ffi') local buffer = ffi.new('char[32]') "
+        "assert(ffi.C.VM_GetVariableValue('VM_Value', buffer, 32)) assert(ffi.string(buffer) == '4.5') "
+        "assert(not ffi.C.VM_GetVariableValue('vm_missing', buffer, 32))", "=value"));
+
     assert(VM::RunString("require('ffi').C.VM_LogTerminal('terminal')", "=terminal"));
 }
 

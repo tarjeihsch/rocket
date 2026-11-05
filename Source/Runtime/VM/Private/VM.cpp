@@ -53,6 +53,7 @@ uint32_t VM_GetCommandCount();
 const char* VM_GetCommandName(uint32_t index);
 uint32_t VM_GetVariableCount();
 const char* VM_GetVariableName(uint32_t index);
+bool VM_GetVariableValue(const char* name, char* buffer, uint32_t capacity);
 
 float Math_Clamp(float value, float low, float high);
 float Math_Lerp(float a, float b, float t);
@@ -293,6 +294,18 @@ function GetVariableNames()
     end
 
     return names
+end
+
+-- The value of the variable with the name as text, or nil when there is no such variable.
+local ValueCapacity = 256
+local value = ffi.new("char[?]", ValueCapacity)
+
+function GetVariableValue(name)
+    if not C.VM_GetVariableValue(name, value, ValueCapacity) then
+        return nil
+    end
+
+    return ffi.string(value)
 end
 )lua";
 
@@ -1342,6 +1355,20 @@ uint32_t VM_GetVariableCount()
 const char* VM_GetVariableName(uint32_t index)
 {
     return CVarBase::GetAll()[index]->GetName();
+}
+
+bool VM_GetVariableValue(const char* name, char* buffer, uint32_t capacity)
+{
+    const CVarBase* var = CVarBase::Find(name);
+
+    if (var == nullptr || capacity == 0)
+    {
+        return false;
+    }
+
+    var->GetString(buffer, capacity);
+
+    return true;
 }
 
 // Runs a script of the VM again with the version its asset has now. When the ECS holds a level,
