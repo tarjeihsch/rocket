@@ -10,8 +10,24 @@
 #include <Asset.h>
 #include <Math/MathTypes.h>
 #include <Module.h>
+#include <Stats.h>
+#include <TickScheduler.h>
 
 #include "ECSGlobals.h"
+
+// How many actors and components there are, and what they take, are read once a frame. How
+// many were added and removed is recorded where it happens, by the calls to add and remove:
+// loading a level or clearing the world sets or drops them in bulk, and is not counted.
+DECLARE_STAT_GROUP(ECS, "ECS");
+DECLARE_COUNTER_STAT(Actors, "Actors", ECS);
+DECLARE_COUNTER_STAT(ActorCapacity, "Actor capacity", ECS);
+DECLARE_FLOAT_STAT(ActorUsage, "Actor usage (%)", ECS);
+DECLARE_FLOAT_STAT(WorldReserved, "World reserved (KB)", ECS);
+DECLARE_FLOAT_STAT(WorldUsed, "World used (KB)", ECS);
+DECLARE_COUNTER_STAT(ActorsAdded, "Actors added", ECS);
+DECLARE_COUNTER_STAT(ActorsRemoved, "Actors removed", ECS);
+DECLARE_COUNTER_STAT(ComponentsAdded, "Components added", ECS);
+DECLARE_COUNTER_STAT(ComponentsRemoved, "Components removed", ECS);
 
 // 'WRLD' read as a little-endian u32: the header of the ECS in a level image.
 static constexpr u32 ImageMagic = 0x444C5257u;
@@ -34,6 +50,8 @@ void* ComponentStorage::Add(ActorID actor, const void* value)
     ++count;
 
     std::memcpy(component, value, stride);
+
+    ADD_COUNTER_STAT(ComponentsAdded, 1);
 
     if (on_create != nullptr)
     {
@@ -67,6 +85,8 @@ bool ComponentStorage::Remove(ActorID actor)
         actors[index] = actors[last];
         sparse[actors[index]] = index;
     }
+
+    ADD_COUNTER_STAT(ComponentsRemoved, 1);
 
     return true;
 }
@@ -110,6 +130,7 @@ namespace ECS
             }
 
             g_ecs_actors[word] |= 1ull << (actor % 64);
+            ADD_COUNTER_STAT(ActorsAdded, 1);
             return actor;
         }
 
@@ -129,6 +150,7 @@ namespace ECS
         }
 
         g_ecs_actors[actor / 64] &= ~(1ull << (actor % 64));
+        ADD_COUNTER_STAT(ActorsRemoved, 1);
     }
 
     bool IsValidActor(ActorID actor)
@@ -146,6 +168,27 @@ namespace ECS
         }
 
         return actor_count;
+    }
+
+    WorldStats GetWorldStats()
+    {
+        WorldStats stats{};
+        stats.actors = GetActorCount();
+        stats.actor_capacity = MAX_ACTORS;
+        stats.reserved_bytes = sizeof(g_ecs_actors);
+        stats.used_bytes = sizeof(g_ecs_actors);
+
+        // The layout of a ComponentSet: the components, the actor of each, and the position
+        // of every actor that might have one.
+        for (u32 index = 0; index < g_ecs_component_count; ++index)
+        {
+            const ComponentStorage& storage = *g_ecs_components[index];
+
+            stats.reserved_bytes += static_cast<u64>(storage.capacity) * (storage.stride + sizeof(ActorID)) + MAX_ACTORS * sizeof(u32);
+            stats.used_bytes += static_cast<u64>(storage.count) * (storage.stride + sizeof(ActorID));
+        }
+
+        return stats;
     }
 
     void Clear()
@@ -436,6 +479,24 @@ bool ECS::SpawnLevel(AssetId id)
     return true;
 }
 
+#if STATS_ENABLED
+static void TickECSStats(float delta_time)
+{
+    if (!StatGroup_ECS.IsEnabled())
+    {
+        return;
+    }
+
+    const ECS::WorldStats world = ECS::GetWorldStats();
+
+    ADD_COUNTER_STAT(Actors, static_cast<i32>(world.actors));
+    ADD_COUNTER_STAT(ActorCapacity, static_cast<i32>(world.actor_capacity));
+    SET_FLOAT_STAT(ActorUsage, 100.0f * static_cast<float>(world.actors) / static_cast<float>(world.actor_capacity));
+    SET_FLOAT_STAT(WorldReserved, static_cast<float>(world.reserved_bytes) / 1024.0f);
+    SET_FLOAT_STAT(WorldUsed, static_cast<float>(world.used_bytes) / 1024.0f);
+}
+#endif
+
 class ECSModule final : public IModule
 {
 public:
@@ -447,10 +508,18 @@ public:
     void Init() override
     {
         AssetManager::Get().RegisterAsset<Level>();
+
+#if STATS_ENABLED
+        TickScheduler::Register(TickScheduler::Stage::PostSimulation, 0, "ECSStats", TickECSStats);
+#endif
     }
 
     void Shutdown() override
     {
+#if STATS_ENABLED
+        TickScheduler::Unregister("ECSStats");
+#endif
+
         // The components release what they own before the asset manager shuts down.
         ECS::Clear();
     }

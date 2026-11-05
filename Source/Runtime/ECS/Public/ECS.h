@@ -42,6 +42,20 @@ namespace ECS
     bool IsValidActor(ActorID actor);
     u32 GetActorCount();
 
+    // How full the world is, and the memory it holds. The memory is that of the sets of the
+    // components and the bit for each actor, which is static: Reserved is what the program
+    // always holds, and Used is the part of it the live actors and components fill, not
+    // counting the table that finds a component by its actor, which is only ever reserved.
+    struct WorldStats
+    {
+        u32 actors;
+        u32 actor_capacity;
+        u64 reserved_bytes;
+        u64 used_bytes;
+    };
+
+    WorldStats GetWorldStats();
+
     // Takes every actor and component away.
     void Clear();
 

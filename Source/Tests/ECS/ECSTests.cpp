@@ -2,11 +2,17 @@
 #undef NDEBUG
 
 #include <assert.h>
+#include <cmath>
+#include <cstring>
 #include <span>
 #include <string_view>
 #include <vector>
 
+#include <CVar.h>
 #include <ECS.h>
+#include <Module.h>
+#include <Stats.h>
+#include <TickScheduler.h>
 
 // A component with hooks, which count their calls so the test sees when they are made.
 struct Counter
@@ -226,12 +232,116 @@ static void CheckSerialize()
     assert(truncated.IsError());
 }
 
+static void CheckWorldStats()
+{
+    ECS::Clear();
+
+    const ECS::WorldStats empty = ECS::GetWorldStats();
+    assert(empty.actors == 0 && empty.actor_capacity == MAX_ACTORS);
+    assert(empty.reserved_bytes > 0 && empty.reserved_bytes >= empty.used_bytes);
+
+    // A component takes its bytes and the actor beside it, from what is reserved already.
+    const ActorID a = ECS::AddActor();
+    ECS::AddComponent<Position>(a);
+
+    const ECS::WorldStats filled = ECS::GetWorldStats();
+    assert(filled.actors == 1);
+    assert(filled.reserved_bytes == empty.reserved_bytes);
+    assert(filled.used_bytes == empty.used_bytes + sizeof(Position) + sizeof(ActorID));
+
+    ECS::Clear();
+    assert(ECS::GetWorldStats().used_bytes == empty.used_bytes);
+}
+
+#if STATS_ENABLED
+static const StatBase& FindECSStat(const char* name)
+{
+    for (const StatBase* stat : Stats::GetStats())
+    {
+        if (std::strcmp(stat->GetGroup().GetDisplayName(), "ECS") == 0 && std::strcmp(stat->GetName(), name) == 0)
+        {
+            return *stat;
+        }
+    }
+
+    assert(false);
+    return *Stats::GetStats()[0];
+}
+
+static void CheckStats()
+{
+    ECS::Clear();
+    GetECSModule()->Init();
+
+    const StatBase& actors = FindECSStat("Actors");
+    const StatBase& capacity = FindECSStat("Actor capacity");
+    const StatBase& usage = FindECSStat("Actor usage (%)");
+    const StatBase& reserved = FindECSStat("World reserved (KB)");
+    const StatBase& used = FindECSStat("World used (KB)");
+    const StatBase& actors_added = FindECSStat("Actors added");
+    const StatBase& actors_removed = FindECSStat("Actors removed");
+    const StatBase& components_added = FindECSStat("Components added");
+    const StatBase& components_removed = FindECSStat("Components removed");
+
+    // A group that is off records nothing.
+    ECS::AddComponent<Position>(ECS::AddActor());
+    TickScheduler::Run(0.0f);
+    assert(Stats::GetLast(actors) == 0.0 && Stats::GetLast(actors_added) == 0.0 && Stats::GetLast(components_added) == 0.0);
+    ECS::Clear();
+
+    // The group takes its variable at the end of a frame.
+    assert(CVarBase::SetFromLine("stats_ECS true"));
+    Stats::EndFrame();
+
+    const ActorID a = ECS::AddActor();
+    const ActorID b = ECS::AddActor();
+    ECS::AddComponent<Position>(a);
+    ECS::AddComponent<Health>(a);
+    ECS::AddComponent<Health>(b);
+    ECS::RemoveComponent<Health>(b);
+    ECS::RemoveActor(b);
+
+    // An actor that is not live is not counted as removed.
+    ECS::RemoveActor(b);
+    ECS::RemoveActor(InvalidActorID);
+
+    TickScheduler::Run(0.0f);
+
+    assert(Stats::GetLast(actors_added) == 2.0 && Stats::GetLast(actors_removed) == 1.0);
+    assert(Stats::GetLast(components_added) == 3.0 && Stats::GetLast(components_removed) == 1.0);
+
+    const ECS::WorldStats world = ECS::GetWorldStats();
+    assert(Stats::GetLast(actors) == 1.0);
+    assert(Stats::GetLast(capacity) == static_cast<double>(MAX_ACTORS));
+    assert(std::abs(Stats::GetLast(usage) - 100.0 / MAX_ACTORS) < 1e-4);
+    assert(std::abs(Stats::GetLast(reserved) - world.reserved_bytes / 1024.0) < 1e-2);
+    assert(std::abs(Stats::GetLast(used) - world.used_bytes / 1024.0) < 1e-2);
+
+    // The counts start again in the next frame, and the sizes are those of the world then.
+    TickScheduler::Run(0.0f);
+    assert(Stats::GetLast(actors_added) == 0.0 && Stats::GetLast(components_added) == 0.0);
+    assert(Stats::GetLast(actors) == 1.0);
+    assert(Stats::GetPeak(actors_added) == 2.0);
+
+    assert(CVarBase::SetFromLine("stats_ECS false"));
+    Stats::EndFrame();
+
+    ECS::Clear();
+    GetECSModule()->Shutdown();
+}
+#endif
+
 int main()
 {
     CheckActors();
     CheckComponents();
     CheckHooks();
     CheckSerialize();
+    CheckWorldStats();
+
+#if STATS_ENABLED
+    CheckStats();
+#endif
 
     return 0;
 }
