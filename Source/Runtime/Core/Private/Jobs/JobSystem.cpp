@@ -11,7 +11,18 @@
 #include "Assertion.h"
 #include "Jobs/FrameAllocator.h"
 #include "Math/MathTypes.h"
+#include "Stats.h"
 #include "Utils/Thread.h"
+
+// Times are summed over every thread that runs jobs, so Execute can be longer than
+// the frame. A job that helps while it waits also includes the jobs it ran. Execute's
+// calls are the jobs that ran this frame.
+DECLARE_STAT_GROUP(Jobs, "Jobs");
+DECLARE_CYCLE_STAT(Execute, "Execute", Jobs);
+DECLARE_CYCLE_STAT(HelpUntil, "Help Until", Jobs);
+DECLARE_COUNTER_STAT(Scheduled, "Scheduled", Jobs);
+DECLARE_COUNTER_STAT(RunOnCaller, "Run On Caller", Jobs);
+DECLARE_COUNTER_STAT(WorkerWakes, "Worker Wake-ups", Jobs);
 
 namespace
 {
@@ -186,6 +197,8 @@ void JobSystem::Schedule(const std::span<const Job> P_Jobs, const JobLane P_Lane
     const uint32_t Job_Count = static_cast<uint32_t>(P_Jobs.size());
     State.Pending.fetch_add(Job_Count, std::memory_order_relaxed);
 
+    ADD_COUNTER_STAT(Scheduled, static_cast<i32>(Job_Count));
+
     {
         std::lock_guard<std::mutex> Lock(State.Mutex);
         std::deque<Job>& Queue = State.Lanes[static_cast<size_t>(P_Lane)];
@@ -201,6 +214,8 @@ void JobSystem::Schedule(const std::span<const Job> P_Jobs, const JobLane P_Lane
     // A worker increments Sleepers under the lock before it waits, so one that
     // went to sleep before the push above is counted here.
     const uint32_t Wake_Count = Math::Min(Job_Count, State.Sleepers.load());
+
+    ADD_COUNTER_STAT(WorkerWakes, static_cast<i32>(Wake_Count));
 
     for (uint32_t Index = 0; Index < Wake_Count; ++Index)
     {
@@ -233,6 +248,8 @@ bool JobSystem::RunOne(const JobLane P_Lane)
         Queue.pop_front();
     }
 
+    ADD_COUNTER_STAT(RunOnCaller, 1);
+
     Execute(Current);
     return true;
 }
@@ -255,6 +272,8 @@ void JobSystem::WaitForIdle()
 
 void JobSystem::HelpUntil(bool (*P_Done)(const void* P_Context), const void* P_Context)
 {
+    SCOPE_CYCLE_COUNTER(HelpUntil);
+
     std::chrono::steady_clock::time_point Idle_Since;
     bool Idle = false;
 
@@ -351,6 +370,11 @@ void JobSystem::RunWorker()
 
 void JobSystem::Execute(const Job& P_Job)
 {
-    P_Job.Function(P_Job.Data);
+    {
+        SCOPE_CYCLE_COUNTER(Execute);
+
+        P_Job.Function(P_Job.Data);
+    }
+
     M_Impl->Pending.fetch_sub(1, std::memory_order_acq_rel);
 }

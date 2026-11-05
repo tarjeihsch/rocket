@@ -4,10 +4,16 @@
 #include <assert.h>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <thread>
 #include <vector>
 
+#include "CoreModule.h"
+#include "CVar.h"
 #include "Jobs/JobSystem.h"
+#include "Module.h"
+#include "Stats.h"
+#include "TickScheduler.h"
 
 static std::atomic<uint32_t> g_counter{0};
 
@@ -196,12 +202,116 @@ static void TestShutdownDrains()
     assert(g_counter == 1);
 }
 
+#if STATS_ENABLED
+static const StatBase& FindJobStat(const char* name)
+{
+    for (const StatBase* stat : Stats::GetStats())
+    {
+        if (std::strcmp(stat->GetGroup().GetDisplayName(), "Jobs") == 0 && std::strcmp(stat->GetName(), name) == 0)
+        {
+            return *stat;
+        }
+    }
+
+    assert(false);
+    return *Stats::GetStats()[0];
+}
+
+static void TestStats()
+{
+    JobSystem& jobs = JobSystem::Get();
+    jobs.Init(2);
+
+    const StatBase& execute = FindJobStat("Execute");
+    const StatBase& help_until = FindJobStat("Help Until");
+    const StatBase& scheduled = FindJobStat("Scheduled");
+    const StatBase& run_on_caller = FindJobStat("Run On Caller");
+
+    // A group that is off records nothing.
+    jobs.Schedule(Job{ &Increment, nullptr });
+    jobs.WaitForIdle();
+    Stats::EndFrame();
+    assert(Stats::GetLast(scheduled) == 0.0);
+    assert(Stats::GetCalls(execute) == 0);
+
+    // The group takes its variable at the end of a frame.
+    assert(CVarBase::SetFromLine("stats_Jobs true"));
+    Stats::EndFrame();
+
+    std::vector<Job> batch(100, Job{ &Increment, nullptr });
+    jobs.Schedule(std::span<const Job>(batch));
+
+    for (int i = 0; i < 10; ++i)
+    {
+        jobs.Schedule(Job{ &Increment, nullptr }, JobLane::Main);
+    }
+
+    jobs.WaitForIdle();
+    Stats::EndFrame();
+
+    assert(Stats::GetLast(scheduled) == 110.0);
+    assert(Stats::GetCalls(execute) == 110);
+    assert(Stats::GetCalls(help_until) == 1);
+
+    // Only the caller runs the Main lane, and it can help with the Worker lane too.
+    assert(Stats::GetLast(run_on_caller) >= 10.0);
+    assert(Stats::GetLast(run_on_caller) <= 110.0);
+
+    // A counter starts again in the next frame.
+    Stats::EndFrame();
+    assert(Stats::GetLast(scheduled) == 0.0);
+    assert(Stats::GetCalls(execute) == 0);
+
+    assert(CVarBase::SetFromLine("stats_Jobs false"));
+    Stats::EndFrame();
+
+    jobs.Shutdown();
+}
+
+// The core module's tick reads the counts at the start of a frame, before it pumps the
+// Main lane.
+static void TestStatsPerFrame()
+{
+    JobSystem& jobs = JobSystem::Get();
+    GetCoreModule()->Init();
+
+    const StatBase& pending = FindJobStat("Pending");
+    const StatBase& live_tasks = FindJobStat("Live Tasks");
+
+    assert(CVarBase::SetFromLine("stats_Jobs true"));
+    Stats::EndFrame();
+
+    jobs.TaskStarted();
+    jobs.Schedule(Job{ &Increment, nullptr }, JobLane::Main);
+
+    TickScheduler::Run(0.0f);
+    assert(Stats::GetLast(pending) == 1.0);
+    assert(Stats::GetLast(live_tasks) == 1.0);
+
+    jobs.TaskFinished();
+
+    TickScheduler::Run(0.0f);
+    assert(Stats::GetLast(pending) == 0.0);
+    assert(Stats::GetLast(live_tasks) == 0.0);
+
+    assert(CVarBase::SetFromLine("stats_Jobs false"));
+    Stats::EndFrame();
+
+    GetCoreModule()->Shutdown();
+}
+#endif
+
 int main()
 {
     TestManyJobs();
     TestJobsScheduleJobs();
     TestLanes();
     TestShutdownDrains();
+
+#if STATS_ENABLED
+    TestStats();
+    TestStatsPerFrame();
+#endif
 
     return 0;
 }
