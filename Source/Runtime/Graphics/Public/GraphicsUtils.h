@@ -8,8 +8,21 @@
 #include <CoreTypes.h>
 #include <Math/Matrix.h>
 #include <Math/Vector.h>
+#include <Window.h>
 
 #include "GraphicsTypes.h"
+
+inline RHI::GPUPresentMode GetPresentMode(EVSyncMode mode)
+{
+    switch (mode)
+    {
+        case EVSyncMode::Off: return RHI::GPUPresentMode::Immediate;
+        case EVSyncMode::On: return RHI::GPUPresentMode::FIFO;
+        case EVSyncMode::Adaptive: return RHI::GPUPresentMode::FIFOAdaptive;
+    }
+
+    return RHI::GPUPresentMode::Immediate;
+}
 
 class MeshBuilder
 {

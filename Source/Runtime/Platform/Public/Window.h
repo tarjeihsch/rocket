@@ -13,6 +13,16 @@ enum class EWindowMode : uint8_t
     Borderless
 };
 
+enum class EVSyncMode : uint8_t
+{
+    /* Presents immediately, which may tear */
+    Off,
+    /* Waits for the vertical blank */
+    On,
+    /* Waits for the vertical blank, but tears when a frame arrives late */
+    Adaptive
+};
+
 struct WindowCreateInfo
 {
     const ANSICHAR* title;
@@ -22,10 +32,13 @@ struct WindowCreateInfo
     bool visible;
     bool hdpi;
     EWindowMode mode;
+    EVSyncMode vsync = EVSyncMode::Off;
 };
 
 using OnWindowResize = Delegate<void(Vector2i)>;
 using OnWindowResizeMulticast = MulticastDelegate<void(Vector2i)>;
+using OnVSyncChanged = Delegate<void(EVSyncMode)>;
+using OnVSyncChangedMulticast = MulticastDelegate<void(EVSyncMode)>;
 DECLARE_DELEGATE(OnWindowClose, void);
 
 class OSWindow
@@ -34,6 +47,9 @@ public:
     /* Both are called with the new size of the window when it is resized, the single delegate first */
     OnWindowResize on_window_resize;
     OnWindowResizeMulticast on_window_resize_multicast;
+    /* Both are called with the new mode when SetVSyncMode changes it, the single delegate first */
+    OnVSyncChanged on_vsync_changed;
+    OnVSyncChangedMulticast on_vsync_changed_multicast;
     OnWindowClose on_window_close;
 
     OSWindow();
@@ -66,6 +82,13 @@ public:
 
     Vector2i GetPosition() const;
 
+    /* Calls the vsync delegates before returning when the mode changes. The swapchain presenting
+       the window picks the new mode up when it is next rebuilt */
+    void SetVSyncMode(EVSyncMode mode);
+
+    /* The window only records the mode, the swapchain is what presents with it */
+    EVSyncMode GetVSyncMode() const;
+
     uint64_t GetWindowHandleID() const;
     ENativePlatformBackend GetNativeBackend() const;
     RNativeWindowSystemHandle GetNativeWindowSystemHandle() const;
@@ -85,6 +108,7 @@ private:
     bool ResizeRequested;
     Vector2i WindowedPosition;
     Vector2i WindowedSize;
+    EVSyncMode VSyncMode = EVSyncMode::Off;
 
     ENativePlatformBackend NativeBackend;
     RNativeWindowSystemHandle NativeWindowSystemHandle = nullptr;

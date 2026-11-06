@@ -496,6 +496,26 @@ namespace RHI
         return true;
     }
 
+    // FIFO is the one mode every surface supports.
+    static VkPresentModeKHR ResolvePresentMode(VkSurfaceKHR surface, GPUPresentMode mode)
+    {
+        uint32_t present_mode_count = 0;
+        RHI::vkGetPhysicalDeviceSurfacePresentModesKHR(g_physical_device, surface, &present_mode_count, nullptr);
+
+        std::vector<VkPresentModeKHR> available_present_modes(present_mode_count);
+        RHI::vkGetPhysicalDeviceSurfacePresentModesKHR(g_physical_device, surface, &present_mode_count, available_present_modes.data());
+
+        const VkPresentModeKHR desired_mode = GetNativePresentMode(mode);
+        const bool supported = std::find(available_present_modes.begin(), available_present_modes.end(), desired_mode) != available_present_modes.end();
+
+        return supported ? desired_mode : VK_PRESENT_MODE_FIFO_KHR;
+    }
+
+    void VulkanGPUSwapchain::SetPresentMode(GPUPresentMode mode)
+    {
+        present_mode = ResolvePresentMode(surface, mode);
+    }
+
     bool VulkanGPUSwapchain::PresentBackBuffer()
     {
         VkPresentInfoKHR present_info = {};
@@ -592,7 +612,7 @@ namespace RHI
         swapchain_create_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         swapchain_create_info.preTransform = surface_capabilities.currentTransform;
         swapchain_create_info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-        swapchain_create_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        swapchain_create_info.presentMode = present_mode;
         swapchain_create_info.clipped = VK_TRUE;
         swapchain_create_info.oldSwapchain = previous_swapchain;
 
@@ -1777,15 +1797,7 @@ namespace RHI
         RHI::vkGetPhysicalDeviceSurfaceSupportKHR(g_physical_device, g_graphics_family, swapchain->surface, &presentation);
         ensure(presentation != 0U);
 
-        uint32_t present_mode_count = 0;
-        RHI::vkGetPhysicalDeviceSurfacePresentModesKHR(g_physical_device, swapchain->surface, &present_mode_count, nullptr);
-
-        std::vector<VkPresentModeKHR> available_present_modes(present_mode_count);
-        RHI::vkGetPhysicalDeviceSurfacePresentModesKHR(g_physical_device, swapchain->surface, &present_mode_count, available_present_modes.data());
-
-        std::unordered_set<VkPresentModeKHR> supported_present_modes(available_present_modes.begin(), available_present_modes.end());
-        VkPresentModeKHR desired_mode = GetNativePresentMode(swapchain_desc.present_mode);
-        VkPresentModeKHR present_mode = supported_present_modes.contains(desired_mode) ? desired_mode : VK_PRESENT_MODE_FIFO_KHR;
+        swapchain->present_mode = ResolvePresentMode(swapchain->surface, swapchain_desc.present_mode);
 
         VkSwapchainCreateInfoKHR swapchain_create_info = {};
         swapchain_create_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
@@ -1801,7 +1813,7 @@ namespace RHI
         swapchain_create_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         swapchain_create_info.preTransform = surface_capabilities.currentTransform;
         swapchain_create_info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-        swapchain_create_info.presentMode = present_mode;
+        swapchain_create_info.presentMode = swapchain->present_mode;
         swapchain_create_info.clipped = VK_TRUE;
 
         VkResult result = RHI::vkCreateSwapchainKHR(g_logical_device, &swapchain_create_info, nullptr, &swapchain->swapchain);

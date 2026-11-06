@@ -353,6 +353,7 @@ namespace
     {
         OSWindow* window = nullptr;
         DelegateHandle resize_handle;
+        DelegateHandle vsync_handle;
 
         RHI::GPUSwapchain* swapchain = nullptr;
         RHI::GPUCommandList* command_list = nullptr;
@@ -2677,6 +2678,7 @@ void ShutdownGraphics()
     if (s_frame.window != nullptr)
     {
         s_frame.window->on_window_resize_multicast.Remove(s_frame.resize_handle);
+        s_frame.window->on_vsync_changed_multicast.Remove(s_frame.vsync_handle);
     }
 
     delete s_frame.graph;
@@ -2788,12 +2790,19 @@ public:
         swapchain_desc.backbuffer_format = BackBufferFormat;
         swapchain_desc.backbuffer_width = static_cast<u32>(extent.x);
         swapchain_desc.backbuffer_height = static_cast<u32>(extent.y);
-        swapchain_desc.present_mode = RHI::GPUPresentMode::Immediate;
+        swapchain_desc.present_mode = GetPresentMode(window->GetVSyncMode());
         swapchain_desc.window_platform.hwnd = static_cast<HWND>(window->GetNativeWindowHandle());
 
         s_frame.window = window;
         s_frame.resize_handle = window->on_window_resize_multicast.Add([](Vector2i size)
         {
+            s_frame.swapchain_stale = true;
+        });
+
+        // The swapchain is rebuilt with the new mode at the start of the next frame.
+        s_frame.vsync_handle = window->on_vsync_changed_multicast.Add([](EVSyncMode mode)
+        {
+            s_frame.swapchain->SetPresentMode(GetPresentMode(mode));
             s_frame.swapchain_stale = true;
         });
 

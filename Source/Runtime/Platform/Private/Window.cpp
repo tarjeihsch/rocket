@@ -22,6 +22,7 @@ static uint64_t MakeWindowHandle(GLFWwindow* glfwWindow)
 
 OSWindow::OSWindow()
     : on_window_resize(nullptr)
+    , on_vsync_changed(nullptr)
 	, on_window_close(nullptr)
     , WindowHandle(nullptr)
     , WindowHandleID(0)
@@ -72,6 +73,7 @@ bool OSWindow::Create(const WindowCreateInfo& createInfo)
     WindowHandleID = MakeWindowHandle(glfwWindow);
     WindowedPosition = GetPosition();
     WindowedSize = Vector2i(createInfo.width, createInfo.height);
+    VSyncMode = createInfo.vsync;
 
 #if defined(_WIN32)
     NativeBackend = ENativePlatformBackend::Win32;
@@ -213,6 +215,28 @@ Vector2i OSWindow::GetPosition() const
     Vector2i result;
     glfwGetWindowPos(static_cast<GLFWwindow*>(WindowHandle), &result.data[0], &result.data[1]);
     return result;
+}
+
+void OSWindow::SetVSyncMode(EVSyncMode mode)
+{
+    if (mode == VSyncMode)
+    {
+        return;
+    }
+
+    VSyncMode = mode;
+
+    if (on_vsync_changed)
+    {
+        on_vsync_changed(mode);
+    }
+
+    on_vsync_changed_multicast.Broadcast(mode);
+}
+
+EVSyncMode OSWindow::GetVSyncMode() const
+{
+    return VSyncMode;
 }
 
 uint64_t OSWindow::GetWindowHandleID() const

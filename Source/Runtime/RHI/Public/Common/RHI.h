@@ -131,6 +131,10 @@ namespace RHI
         virtual bool PresentBackBuffer() = 0;
         virtual void ResizeBackBuffers() = 0;
         virtual Vector2i GetBackBufferSize() = 0;
+
+        // Only records the mode, falling back to one the surface supports. It takes
+        // effect on the next ResizeBackBuffers.
+        virtual void SetPresentMode(GPUPresentMode mode) = 0;
     };
 
     struct GPUCommandList

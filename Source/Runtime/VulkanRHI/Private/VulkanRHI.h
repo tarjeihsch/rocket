@@ -144,6 +144,7 @@ namespace RHI
         bool                    PresentBackBuffer()                     override;
         void                    ResizeBackBuffers()                     override;
         Vector2i                GetBackBufferSize()                     override;
+        void                    SetPresentMode(GPUPresentMode mode)     override;
 
         VkSwapchainKHR          swapchain                               = nullptr;
         VkSurfaceKHR            surface                                 = nullptr;
@@ -151,6 +152,8 @@ namespace RHI
         uint32_t                current_image_index                     = 0;
         VulkanGPUTexture*       textures[3]                             = {};
         VkExtent2D              extent                                  = {};
+        // The mode the surface supports, resolved once at creation so a resize keeps it.
+        VkPresentModeKHR        present_mode                            = VK_PRESENT_MODE_FIFO_KHR;
         VkSemaphore*            image_available_semaphores              = nullptr;
         VkSemaphore*            render_finished_semaphores              = nullptr;
     };
