@@ -178,9 +178,20 @@ struct DrawCommand
     // from the top left. A zero width leaves the whole pass.
     Vector4i scissor;
 
+    // The 32 bit indices an indexed draw reads, in place of those of the geometry
+    // pool. With it set and no indirect_buffer, the draw is one indexed draw of
+    // index_count indices from first_index, with vertex_offset added to each, and
+    // vertex_count and first_vertex are not used. An indirect draw reads its
+    // indices from it too.
+    const RHI::GPUBuffer* index_buffer = nullptr;
+    u32 index_count = 0;
+    u32 first_index = 0;
+    i32 vertex_offset = 0;
+
     // When indirect_buffer is set the draw is a multi draw indirect count over the
-    // geometry pool: up to max_draw_count indexed draws are read from
-    // indirect_buffer, and the 32 bit draw count is read from count_buffer.
+    // geometry pool, or over index_buffer when that is set: up to max_draw_count
+    // indexed draws are read from indirect_buffer, and the 32 bit draw count is read
+    // from count_buffer.
     const RHI::GPUBuffer* indirect_buffer = nullptr;
     u64 indirect_offset = 0;
 

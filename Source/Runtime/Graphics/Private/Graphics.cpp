@@ -1988,6 +1988,7 @@ void RenderGraph::Execute()
 
             const RHI::GPUGraphicsPipeline* bound_pipeline = nullptr;
             Vector4i bound_scissor(0, 0, static_cast<i32>(pass.render_desc.width), static_cast<i32>(pass.render_desc.height));
+            const RHI::GPUBuffer* bound_index_buffer = nullptr;
 
             for (const DrawList::Entry& entry : pass.draw_list.entries)
             {
@@ -2021,13 +2022,40 @@ void RenderGraph::Execute()
                     // The GPU sizes indirect draws, so only their call is counted here.
                     ADD_COUNTER_STAT(BatchDrawCalls, 1);
 
-                    state->command_list->SetIndexBuffer(s_geometry_pool.index_buffer.get(), 0);
+                    const RHI::GPUBuffer* index_buffer = command.index_buffer != nullptr ? command.index_buffer : s_geometry_pool.index_buffer.get();
+
+                    if (index_buffer != bound_index_buffer)
+                    {
+                        state->command_list->SetIndexBuffer(index_buffer, 0);
+                        bound_index_buffer = index_buffer;
+                    }
+
                     state->command_list->DrawIndexedIndirectCount(
                         command.indirect_buffer,
                         command.indirect_offset,
                         command.count_buffer,
                         command.count_offset,
                         command.max_draw_count);
+                }
+                else if (command.index_buffer != nullptr)
+                {
+                    ADD_COUNTER_STAT(DrawCalls, 1);
+                    ADD_COUNTER_STAT(Instances, static_cast<i32>(command.instance_count));
+                    ADD_COUNTER_STAT(Vertices, static_cast<i32>(command.index_count * command.instance_count));
+                    ADD_COUNTER_STAT(Triangles, static_cast<i32>(command.index_count / 3 * command.instance_count));
+
+                    if (command.index_buffer != bound_index_buffer)
+                    {
+                        state->command_list->SetIndexBuffer(command.index_buffer, 0);
+                        bound_index_buffer = command.index_buffer;
+                    }
+
+                    state->command_list->DrawIndexed(
+                        command.index_count,
+                        command.instance_count,
+                        command.first_index,
+                        command.vertex_offset,
+                        command.first_instance);
                 }
                 else
                 {
