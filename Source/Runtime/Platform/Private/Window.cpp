@@ -41,8 +41,27 @@ bool OSWindow::Create(const WindowCreateInfo& createInfo)
     glfwWindowHint(GLFW_RESIZABLE, createInfo.resizable ? GLFW_TRUE : GLFW_FALSE);
     glfwWindowHint(GLFW_VISIBLE, createInfo.visible ? GLFW_TRUE : GLFW_FALSE);
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    glfwWindowHint(GLFW_AUTO_ICONIFY, GLFW_FALSE);
 
-    GLFWwindow* glfwWindow = glfwCreateWindow(createInfo.width, createInfo.height, createInfo.title, nullptr, nullptr);
+    GLFWmonitor* monitor = nullptr;
+    int32_t width = createInfo.width;
+    int32_t height = createInfo.height;
+
+    if (createInfo.mode == EWindowMode::Borderless)
+    {
+        monitor = glfwGetPrimaryMonitor();
+        const GLFWvidmode* mode = glfwGetVideoMode(monitor);
+
+        glfwWindowHint(GLFW_RED_BITS, mode->redBits);
+        glfwWindowHint(GLFW_GREEN_BITS, mode->greenBits);
+        glfwWindowHint(GLFW_BLUE_BITS, mode->blueBits);
+        glfwWindowHint(GLFW_REFRESH_RATE, mode->refreshRate);
+
+        width = mode->width;
+        height = mode->height;
+    }
+
+    GLFWwindow* glfwWindow = glfwCreateWindow(width, height, createInfo.title, monitor, nullptr);
 
     if (!glfwWindow)
     {
@@ -51,6 +70,8 @@ bool OSWindow::Create(const WindowCreateInfo& createInfo)
 
     WindowHandle = glfwWindow;
     WindowHandleID = MakeWindowHandle(glfwWindow);
+    WindowedPosition = GetPosition();
+    WindowedSize = Vector2i(createInfo.width, createInfo.height);
 
 #if defined(_WIN32)
     NativeBackend = ENativePlatformBackend::Win32;
@@ -126,6 +147,31 @@ void OSWindow::SetSize(int32_t width, int32_t height)
     }
 
     glfwSetWindowSize(static_cast<GLFWwindow*>(WindowHandle), width, height);
+}
+
+void OSWindow::SetFullscreenMode(EWindowMode mode)
+{
+    GLFWwindow* window = static_cast<GLFWwindow*>(WindowHandle);
+    const bool borderless = mode == EWindowMode::Borderless;
+
+    if (!IsValid() || (glfwGetWindowMonitor(window) != nullptr) == borderless)
+    {
+        return;
+    }
+
+    if (borderless)
+    {
+        WindowedPosition = GetPosition();
+        WindowedSize = GetSize();
+
+        GLFWmonitor* monitor = glfwGetPrimaryMonitor();
+        const GLFWvidmode* videoMode = glfwGetVideoMode(monitor);
+        glfwSetWindowMonitor(window, monitor, 0, 0, videoMode->width, videoMode->height, videoMode->refreshRate);
+    }
+    else
+    {
+        glfwSetWindowMonitor(window, nullptr, WindowedPosition.data[0], WindowedPosition.data[1], WindowedSize.data[0], WindowedSize.data[1], 0);
+    }
 }
 
 void OSWindow::WaitEvents()

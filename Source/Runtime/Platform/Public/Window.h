@@ -6,6 +6,13 @@
 #include "Event.h"
 #include "Math/Vector.h"
 
+/* Borderless covers the primary monitor at its current video mode, so the display mode never changes */
+enum class EWindowMode : uint8_t
+{
+    Window,
+    Borderless
+};
+
 struct WindowCreateInfo
 {
     const ANSICHAR* title;
@@ -14,6 +21,7 @@ struct WindowCreateInfo
     bool resizable;
     bool visible;
     bool hdpi;
+    EWindowMode mode;
 };
 
 using OnWindowResize = Delegate<void(Vector2i)>;
@@ -45,6 +53,9 @@ public:
     /* Resizes the window to the size in screen coordinates, which reports the resize as a user resizing it does */
     void SetSize(int32_t width, int32_t height);
 
+    /* Window returns to the last windowed position and size */
+    void SetFullscreenMode(EWindowMode mode);
+
     void WaitEvents();
 
     /* Size in screen coordinates, which is not the size in pixels on a scaled display */
@@ -72,6 +83,8 @@ private:
     void* WindowHandle;
     uint64_t WindowHandleID;
     bool ResizeRequested;
+    Vector2i WindowedPosition;
+    Vector2i WindowedSize;
 
     ENativePlatformBackend NativeBackend;
     RNativeWindowSystemHandle NativeWindowSystemHandle = nullptr;
