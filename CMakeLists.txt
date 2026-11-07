@@ -69,6 +69,7 @@ add_test(NAME JobCounter COMMAND JobCounterTest)
 add_test(NAME FrameAllocator COMMAND FrameAllocatorTest)
 add_test(NAME Task COMMAND TaskTest)
 add_test(NAME ParallelFor COMMAND ParallelForTest)
+add_test(NAME BlockAllocator COMMAND BlockAllocatorTest)
 
 add_subdirectory(Source/Tests/VM)
 add_test(NAME VM COMMAND VMTest)

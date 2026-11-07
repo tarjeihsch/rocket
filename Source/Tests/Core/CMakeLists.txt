@@ -18,3 +18,6 @@ target_link_libraries(TaskTest PUBLIC Core)
 
 add_executable(ParallelForTest ParallelFor.cpp)
 target_link_libraries(ParallelForTest PUBLIC Core)
+
+add_executable(BlockAllocatorTest BlockAllocator.cpp)
+target_link_libraries(BlockAllocatorTest PUBLIC Core)
