@@ -2259,6 +2259,8 @@ bool EndFrame()
     // includes the wait for vsync. A stretch with the group off resets it, so the
     // frame that follows does not report that stretch.
     static u64 last_end_ticks = 0;
+    // FPS comes from the smoothed frame time, so a few very short frames cannot inflate it.
+    static float smoothed_frame_ms = 0.0f;
 
     if (StatGroup_GPU.IsEnabled())
     {
@@ -2269,7 +2271,8 @@ bool EndFrame()
             const float frame_ms = static_cast<float>(Clock::GetDelta(last_end_ticks, end_ticks).ToMilliseconds());
 
             SET_FLOAT_STAT(FrameTime, frame_ms);
-            SET_FLOAT_STAT(FPS, 1000.0f / frame_ms);
+            smoothed_frame_ms = smoothed_frame_ms == 0.0f ? frame_ms : smoothed_frame_ms + (frame_ms - smoothed_frame_ms) * 0.1f;
+            SET_FLOAT_STAT(FPS, 1000.0f / smoothed_frame_ms);
         }
 
         last_end_ticks = end_ticks;
@@ -2277,6 +2280,7 @@ bool EndFrame()
     else
     {
         last_end_ticks = 0;
+        smoothed_frame_ms = 0.0f;
     }
 
     SET_FLOAT_STAT(RenderGraphMemory, GetPoolMegabytes(s_memory_pools.render_graph.get()));
