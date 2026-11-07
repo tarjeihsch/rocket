@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <memory>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -168,6 +169,7 @@ public:
 private:
     friend bool EndFrame();
     friend void RequestReadback(TextureHandle texture, const RHI::GPUTextureDesc& desc);
+    friend void AddBufferUploadPass(BufferHandle buffer, u64 budget, std::vector<u64>& copied);
 
     friend class RenderPassContext;
     friend class ComputePassContext;
@@ -184,6 +186,37 @@ private:
 bool BeginFrame();
 bool EndFrame();
 UploadBuffer& GetFrameUploadBuffer();
+
+// Runs the release once no frame the GPU may still be drawing can read what it frees: at the
+// start of the frame CONCURRENT_FRAME_COUNT frames after the one it was called in. It can free
+// anything, as a block of a buffer given back to its allocator, or a GPU resource moved into it.
+// Whatever it uses has to live until it runs. Those still waiting run at ShutdownGraphics, once
+// the GPU is idle. Call it on the thread that runs the frames.
+void DeferRelease(std::move_only_function<void()> release);
+
+// The most bytes that the copies of AddBufferUploadPass take in one frame, of every buffer
+// together. A copy larger than this is never queued.
+inline constexpr u64 BufferUploadFrameCapacity = 8ull * 1024 * 1024;
+
+// Queues a copy of the bytes into the buffer from the offset, which a frame makes once its
+// AddBufferUploadPass for the buffer has room for it. The bytes are kept until then. The copies
+// into a buffer are made in the order they were queued. Returns the id of the copy, or 0 when it
+// is larger than BufferUploadFrameCapacity. Call it on the thread that runs the frames.
+u64 QueueBufferUpload(RHI::GPUBuffer* buffer, u64 offset, std::span<const u8> bytes);
+
+// Takes the copy out of the queue, which a caller does before it gives the bytes it was to write
+// into to anything else. False when a frame has made the copy already, or it was cancelled.
+bool CancelBufferUpload(u64 id);
+
+// Takes every copy into the buffer out of the queue, as when the buffer goes.
+void CancelBufferUploads(RHI::GPUBuffer* buffer);
+
+// Adds a copy pass to the frame that makes the oldest copies queued into the buffer, which the
+// frame imported as the handle, while they fit in the budget and in what is left of
+// BufferUploadFrameCapacity this frame. The copies that do not fit wait for a later frame, and so
+// do those after them. The passes added after it see what it copied. Adds the ids of the copies
+// it makes to copied, and adds no pass when it makes none.
+void AddBufferUploadPass(BufferHandle buffer, u64 budget, std::vector<u64>& copied);
 
 // A texture the GPU copied for the CPU, with its rows packed tightly. The pixels
 // stay valid until the next BeginFrame.

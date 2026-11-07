@@ -25,6 +25,7 @@
 #include <Utils/Thread.h>
 #include <Window.h>
 
+#include "FrameQueues.h"
 #include "Macros.h"
 #include <GraphicsUtils.h>
 
@@ -310,10 +311,25 @@ namespace
         u64 fence_value = 0;
     };
 
+    // The copies queued into buffers, and the bytes of each frame they are copied from, which
+    // the frame takes from the start of its own staging buffer. The staging buffers are made by
+    // the first frame that copies, and stay mapped.
+    struct BufferUploadState
+    {
+        BufferUploadQueue queue;
+        std::unique_ptr<RHI::GPUBuffer> staging[RHI::CONCURRENT_FRAME_COUNT];
+        u8* staging_data[RHI::CONCURRENT_FRAME_COUNT] = {};
+
+        // How many bytes of its staging buffer the frame has taken.
+        u64 used = 0;
+    };
+
     MemoryPools s_memory_pools;
     FrameUpload s_frame_upload;
     UploadQueue s_upload_queue;
     GeometryPool s_geometry_pool;
+    BufferUploadState s_buffer_uploads;
+    DeferredReleaseQueue s_deferred_releases;
 
     // Moves a geometry buffer into a new one with room for the count past its
     // capacity, which grows it by half at least. The GPU is idle first, so nothing
@@ -1169,6 +1185,115 @@ struct RenderGraphState
 UploadBuffer& GetFrameUploadBuffer()
 {
     return s_frame_upload.buffer;
+}
+
+void DeferRelease(std::move_only_function<void()> release)
+{
+    // A call between two frames is counted with the next one, which is later than it has to be,
+    // never earlier.
+    s_deferred_releases.Add(RHI::GetFrameCounter(), std::move(release));
+}
+
+u64 QueueBufferUpload(RHI::GPUBuffer* buffer, u64 offset, std::span<const u8> bytes)
+{
+    if (bytes.size() > BufferUploadFrameCapacity)
+    {
+        Log::Error("[Graphics] A buffer upload of %llu bytes is larger than a frame copies\n", static_cast<unsigned long long>(bytes.size()));
+        return 0;
+    }
+
+    return s_buffer_uploads.queue.Queue(buffer, offset, bytes);
+}
+
+bool CancelBufferUpload(u64 id)
+{
+    return s_buffer_uploads.queue.Cancel(id);
+}
+
+void CancelBufferUploads(RHI::GPUBuffer* buffer)
+{
+    s_buffer_uploads.queue.CancelAll(buffer);
+}
+
+void AddBufferUploadPass(BufferHandle buffer, u64 budget, std::vector<u64>& copied)
+{
+    ensure(s_frame.active, "A buffer upload pass outside a frame");
+
+    if (!s_frame.active)
+    {
+        return;
+    }
+
+    RenderGraph& graph = *s_frame.graph;
+    RHI::GPUBuffer* target = graph.ResolveBuffer(buffer);
+
+    static std::vector<BufferUploadQueue::Upload> s_taken;
+    s_taken.clear();
+
+    const u64 room = BufferUploadFrameCapacity - s_buffer_uploads.used;
+    s_buffer_uploads.queue.Take(target, (std::min)(budget, room), s_taken);
+
+    if (s_taken.empty())
+    {
+        return;
+    }
+
+    const u32 slot = RHI::GetCurrentFrame();
+
+    if (!s_buffer_uploads.staging[slot])
+    {
+        RHI::GPUBufferDesc desc = RHI::GPUBufferDesc::UploadBuffer(BufferUploadFrameCapacity);
+        desc.pool = s_memory_pools.upload.get();
+
+        s_buffer_uploads.staging[slot].reset(RHI::GetRHI()->CreateBuffer(desc));
+        s_buffer_uploads.staging[slot]->SetDebugName("Buffer Upload Staging");
+        s_buffer_uploads.staging_data[slot] = static_cast<u8*>(s_buffer_uploads.staging[slot]->Lock());
+    }
+
+    struct Copy
+    {
+        u64 source;
+        u64 target;
+        u64 size;
+    };
+
+    std::vector<Copy> copies;
+    copies.reserve(s_taken.size());
+
+    for (const BufferUploadQueue::Upload& upload : s_taken)
+    {
+        copied.push_back(upload.id);
+
+        if (upload.bytes.empty())
+        {
+            continue;
+        }
+
+        std::memcpy(s_buffer_uploads.staging_data[slot] + s_buffer_uploads.used, upload.bytes.data(), upload.bytes.size());
+        copies.push_back({ s_buffer_uploads.used, upload.offset, upload.bytes.size() });
+        s_buffer_uploads.used += upload.bytes.size();
+    }
+
+    if (copies.empty())
+    {
+        return;
+    }
+
+    const BufferUse use = { buffer, RHI::GPUAccessType::TransferDst, ResourceUsage::Write };
+
+    // The copies are made even when nothing reads the buffer in this frame, as they are only
+    // taken once.
+    PassDesc desc;
+    desc.info = { "BufferUpload", true };
+    desc.buffers = std::span<const BufferUse>(&use, 1);
+
+    graph.AddCopyPass(desc, [staging = s_buffer_uploads.staging[slot].get(), copies = std::move(copies), buffer](CopyPassContext& context)
+    {
+        for (const Copy& copy : copies)
+        {
+            context.GetCommandList()->CopyBufferToBuffer(staging, context.GetBuffer(buffer), copy.size, copy.source, copy.target);
+        }
+    });
 }
 
 void DrawList::Clear()
@@ -2172,6 +2297,18 @@ bool BeginFrame()
     s_frame_upload.buffer.BeginFrame(RHI::GetCurrentFrame());
     RetireReadback();
 
+    // That was the frame that last used this slot, CONCURRENT_FRAME_COUNT frames before this
+    // one, and the frames before it are done too, so what they read can go, and the staging
+    // buffer of the slot can be written again.
+    const u64 frame = RHI::GetFrameCounter();
+
+    if (frame >= RHI::CONCURRENT_FRAME_COUNT)
+    {
+        s_deferred_releases.RunUntil(frame - RHI::CONCURRENT_FRAME_COUNT);
+    }
+
+    s_buffer_uploads.used = 0;
+
     std::vector<GPUTiming>& timings = GetFrameGPUTimings();
 
     if (!timings.empty())
@@ -2678,6 +2815,21 @@ u64 GetVertexPoolAddress()
 void ShutdownGraphics()
 {
     RHI::GetRHI()->WaitIdle();
+
+    // No frame reads anything any more, and the releases may free resources of the pools,
+    // which have to go before the pools do.
+    s_deferred_releases.RunAll();
+    s_buffer_uploads.queue.Clear();
+
+    for (u32 slot = 0; slot < RHI::CONCURRENT_FRAME_COUNT; ++slot)
+    {
+        if (s_buffer_uploads.staging[slot])
+        {
+            s_buffer_uploads.staging[slot]->Unlock();
+        }
+    }
+
+    s_buffer_uploads = BufferUploadState();
 
     if (s_frame.window != nullptr)
     {

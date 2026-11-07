@@ -71,6 +71,9 @@ add_test(NAME Task COMMAND TaskTest)
 add_test(NAME ParallelFor COMMAND ParallelForTest)
 add_test(NAME BlockAllocator COMMAND BlockAllocatorTest)
 
+add_subdirectory(Source/Tests/Graphics)
+add_test(NAME FrameQueues COMMAND FrameQueuesTest)
+
 add_subdirectory(Source/Tests/VM)
 add_test(NAME VM COMMAND VMTest)
 
