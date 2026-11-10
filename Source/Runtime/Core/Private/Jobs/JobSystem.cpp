@@ -16,8 +16,11 @@
 
 // Times are summed over every thread that runs jobs, so Execute can be longer than
 // the frame. A job that helps while it waits also includes the jobs it ran. Execute's
-// calls are the jobs that ran this frame.
+// calls are the jobs that ran this frame. Threads marks when each job ran, on a track
+// per thread: the one that initialized the job system on track 0, and worker N on
+// track N + 1. A job that helps while it waits holds the jobs it ran.
 DECLARE_STAT_GROUP(Jobs, "Jobs");
+DECLARE_TIMELINE_STAT(Threads, "Threads", Jobs);
 DECLARE_CYCLE_STAT(Execute, "Execute", Jobs);
 DECLARE_CYCLE_STAT(HelpUntil, "Help Until", Jobs);
 DECLARE_COUNTER_STAT(Scheduled, "Scheduled", Jobs);
@@ -29,8 +32,10 @@ namespace
     // How long a waiting thread keeps yielding to look for a job before it sleeps.
     constexpr Timespan Spin_Duration = Timespan::FromMilliseconds(20);
     constexpr size_t Lane_Count = static_cast<size_t>(JobLane::Count);
+    constexpr u32 No_Track = UINT32_MAX;
 
     thread_local bool T_Is_Worker = false;
+    thread_local u32 T_Track = No_Track;
 }
 
 class JobWorker : public Thread
@@ -46,11 +51,13 @@ protected:
     void OnStart() override
     {
         T_Is_Worker = true;
+        T_Track = GetId() + 1;
     }
 
     void OnStop() override
     {
         T_Is_Worker = false;
+        T_Track = No_Track;
 
         // So the frames this thread has cached stay available to the others.
         JobFrames::FlushThreadCache();
@@ -122,6 +129,9 @@ void JobSystem::Init(const uint32_t P_Worker_Count)
         std::lock_guard<std::mutex> Lock(M_Context->Mutex);
         M_Context->Stopping = false;
     }
+
+    // The thread that initializes the job system is the one that runs the Main lane.
+    T_Track = 0;
 
     M_Context->Initialized.store(true);
     M_Context->Pool = std::make_unique<ThreadPool<JobWorker>>(Worker_Count, *this);
@@ -356,6 +366,7 @@ void JobSystem::Execute(const Job& P_Job)
 {
     {
         SCOPE_CYCLE_COUNTER(Execute);
+        SCOPE_TIMELINE_COUNTER(Threads, T_Track);
 
         P_Job.Function(P_Job.Data);
     }
