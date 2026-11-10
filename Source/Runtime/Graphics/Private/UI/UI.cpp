@@ -224,6 +224,20 @@ static void DeclareFill(UIId id, float fraction)
     SetRect(DeclareElement(id, layout, false), g_ui_theme.accent_color, 0.0f);
 }
 
+// The accent colored part of a timeline track from start to end of its length.
+static void DeclareSpan(float start, float end, float length, float width)
+{
+    UILayout layout;
+    layout.position = UIPosition::Absolute;
+    layout.anchor = Vector2(start / length, 0.0f);
+    layout.width = { UISizing::Fixed, Math::Max((end - start) / length * width, 1.0f) };
+    layout.height = { UISizing::Percent, 1.0f };
+
+    UINode& span = DeclareElement(GetPositionalID("#span"), layout, false);
+    SetRect(span, g_ui_theme.accent_color, 0.0f);
+    span.border_radius = 0.0f;
+}
+
 bool UI::BeginWindow(const char* title, bool* open)
 {
     UIContext& context = g_ui_context;
@@ -690,6 +704,85 @@ void UI::ProgressBar(float fraction, const char* overlay)
     snprintf(percentage, sizeof(percentage), "%.0f%%", Math::Clamp(fraction, 0.0f, 1.0f) * 100.0f);
     SetText(DeclareElement(HashName("#text", id), UILayout(), false), overlay != nullptr ? overlay : percentage);
 
+    CloseElement();
+}
+
+void UI::Timeline(const char* label, std::span<const Vector2> spans, float length)
+{
+    UIContext& context = g_ui_context;
+
+    const UIId id = GetID(label);
+    const UIId track_id = HashName("#track", id);
+
+    OpenElement(DeclareWidgetRow(id, false), id);
+
+    // As high as a slider's track, which its text sets.
+    UILayout track_layout;
+    track_layout.width = { UISizing::Fixed, g_ui_theme.item_width };
+    track_layout.height = { UISizing::Fixed, g_ui_theme.font_size + g_ui_theme.frame_padding.y + g_ui_theme.frame_padding.w };
+    track_layout.overflow = UIOverflow::Clip;
+    TakeNextSize(track_layout);
+
+    // The pixels the spans are measured in. A track that is not a fixed width has
+    // its width from its last layout, and the item width before its first.
+    float width = g_ui_theme.item_width;
+
+    if (track_layout.width.sizing == UISizing::Fixed)
+    {
+        width = track_layout.width.value;
+    }
+    else if (const auto found = context.elements.find(track_id); found != context.elements.end() && found->second.rect.size.x > 0.0f)
+    {
+        width = found->second.rect.size.x;
+    }
+
+    UINode& track = DeclareElement(track_id, track_layout, false);
+    SetRect(track, g_ui_theme.frame_color, 0.0f);
+    OpenElement(track, track_id);
+
+    if (length > 0.0f && width > 0.0f)
+    {
+        // So a track draws at most about a rect per pixel, however many spans it has.
+        const float pixel = length / width;
+
+        bool merging = false;
+        float first = 0.0f;
+        float last = 0.0f;
+
+        for (const Vector2& span : spans)
+        {
+            const float start = Math::Clamp(static_cast<float>(span.x), 0.0f, length);
+            const float end = Math::Clamp(static_cast<float>(span.y), start, length);
+
+            // A span that overlaps the one before, as one that ran inside it does,
+            // or starts within a pixel of its end, joins it.
+            if (merging && start <= last + pixel && end + pixel >= first)
+            {
+                first = Math::Min(first, start);
+                last = Math::Max(last, end);
+
+                continue;
+            }
+
+            if (merging)
+            {
+                DeclareSpan(first, last, length, width);
+            }
+
+            first = start;
+            last = end;
+            merging = true;
+        }
+
+        if (merging)
+        {
+            DeclareSpan(first, last, length, width);
+        }
+    }
+
+    CloseElement();
+
+    DeclareLabel(HashName("#label", id), label);
     CloseElement();
 }
 
@@ -1459,6 +1552,11 @@ UI_API void UI_Image(uint64_t image, float width, float height)
 UI_API void UI_ProgressBar(float fraction, const char* overlay)
 {
     UI::ProgressBar(fraction, overlay);
+}
+
+UI_API void UI_Timeline(const char* label, const float* spans, uint32_t count, float length)
+{
+    UI::Timeline(label, std::span<const Vector2f>(reinterpret_cast<const Vector2f*>(spans), count), length);
 }
 
 UI_API void UI_PushID(const char* id)

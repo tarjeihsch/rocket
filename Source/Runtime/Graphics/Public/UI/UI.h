@@ -1,5 +1,6 @@
 #pragma once
 
+#include <span>
 #include <string>
 
 #include <Math/Matrix.h>
@@ -87,6 +88,9 @@ namespace UI
     // A bar filled by fraction, showing overlay or the percentage.
     void ProgressBar(float fraction, const char* overlay = nullptr);
 
+    // A track length long that marks when each span ran, labeled like a slider.
+    void Timeline(const char* label, std::span<const Vector2> spans, float length);
+
     void PushID(const char* id);
     void PushID(int id);
     void PopID();
@@ -159,6 +163,9 @@ extern "C"
     UI_API void UI_SetWindowPosition(const float* value, float* previous);
     UI_API void UI_Image(uint64_t image, float width, float height);
     UI_API void UI_ProgressBar(float fraction, const char* overlay);
+
+    // The spans are count pairs of floats, each a start and an end.
+    UI_API void UI_Timeline(const char* label, const float* spans, uint32_t count, float length);
     UI_API void UI_PushID(const char* id);
     UI_API void UI_PushIDInt(int32_t id);
     UI_API void UI_PopID();
