@@ -203,6 +203,10 @@ public:
     void Add(u32 track, u64 start, u64 end);
     void EndFrame() override;
 
+    // The tracks it shows, set on the main thread by whoever owns them. A span on a
+    // track past the count is recorded but not shown.
+    void SetTrackCount(u32 count);
+
     Timespan GetLast() const;
     Timespan GetAverage() const;
     Timespan GetPeak() const;
@@ -245,7 +249,6 @@ private:
     static void ExpireSpans(Track& track, u64 start);
 
     std::array<Track, kMaxTimelineTracks> tracks;
-    std::atomic<u32> track_count = 0;
 
     u64 frame_start = 0;
     u64 frame_end = 0;
@@ -255,7 +258,7 @@ private:
     double average = 0.0;
     Timespan peak;
     u32 last_calls = 0;
-    u32 last_track_count = 0;
+    u32 track_count = 0;
 };
 
 // Times the scope it lives in, unless its group is hidden.
@@ -360,6 +363,7 @@ namespace Stats
 
 #define SCOPE_CYCLE_COUNTER(Name) StatCycleScope STATS_CONCAT(StatScope_, __LINE__)(Stat_##Name)
 #define SCOPE_TIMELINE_COUNTER(Name, Track) StatTimelineScope STATS_CONCAT(StatScope_, __LINE__)(Stat_##Name, Track)
+#define SET_TIMELINE_TRACK_COUNT(Name, Count) Stat_##Name.SetTrackCount(Count)
 #define SET_FLOAT_STAT(Name, Value) do { if (Stat_##Name.GetGroup().IsEnabled()) { Stat_##Name.Set(Value); } } while (0)
 #define ADD_COUNTER_STAT(Name, Amount) do { if (Stat_##Name.GetGroup().IsEnabled()) { Stat_##Name.Add(Amount); } } while (0)
 
@@ -375,6 +379,7 @@ namespace Stats
 
 #define SCOPE_CYCLE_COUNTER(Name) ((void)0)
 #define SCOPE_TIMELINE_COUNTER(Name, Track) ((void)0)
+#define SET_TIMELINE_TRACK_COUNT(Name, Count) ((void)0)
 #define SET_FLOAT_STAT(Name, Value) ((void)0)
 #define ADD_COUNTER_STAT(Name, Amount) ((void)0)
 

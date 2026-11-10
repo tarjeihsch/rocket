@@ -126,12 +126,11 @@ void StatTimeline::Add(u32 track, u64 start, u64 end)
     slot.end.store(end, std::memory_order_release);
 
     written.head.store(head + 1, std::memory_order_release);
+}
 
-    u32 count = track_count.load(std::memory_order_relaxed);
-
-    while (count <= track && !track_count.compare_exchange_weak(count, track + 1, std::memory_order_relaxed))
-    {
-    }
+void StatTimeline::SetTrackCount(u32 count)
+{
+    track_count = Math::Min(count, kMaxTimelineTracks);
 }
 
 u32 StatTimeline::TakeSpans(Track& track, TimelineSpan* spans)
@@ -219,14 +218,13 @@ void StatTimeline::EndFrame()
     history_start = frame_end > window ? frame_end - window : 0;
 
     const bool enabled = GetGroup().IsEnabled();
-    last_track_count = track_count.load(std::memory_order_acquire);
 
     std::array<TimelineSpan, kTimelineSpanCapacity> taken;
 
     u64 ticks = 0;
     u32 calls = 0;
 
-    for (u32 index = 0; index < last_track_count; ++index)
+    for (u32 index = 0; index < track_count; ++index)
     {
         Track& track = tracks[index];
         const u32 count = TakeSpans(track, taken.data());
@@ -287,7 +285,7 @@ u32 StatTimeline::GetCalls() const
 
 u32 StatTimeline::GetTrackCount() const
 {
-    return last_track_count;
+    return track_count;
 }
 
 Timespan StatTimeline::GetHistoryLength() const
@@ -302,7 +300,7 @@ u64 StatTimeline::GetHistoryStart() const
 
 u32 StatTimeline::GetSpanCount(u32 track) const
 {
-    return track < last_track_count ? tracks[track].history_count : 0;
+    return track < track_count ? tracks[track].history_count : 0;
 }
 
 StatTimeline::TimelineSpan StatTimeline::GetSpan(u32 track, u32 index) const

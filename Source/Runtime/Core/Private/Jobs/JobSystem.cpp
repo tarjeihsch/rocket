@@ -135,6 +135,8 @@ void JobSystem::Init(const uint32_t P_Worker_Count)
 
     M_Context->Initialized.store(true);
     M_Context->Pool = std::make_unique<ThreadPool<JobWorker>>(Worker_Count, *this);
+
+    SET_TIMELINE_TRACK_COUNT(Threads, M_Context->Pool->Size() + 1);
 }
 
 void JobSystem::Shutdown()
