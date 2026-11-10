@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cfloat>
+#include <cstddef>
 
 #include "CoreTypes.h"
 
@@ -47,6 +48,37 @@ namespace Math
     inline float Max(float A, float B)
     {
         return A > B ? A : B;
+    }
+
+    // Vector.h defines it, and includes this. A vector is complete wherever one is passed in.
+    template<typename T, size_t N>
+    struct Vector;
+
+    // Each component the smaller of the two, or the larger. Clamp below works on vectors through these.
+    template<typename T, size_t N>
+    inline Vector<T, N> Min(const Vector<T, N>& A, const Vector<T, N>& B)
+    {
+        Vector<T, N> Result;
+
+        for (size_t Index = 0; Index < N; ++Index)
+        {
+            Result.data[Index] = A.data[Index] < B.data[Index] ? A.data[Index] : B.data[Index];
+        }
+
+        return Result;
+    }
+
+    template<typename T, size_t N>
+    inline Vector<T, N> Max(const Vector<T, N>& A, const Vector<T, N>& B)
+    {
+        Vector<T, N> Result;
+
+        for (size_t Index = 0; Index < N; ++Index)
+        {
+            Result.data[Index] = A.data[Index] > B.data[Index] ? A.data[Index] : B.data[Index];
+        }
+
+        return Result;
     }
 
     template <typename T>

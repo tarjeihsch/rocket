@@ -171,14 +171,15 @@ void UploadBuffer::Initialize(u32 frame_capacity, u32 buffer_index, RHI::GPUMemo
 
     const u64 size = static_cast<u64>(frame_capacity) * RHI::CONCURRENT_FRAME_COUNT;
     const bool staging = RHI::GetDriver() == RHI::GPUDriver::Direct3D12;
-    auto desc = RHI::GPUBufferDesc::UploadBuffer(size, staging ? RHI::GPUBufferFlag::None : RHI::GPUBufferFlag::Storage);
+    // Draws read their indirect arguments from the frame's slice too.
+    auto desc = RHI::GPUBufferDesc::UploadBuffer(size, staging ? RHI::GPUBufferFlag::None : RHI::GPUBufferFlag::Storage | RHI::GPUBufferFlag::Indirect);
     desc.pool = upload_pool;
     std::unique_ptr<RHI::GPUBuffer> upload(RHI::GetRHI()->CreateBuffer(desc));
     std::unique_ptr<RHI::GPUBuffer> device;
     upload->SetDebugName("Frame Upload Buffer");
     if (staging)
     {
-        device.reset(RHI::GetRHI()->CreateBuffer(RHI::GPUBufferDesc::DefaultBuffer(size, RHI::GPUBufferFlag::Storage)));
+        device.reset(RHI::GetRHI()->CreateBuffer(RHI::GPUBufferDesc::DefaultBuffer(size, RHI::GPUBufferFlag::Storage | RHI::GPUBufferFlag::Indirect)));
         device->SetDebugName("Frame Shader Buffer");
     }
     RHI::GetRHI()->SetBuffer(buffer_index, device ? device.get() : upload.get());
