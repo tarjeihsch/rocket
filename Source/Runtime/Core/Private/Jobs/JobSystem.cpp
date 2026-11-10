@@ -26,10 +26,9 @@ DECLARE_COUNTER_STAT(WorkerWakes, "Worker Wake-ups", Jobs);
 
 namespace
 {
-    constexpr size_t Lane_Count = static_cast<size_t>(JobLane::Count);
-
     // How long a waiting thread keeps yielding to look for a job before it sleeps.
-    constexpr std::chrono::milliseconds Spin_Duration(20);
+    constexpr Timespan Spin_Duration = Timespan::FromMilliseconds(20);
+    constexpr size_t Lane_Count = static_cast<size_t>(JobLane::Count);
 
     thread_local bool T_Is_Worker = false;
 }
@@ -66,7 +65,7 @@ private:
     JobSystem& M_System;
 };
 
-struct JobSystem::Impl
+struct Context
 {
     std::mutex                              Mutex;
     std::condition_variable                 Ready;
@@ -94,7 +93,7 @@ JobSystem& JobSystem::Get()
 }
 
 JobSystem::JobSystem()
-    : M_Impl(std::make_unique<Impl>())
+    : M_Context(std::make_unique<Context>())
 {
 }
 
@@ -105,36 +104,32 @@ JobSystem::~JobSystem()
 
 void JobSystem::Init(const uint32_t P_Worker_Count)
 {
-    Impl& State = *M_Impl;
-
-    ensure(!State.Initialized.load(), "JobSystem is already initialized");
-    if (State.Initialized.load())
+    ensure(!M_Context->Initialized.load(), "JobSystem is already initialized");
+    if (M_Context->Initialized.load())
     {
         return;
     }
 
-    uint32_t Worker_Count = P_Worker_Count;
+    u32 Worker_Count = P_Worker_Count;
 
     if (Worker_Count == 0)
     {
-        const uint32_t Hardware_Count = std::thread::hardware_concurrency();
+        const uint32_t Hardware_Count = Math::Min(8u, std::thread::hardware_concurrency());
         Worker_Count = Hardware_Count > 1 ? Hardware_Count - 1 : 1;
     }
 
     {
-        std::lock_guard<std::mutex> Lock(State.Mutex);
-        State.Stopping = false;
+        std::lock_guard<std::mutex> Lock(M_Context->Mutex);
+        M_Context->Stopping = false;
     }
 
-    State.Initialized.store(true);
-    State.Pool = std::make_unique<ThreadPool<JobWorker>>(Worker_Count, *this);
+    M_Context->Initialized.store(true);
+    M_Context->Pool = std::make_unique<ThreadPool<JobWorker>>(Worker_Count, *this);
 }
 
 void JobSystem::Shutdown()
 {
-    Impl& State = *M_Impl;
-
-    if (!State.Initialized.load())
+    if (!M_Context->Initialized.load())
     {
         return;
     }
@@ -153,20 +148,20 @@ void JobSystem::Shutdown()
 
     // Whatever suspended tasks are left are waiting for something that will not
     // happen now, because nothing is scheduled. Their frames are lost.
-    const uint32_t Live_Tasks = State.Tasks.exchange(0);
+    const uint32_t Live_Tasks = M_Context->Tasks.exchange(0);
     ensure(Live_Tasks == 0, "%u tasks were still suspended when the JobSystem shut down", Live_Tasks);
 
     {
-        std::lock_guard<std::mutex> Lock(State.Mutex);
-        State.Stopping = true;
+        std::lock_guard<std::mutex> Lock(M_Context->Mutex);
+        M_Context->Stopping = true;
     }
 
-    State.Ready.notify_all();
+    M_Context->Ready.notify_all();
 
     // Thread::Stop only asks a thread to stop and joins it. A sleeping worker
     // has to be woken first, which the flag and notify above do.
-    State.Pool.reset();
-    State.Initialized.store(false);
+    M_Context->Pool.reset();
+    M_Context->Initialized.store(false);
 
     // The workers have flushed their frames to the shared lists by now.
     JobFrames::Trim();
@@ -179,9 +174,7 @@ void JobSystem::Schedule(const Job& P_Job, const JobLane P_Lane)
 
 void JobSystem::Schedule(const std::span<const Job> P_Jobs, const JobLane P_Lane)
 {
-    Impl& State = *M_Impl;
-
-    ensure(State.Initialized.load(), "Job scheduled while the JobSystem is not running");
+    ensure(M_Context->Initialized.load(), "Job scheduled while the JobSystem is not running");
     ensure(P_Lane < JobLane::Count, "Invalid job lane %u", static_cast<uint32_t>(P_Lane));
 
     if (P_Jobs.empty() || P_Lane >= JobLane::Count)
@@ -195,13 +188,13 @@ void JobSystem::Schedule(const std::span<const Job> P_Jobs, const JobLane P_Lane
     }
 
     const uint32_t Job_Count = static_cast<uint32_t>(P_Jobs.size());
-    State.Pending.fetch_add(Job_Count, std::memory_order_relaxed);
+    M_Context->Pending.fetch_add(Job_Count, std::memory_order_relaxed);
 
     ADD_COUNTER_STAT(Scheduled, static_cast<i32>(Job_Count));
 
     {
-        std::lock_guard<std::mutex> Lock(State.Mutex);
-        std::deque<Job>& Queue = State.Lanes[static_cast<size_t>(P_Lane)];
+        std::lock_guard<std::mutex> Lock(M_Context->Mutex);
+        std::deque<Job>& Queue = M_Context->Lanes[static_cast<size_t>(P_Lane)];
         Queue.insert(Queue.end(), P_Jobs.begin(), P_Jobs.end());
     }
 
@@ -213,31 +206,23 @@ void JobSystem::Schedule(const std::span<const Job> P_Jobs, const JobLane P_Lane
 
     // A worker increments Sleepers under the lock before it waits, so one that
     // went to sleep before the push above is counted here.
-    const uint32_t Wake_Count = Math::Min(Job_Count, State.Sleepers.load());
+    const uint32_t Wake_Count = Math::Min(Job_Count, M_Context->Sleepers.load());
 
     ADD_COUNTER_STAT(WorkerWakes, static_cast<i32>(Wake_Count));
 
     for (uint32_t Index = 0; Index < Wake_Count; ++Index)
     {
-        State.Ready.notify_one();
+        M_Context->Ready.notify_one();
     }
 }
 
 bool JobSystem::RunOne(const JobLane P_Lane)
 {
-    Impl& State = *M_Impl;
-
-    ensure(P_Lane < JobLane::Count, "Invalid job lane %u", static_cast<uint32_t>(P_Lane));
-    if (P_Lane >= JobLane::Count)
-    {
-        return false;
-    }
-
     Job Current;
 
     {
-        std::lock_guard<std::mutex> Lock(State.Mutex);
-        std::deque<Job>& Queue = State.Lanes[static_cast<size_t>(P_Lane)];
+        std::lock_guard<std::mutex> Lock(M_Context->Mutex);
+        std::deque<Job>& Queue = M_Context->Lanes[static_cast<size_t>(P_Lane)];
 
         if (Queue.empty())
         {
@@ -274,7 +259,7 @@ void JobSystem::HelpUntil(bool (*P_Done)(const void* P_Context), const void* P_C
 {
     SCOPE_CYCLE_COUNTER(HelpUntil);
 
-    std::chrono::steady_clock::time_point Idle_Since;
+    u64 Idle_Since = 0;
     bool Idle = false;
 
     while (!P_Done(P_Context))
@@ -285,7 +270,7 @@ void JobSystem::HelpUntil(bool (*P_Done)(const void* P_Context), const void* P_C
             continue;
         }
 
-        const std::chrono::steady_clock::time_point Now = std::chrono::steady_clock::now();
+        const u64 Now = Clock::GetTicks();
 
         if (!Idle)
         {
@@ -293,7 +278,7 @@ void JobSystem::HelpUntil(bool (*P_Done)(const void* P_Context), const void* P_C
             Idle_Since = Now;
         }
 
-        if (Now - Idle_Since < Spin_Duration)
+        if (Clock::GetDelta(Idle_Since, Now) < Spin_Duration)
         {
             std::this_thread::yield();
         }
@@ -306,28 +291,28 @@ void JobSystem::HelpUntil(bool (*P_Done)(const void* P_Context), const void* P_C
 
 void JobSystem::TaskStarted()
 {
-    M_Impl->Tasks.fetch_add(1, std::memory_order_relaxed);
+    M_Context->Tasks.fetch_add(1, std::memory_order_relaxed);
 }
 
 void JobSystem::TaskFinished()
 {
-    const uint32_t Previous = M_Impl->Tasks.fetch_sub(1, std::memory_order_relaxed);
+    const uint32_t Previous = M_Context->Tasks.fetch_sub(1, std::memory_order_relaxed);
     ensure(Previous > 0, "More tasks finished than were started");
 }
 
 uint32_t JobSystem::GetTaskCount() const
 {
-    return M_Impl->Tasks.load(std::memory_order_acquire);
+    return M_Context->Tasks.load(std::memory_order_acquire);
 }
 
 uint32_t JobSystem::GetWorkerCount() const
 {
-    return M_Impl->Pool ? M_Impl->Pool->Size() : 0;
+    return M_Context->Pool ? M_Context->Pool->Size() : 0;
 }
 
 uint32_t JobSystem::GetPendingCount() const
 {
-    return M_Impl->Pending.load(std::memory_order_acquire);
+    return M_Context->Pending.load(std::memory_order_acquire);
 }
 
 bool JobSystem::IsWorkerThread()
@@ -337,21 +322,20 @@ bool JobSystem::IsWorkerThread()
 
 void JobSystem::RunWorker()
 {
-    Impl& State = *M_Impl;
-    std::deque<Job>& Queue = State.Lanes[static_cast<size_t>(JobLane::Worker)];
+    std::deque<Job>& Queue = M_Context->Lanes[static_cast<size_t>(JobLane::Worker)];
 
     for (;;)
     {
         Job Current;
 
         {
-            std::unique_lock<std::mutex> Lock(State.Mutex);
+            std::unique_lock<std::mutex> Lock(M_Context->Mutex);
 
-            if (Queue.empty() && !State.Stopping)
+            if (Queue.empty() && !M_Context->Stopping)
             {
-                State.Sleepers.fetch_add(1);
-                State.Ready.wait(Lock, [&] { return !Queue.empty() || State.Stopping; });
-                State.Sleepers.fetch_sub(1);
+                M_Context->Sleepers.fetch_add(1);
+                M_Context->Ready.wait(Lock, [&] { return !Queue.empty() || M_Context->Stopping; });
+                M_Context->Sleepers.fetch_sub(1);
             }
 
             // Only stopping with nothing left to run gets here empty.
@@ -376,5 +360,5 @@ void JobSystem::Execute(const Job& P_Job)
         P_Job.Function(P_Job.Data);
     }
 
-    M_Impl->Pending.fetch_sub(1, std::memory_order_acq_rel);
+    M_Context->Pending.fetch_sub(1, std::memory_order_acq_rel);
 }
