@@ -2,6 +2,7 @@
 
 #include <CoreTypes.h>
 
+#include <array>
 #include <atomic>
 #include <span>
 
@@ -22,10 +23,12 @@
 //   DECLARE_CYCLE_STAT(Step, "Step", Physics);
 //   DECLARE_FLOAT_STAT(Accumulator, "Accumulator (ms)", Physics);
 //   DECLARE_COUNTER_STAT(Events, "Move Events", Physics);
+//   DECLARE_TIMELINE_STAT(Islands, "Islands", Physics);
 //
 //   SCOPE_CYCLE_COUNTER(Step);
 //   SET_FLOAT_STAT(Accumulator, 3.5f);
 //   ADD_COUNTER_STAT(Events, 4);
+//   SCOPE_TIMELINE_COUNTER(Islands, track);
 //
 // A group is shared between files with DECLARE_STAT_GROUP_EXTERN. A stat is
 // private to the file that declares it. The variable of a group is declared with
@@ -62,7 +65,8 @@ enum class StatType : u8
 {
     Cycle,
     Float,
-    Counter
+    Counter,
+    Timeline,
 };
 
 class StatBase
@@ -170,6 +174,90 @@ private:
     i32 peak = 0;
 };
 
+// When the scopes ran over the last kTimelineHistory, on a track per thread. A track
+// is written by one thread only. The frame values are the span time of the last
+// frame, summed over every track.
+class StatTimeline final : public StatBase
+{
+public:
+    static constexpr u32 kMaxTimelineTracks = 32;
+
+    // The spans a track holds between two frame ends. A track that records more
+    // keeps its newest.
+    static constexpr u32 kTimelineSpanCapacity = 256;
+
+    // Spans closer than kTimelineHistory / kTimelineHistoryCapacity are kept as one,
+    // which keeps a track's history within its capacity.
+    static constexpr Timespan kTimelineHistory = Timespan::FromSeconds(1);
+    static constexpr u32 kTimelineHistoryCapacity = 1024;
+
+    // In Clock ticks.
+    struct TimelineSpan
+    {
+        u64 start = 0;
+        u64 end = 0;
+    };
+
+    StatTimeline(const char* name, StatGroup& group);
+
+    void Add(u32 track, u64 start, u64 end);
+    void EndFrame() override;
+
+    Timespan GetLast() const;
+    Timespan GetAverage() const;
+    Timespan GetPeak() const;
+    u32 GetCalls() const;
+    u32 GetTrackCount() const;
+
+    Timespan GetHistoryLength() const;
+    u64 GetHistoryStart() const;
+
+    // Oldest first.
+    u32 GetSpanCount(u32 track) const;
+    TimelineSpan GetSpan(u32 track, u32 index) const;
+
+private:
+    // Atomic, as the frame end may read a slot its thread is writing again, which
+    // it then drops.
+    struct Slot
+    {
+        std::atomic<u64> start = 0;
+        std::atomic<u64> end = 0;
+    };
+
+    struct Track
+    {
+        // Written by the track's thread. head counts the spans written and indexes
+        // the ring modulo its capacity, and read counts the ones the frame end took.
+        std::array<Slot, kTimelineSpanCapacity> ring;
+        std::atomic<u32> head = 0;
+        u32 read = 0;
+
+        // Main thread only. The oldest span is at history_first, and the spans wrap
+        // around the array.
+        std::array<TimelineSpan, kTimelineHistoryCapacity> history;
+        u32 history_first = 0;
+        u32 history_count = 0;
+    };
+
+    static u32 TakeSpans(Track& track, TimelineSpan* spans);
+    static void AppendSpan(Track& track, const TimelineSpan& span, u64 gap);
+    static void ExpireSpans(Track& track, u64 start);
+
+    std::array<Track, kMaxTimelineTracks> tracks;
+    std::atomic<u32> track_count = 0;
+
+    u64 frame_start = 0;
+    u64 frame_end = 0;
+    u64 history_start = 0;
+
+    Timespan last;
+    double average = 0.0;
+    Timespan peak;
+    u32 last_calls = 0;
+    u32 last_track_count = 0;
+};
+
 // Times the scope it lives in, unless its group is hidden.
 class StatCycleScope
 {
@@ -199,6 +287,37 @@ private:
     u64 start = 0;
 };
 
+// Records the scope it lives in on a track of a timeline, unless its group is
+// hidden or the track is past the last.
+class StatTimelineScope
+{
+public:
+    StatTimelineScope(StatTimeline& stat, u32 track)
+        : stat(stat.GetGroup().IsEnabled() && track < StatTimeline::kMaxTimelineTracks ? &stat : nullptr), track(track)
+    {
+        if (this->stat != nullptr)
+        {
+            start = Clock::GetTicks();
+        }
+    }
+
+    ~StatTimelineScope()
+    {
+        if (stat != nullptr)
+        {
+            stat->Add(track, start, Clock::GetTicks());
+        }
+    }
+
+    StatTimelineScope(const StatTimelineScope&) = delete;
+    StatTimelineScope& operator=(const StatTimelineScope&) = delete;
+
+private:
+    StatTimeline* stat;
+    u32 track;
+    u64 start = 0;
+};
+
 namespace Stats
 {
     // Registration order, for the overlay.
@@ -207,11 +326,19 @@ namespace Stats
 
     // The values of a stat as numbers, for a reader that does not know its type. A cycle's
     // times are in milliseconds, and a counter's last and peak are whole numbers. Calls is the
-    // count of a cycle's last frame, and 0 for the other types.
+    // count of a cycle's last frame, and 0 for the other types. A timeline's times are its
+    // span time in milliseconds, and its calls are its spans.
     double GetLast(const StatBase& stat);
     double GetAverage(const StatBase& stat);
     double GetPeak(const StatBase& stat);
     u32 GetCalls(const StatBase& stat);
+
+    // The history of a timeline: its tracks, its length in milliseconds, and the spans of a
+    // track, oldest first, as pairs of start and end in milliseconds from the history's start.
+    // Writes at most capacity pairs and returns how many it wrote. 0 for another type.
+    u32 GetTimelineTrackCount(const StatBase& stat);
+    double GetTimelineLength(const StatBase& stat);
+    u32 GetTimelineSpans(const StatBase& stat, u32 track, float* spans, u32 capacity);
 
     // Takes the groups' variables, then latches every stat. Called once per frame,
     // from the main thread, when the frame's work is done.
@@ -229,8 +356,10 @@ namespace Stats
 #define DECLARE_CYCLE_STAT(Name, DisplayName, Group) static StatCycle Stat_##Name(DisplayName, StatGroup_##Group)
 #define DECLARE_FLOAT_STAT(Name, DisplayName, Group) static StatFloat Stat_##Name(DisplayName, StatGroup_##Group)
 #define DECLARE_COUNTER_STAT(Name, DisplayName, Group) static StatCounter Stat_##Name(DisplayName, StatGroup_##Group)
+#define DECLARE_TIMELINE_STAT(Name, DisplayName, Group) static StatTimeline Stat_##Name(DisplayName, StatGroup_##Group)
 
 #define SCOPE_CYCLE_COUNTER(Name) StatCycleScope STATS_CONCAT(StatScope_, __LINE__)(Stat_##Name)
+#define SCOPE_TIMELINE_COUNTER(Name, Track) StatTimelineScope STATS_CONCAT(StatScope_, __LINE__)(Stat_##Name, Track)
 #define SET_FLOAT_STAT(Name, Value) do { if (Stat_##Name.GetGroup().IsEnabled()) { Stat_##Name.Set(Value); } } while (0)
 #define ADD_COUNTER_STAT(Name, Amount) do { if (Stat_##Name.GetGroup().IsEnabled()) { Stat_##Name.Add(Amount); } } while (0)
 
@@ -242,8 +371,10 @@ namespace Stats
 #define DECLARE_CYCLE_STAT(Name, DisplayName, Group) static_assert(true)
 #define DECLARE_FLOAT_STAT(Name, DisplayName, Group) static_assert(true)
 #define DECLARE_COUNTER_STAT(Name, DisplayName, Group) static_assert(true)
+#define DECLARE_TIMELINE_STAT(Name, DisplayName, Group) static_assert(true)
 
 #define SCOPE_CYCLE_COUNTER(Name) ((void)0)
+#define SCOPE_TIMELINE_COUNTER(Name, Track) ((void)0)
 #define SET_FLOAT_STAT(Name, Value) ((void)0)
 #define ADD_COUNTER_STAT(Name, Amount) ((void)0)
 

@@ -1,6 +1,11 @@
 #include <Stats.h>
 
+#include <algorithm>
 #include <vector>
+
+#include <Math/MathTypes.h>
+
+#include "Math/MathTypes.h"
 
 namespace
 {
@@ -98,6 +103,215 @@ void StatCounter::EndFrame()
     }
 }
 
+StatTimeline::StatTimeline(const char* name, StatGroup& group)
+    : StatBase(name, group, StatType::Timeline), frame_start(Clock::GetTicks()), frame_end(frame_start)
+{
+}
+
+void StatTimeline::Add(u32 track, u64 start, u64 end)
+{
+    if (track >= kMaxTimelineTracks)
+    {
+        return;
+    }
+
+    Track& written = tracks[track];
+
+    const u32 head = written.head.load(std::memory_order_relaxed);
+    Slot& slot = written.ring[head % kTimelineSpanCapacity];
+
+    // Release, so a frame end that reads either field also sees the head before it,
+    // and knows the slot may be torn.
+    slot.start.store(start, std::memory_order_release);
+    slot.end.store(end, std::memory_order_release);
+
+    written.head.store(head + 1, std::memory_order_release);
+
+    u32 count = track_count.load(std::memory_order_relaxed);
+
+    while (count <= track && !track_count.compare_exchange_weak(count, track + 1, std::memory_order_relaxed))
+    {
+    }
+}
+
+u32 StatTimeline::TakeSpans(Track& track, TimelineSpan* spans)
+{
+    const u32 head = track.head.load(std::memory_order_acquire);
+    u32 first = track.read;
+
+    if (head - first > kTimelineSpanCapacity)
+    {
+        first = head - kTimelineSpanCapacity;
+    }
+
+    u32 count = 0;
+
+    for (u32 index = first; index != head; ++index)
+    {
+        const Slot& slot = track.ring[index % kTimelineSpanCapacity];
+
+        spans[count++] = { slot.start.load(std::memory_order_relaxed), slot.end.load(std::memory_order_relaxed) };
+    }
+
+    track.read = head;
+
+    // The thread may have come round the ring while it was read. The spans it
+    // reached since may be torn, and so may the one it is writing, which its head
+    // does not count yet.
+    std::atomic_thread_fence(std::memory_order_acquire);
+    const u32 reached = track.head.load(std::memory_order_relaxed) + 1 - kTimelineSpanCapacity;
+
+    if (static_cast<i32>(reached - first) <= 0)
+    {
+        return count;
+    }
+
+    const u32 torn = Math::Min(reached - first, count);
+
+    std::copy(spans + torn, spans + count, spans);
+
+    return count - torn;
+}
+
+void StatTimeline::AppendSpan(Track& track, const TimelineSpan& span, u64 gap)
+{
+    if (track.history_count > 0)
+    {
+        TimelineSpan& newest = track.history[(track.history_first + track.history_count - 1) % kTimelineHistoryCapacity];
+
+        if (span.start <= newest.end + gap && span.end + gap >= newest.start)
+        {
+            newest.start = Math::Min(newest.start, span.start);
+            newest.end = Math::Max(newest.end, span.end);
+
+            return;
+        }
+    }
+
+    // The oldest span is the next to expire, so a full history gives it up.
+    if (track.history_count == kTimelineHistoryCapacity)
+    {
+        track.history_first = (track.history_first + 1) % kTimelineHistoryCapacity;
+        --track.history_count;
+    }
+
+    track.history[(track.history_first + track.history_count) % kTimelineHistoryCapacity] = span;
+    ++track.history_count;
+}
+
+void StatTimeline::ExpireSpans(Track& track, u64 start)
+{
+    while (track.history_count > 0 && track.history[track.history_first].end < start)
+    {
+        track.history_first = (track.history_first + 1) % kTimelineHistoryCapacity;
+        --track.history_count;
+    }
+}
+
+void StatTimeline::EndFrame()
+{
+    frame_start = frame_end;
+    frame_end = Clock::GetTicks();
+
+    const u64 window = kTimelineHistory.M_Ticks * Clock::GetFrequency() / TICK_S;
+    const u64 gap = window / kTimelineHistoryCapacity;
+
+    history_start = frame_end > window ? frame_end - window : 0;
+
+    const bool enabled = GetGroup().IsEnabled();
+    last_track_count = track_count.load(std::memory_order_acquire);
+
+    std::array<TimelineSpan, kTimelineSpanCapacity> taken;
+
+    u64 ticks = 0;
+    u32 calls = 0;
+
+    for (u32 index = 0; index < last_track_count; ++index)
+    {
+        Track& track = tracks[index];
+        const u32 count = TakeSpans(track, taken.data());
+
+        if (!enabled)
+        {
+            track.history_first = 0;
+            track.history_count = 0;
+
+            continue;
+        }
+
+        for (u32 span = 0; span < count; ++span)
+        {
+            const u64 start = std::clamp(taken[span].start, frame_start, frame_end);
+            const u64 end = std::clamp(taken[span].end, start, frame_end);
+
+            ticks += end - start;
+
+            AppendSpan(track, taken[span], gap);
+        }
+
+        calls += count;
+
+        ExpireSpans(track, history_start);
+    }
+
+    last = Clock::GetDelta(0, ticks);
+    last_calls = calls;
+
+    average += (static_cast<double>(last.M_Ticks) - average) * kAverageWeight;
+
+    if (last > peak)
+    {
+        peak = last;
+    }
+}
+
+Timespan StatTimeline::GetLast() const
+{
+    return last;
+}
+
+Timespan StatTimeline::GetAverage() const
+{
+    return Timespan(static_cast<u64>(average));
+}
+
+Timespan StatTimeline::GetPeak() const
+{
+    return peak;
+}
+
+u32 StatTimeline::GetCalls() const
+{
+    return last_calls;
+}
+
+u32 StatTimeline::GetTrackCount() const
+{
+    return last_track_count;
+}
+
+Timespan StatTimeline::GetHistoryLength() const
+{
+    return kTimelineHistory;
+}
+
+u64 StatTimeline::GetHistoryStart() const
+{
+    return history_start;
+}
+
+u32 StatTimeline::GetSpanCount(u32 track) const
+{
+    return track < last_track_count ? tracks[track].history_count : 0;
+}
+
+StatTimeline::TimelineSpan StatTimeline::GetSpan(u32 track, u32 index) const
+{
+    const Track& read = tracks[track];
+
+    return read.history[(read.history_first + index) % kTimelineHistoryCapacity];
+}
+
 std::span<StatGroup* const> Stats::GetGroups()
 {
     return GroupRegistry();
@@ -118,6 +332,8 @@ double Stats::GetLast(const StatBase& stat)
             return static_cast<const StatFloat&>(stat).GetLast();
         case StatType::Counter:
             return static_cast<const StatCounter&>(stat).GetLast();
+        case StatType::Timeline:
+            return static_cast<const StatTimeline&>(stat).GetLast().ToMilliseconds();
     }
 
     return 0.0;
@@ -133,6 +349,8 @@ double Stats::GetAverage(const StatBase& stat)
             return static_cast<const StatFloat&>(stat).GetAverage();
         case StatType::Counter:
             return static_cast<const StatCounter&>(stat).GetAverage();
+        case StatType::Timeline:
+            return static_cast<const StatTimeline&>(stat).GetAverage().ToMilliseconds();
     }
 
     return 0.0;
@@ -148,6 +366,8 @@ double Stats::GetPeak(const StatBase& stat)
             return static_cast<const StatFloat&>(stat).GetPeak();
         case StatType::Counter:
             return static_cast<const StatCounter&>(stat).GetPeak();
+        case StatType::Timeline:
+            return static_cast<const StatTimeline&>(stat).GetPeak().ToMilliseconds();
     }
 
     return 0.0;
@@ -155,12 +375,59 @@ double Stats::GetPeak(const StatBase& stat)
 
 u32 Stats::GetCalls(const StatBase& stat)
 {
-    if (stat.GetType() != StatType::Cycle)
+    switch (stat.GetType())
+    {
+        case StatType::Cycle:
+            return static_cast<const StatCycle&>(stat).GetCalls();
+        case StatType::Timeline:
+            return static_cast<const StatTimeline&>(stat).GetCalls();
+        default:
+            return 0;
+    }
+}
+
+u32 Stats::GetTimelineTrackCount(const StatBase& stat)
+{
+    if (stat.GetType() != StatType::Timeline)
     {
         return 0;
     }
 
-    return static_cast<const StatCycle&>(stat).GetCalls();
+    return static_cast<const StatTimeline&>(stat).GetTrackCount();
+}
+
+double Stats::GetTimelineLength(const StatBase& stat)
+{
+    if (stat.GetType() != StatType::Timeline)
+    {
+        return 0.0;
+    }
+
+    return static_cast<const StatTimeline&>(stat).GetHistoryLength().ToMilliseconds();
+}
+
+u32 Stats::GetTimelineSpans(const StatBase& stat, u32 track, float* spans, u32 capacity)
+{
+    if (stat.GetType() != StatType::Timeline)
+    {
+        return 0;
+    }
+
+    const StatTimeline& timeline = static_cast<const StatTimeline&>(stat);
+    const u64 history_start = timeline.GetHistoryStart();
+    const u32 count = Math::Min(capacity, timeline.GetSpanCount(track));
+
+    for (u32 index = 0; index < count; ++index)
+    {
+        const StatTimeline::TimelineSpan span = timeline.GetSpan(track, index);
+        const u64 start = Math::Max(span.start, history_start);
+        const u64 end = Math::Max(span.end, start);
+
+        spans[index * 2] = static_cast<float>(Clock::GetDelta(history_start, start).ToMilliseconds());
+        spans[index * 2 + 1] = static_cast<float>(Clock::GetDelta(history_start, end).ToMilliseconds());
+    }
+
+    return count;
 }
 
 void Stats::EndFrame()
