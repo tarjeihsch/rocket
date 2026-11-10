@@ -172,6 +172,7 @@ void UI_SetFramePadding(const float* value, float* previous);
 void UI_SetWindowPosition(const float* value, float* previous);
 void UI_Image(uint64_t image, float width, float height);
 void UI_ProgressBar(float fraction, const char* overlay);
+void UI_Timeline(const char* label, const float* spans, uint32_t count, float length);
 void UI_PushID(const char* id);
 void UI_PushIDInt(int32_t id);
 void UI_PopID();
@@ -199,6 +200,10 @@ double Stats_GetLast(void* stat);
 double Stats_GetAverage(void* stat);
 double Stats_GetPeak(void* stat);
 uint32_t Stats_GetCalls(void* stat);
+uint32_t Stats_GetTimelineTrackCount(void* stat);
+double Stats_GetTimelineLength(void* stat);
+uint32_t Stats_GetTimelineSpanCapacity();
+uint32_t Stats_GetTimelineSpans(void* stat, uint32_t track, float* spans, uint32_t capacity);
 
 ]]
 )lua";
@@ -316,7 +321,10 @@ static constexpr std::string_view StatsSource = R"lua(
 local ffi = require("ffi")
 local C = ffi.C
 
-StatType = { Cycle = 0, Float = 1, Counter = 2 }
+StatType = { Cycle = 0, Float = 1, Counter = 2, Timeline = 3 }
+
+local TimelineSpanCapacity = C.Stats_GetTimelineSpanCapacity()
+local timelineBuffer = ffi.new("float[?]", TimelineSpanCapacity * 2)
 
 function GetStatGroups()
     local groups = {}
@@ -376,6 +384,34 @@ end
 -- The calls of a cycle in its last frame, and 0 for the other types.
 function GetStatCalls(stat)
     return C.Stats_GetCalls(stat)
+end
+
+-- The tracks of a timeline's last frame, and its length in milliseconds. 0 for the other types.
+function GetStatTimelineTrackCount(stat)
+    return C.Stats_GetTimelineTrackCount(stat)
+end
+
+function GetStatTimelineLength(stat)
+    return C.Stats_GetTimelineLength(stat)
+end
+
+-- The spans of a track as a flat table, { start0, end0, start1, end1, ... }, in milliseconds
+-- from the history's start, which is what Timeline takes. Fills spans when one is given, so a
+-- caller can keep one table per track instead of making one each frame.
+function GetStatTimelineSpans(stat, track, spans)
+    spans = spans or {}
+
+    local count = C.Stats_GetTimelineSpans(stat, track, timelineBuffer, TimelineSpanCapacity)
+
+    for index = 0, count * 2 - 1 do
+        spans[index + 1] = timelineBuffer[index]
+    end
+
+    for index = #spans, count * 2 + 1, -1 do
+        spans[index] = nil
+    end
+
+    return spans
 end
 )lua";
 
@@ -990,6 +1026,28 @@ end
 
 function ProgressBar(fraction, overlay)
     C.UI_ProgressBar(fraction, overlay)
+end
+
+-- Grown to the most spans a track has had, so a frame does not allocate.
+local timelineCapacity = 0
+local timelineSpans = nil
+
+-- A track length long that marks when each span ran. The spans are a flat table of starts and
+-- ends, { start0, end0, start1, end1, ... }, in the unit of length from the start of the track,
+-- in the order they ran.
+function Timeline(label, spans, length)
+    local count = math.floor(#spans / 2)
+
+    if count > timelineCapacity then
+        timelineCapacity = count
+        timelineSpans = ffi.new("float[?]", count * 2)
+    end
+
+    for index = 0, count * 2 - 1 do
+        timelineSpans[index] = spans[index + 1]
+    end
+
+    C.UI_Timeline(label, timelineSpans, count, length)
 end
 
 -- The height of the viewport, in pixels.

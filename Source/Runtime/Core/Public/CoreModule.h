@@ -238,6 +238,29 @@ extern "C"
         return Stats::GetCalls(*static_cast<StatBase*>(stat));
     }
 
+    // The history of a timeline stat: its tracks, its length in milliseconds, and the spans
+    // of a track, written to spans as pairs of start and end in milliseconds from the history's
+    // start, at most capacity pairs. Returns the pairs written. All are 0 for another type.
+    CORE_API inline uint32_t Stats_GetTimelineTrackCount(void* stat)
+    {
+        return Stats::GetTimelineTrackCount(*static_cast<StatBase*>(stat));
+    }
+
+    CORE_API inline double Stats_GetTimelineLength(void* stat)
+    {
+        return Stats::GetTimelineLength(*static_cast<StatBase*>(stat));
+    }
+
+    CORE_API inline uint32_t Stats_GetTimelineSpanCapacity()
+    {
+        return StatTimeline::kTimelineHistoryCapacity;
+    }
+
+    CORE_API inline uint32_t Stats_GetTimelineSpans(void* stat, uint32_t track, float* spans, uint32_t capacity)
+    {
+        return Stats::GetTimelineSpans(*static_cast<StatBase*>(stat), track, spans, capacity);
+    }
+
     CORE_API inline void Math_TRSEuler(const float* location, const float* euler, const float* scale, float* result)
     {
         const Math::Matrix<float, 4, 4> matrix = Math::TRSEuler(
