@@ -40,6 +40,16 @@ namespace Math
         return A > B ? A : B;
     }
 
+    inline constexpr uint64_t Min(uint64_t A, uint64_t B)
+    {
+        return A < B ? A : B;
+    }
+
+    inline constexpr uint64_t Max(uint64_t A, uint64_t B)
+    {
+        return A > B ? A : B;
+    }
+
     inline float Min(float A, float B)
     {
         return A < B ? A : B;
