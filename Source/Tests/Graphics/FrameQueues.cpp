@@ -135,6 +135,26 @@ static void TestBufferUploads()
     assert(queue.GetCount() == 1);
     assert(queue.GetQueuedBytes() == 10);
     assert(queue.Cancel(kept));
+
+    // A buffer moved into another takes its copies along, which keep their ids, their offsets and
+    // their order among the copies already queued into the other one.
+    const u64 m1 = queue.Queue(a, 0, MakeBytes(10, 0));
+    const u64 m2 = queue.Queue(b, 10, MakeBytes(10, 0));
+    const u64 m3 = queue.Queue(a, 20, MakeBytes(10, 0));
+    queue.Move(a, b);
+
+    taken.clear();
+    assert(queue.Take(a, 1000, taken) == 0);
+    assert(queue.Take(b, 1000, taken) == 30);
+    assert(taken.size() == 3 && taken[0].id == m1 && taken[1].id == m2 && taken[2].id == m3);
+    assert(taken[0].buffer == b && taken[0].offset == 0 && taken[2].buffer == b && taken[2].offset == 20);
+    assert(queue.GetCount() == 0 && queue.GetQueuedBytes() == 0);
+
+    // A moved copy can still be cancelled by its id.
+    const u64 moved = queue.Queue(a, 0, MakeBytes(10, 0));
+    queue.Move(a, b);
+    assert(queue.Cancel(moved));
+    assert(queue.GetCount() == 0 && queue.GetQueuedBytes() == 0);
 }
 
 int main()

@@ -76,6 +76,11 @@ public:
     // Cancels every copy into the buffer, as when it goes.
     void CancelAll(RHI::GPUBuffer* buffer);
 
+    // Makes every copy into the buffer a copy into the other one, at the same offset and with the
+    // same id, as when a buffer is moved into a larger one. They keep their order among the copies
+    // into the other one by their ids, which is the order they were queued in.
+    void Move(RHI::GPUBuffer* from, RHI::GPUBuffer* to);
+
     void Clear();
 
     size_t GetCount() const { return owners.size(); }

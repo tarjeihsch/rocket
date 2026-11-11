@@ -1,6 +1,7 @@
 #include "FrameQueues.h"
 
 #include <algorithm>
+#include <iterator>
 
 #include <Assertion.h>
 
@@ -124,6 +125,37 @@ void BufferUploadQueue::CancelAll(RHI::GPUBuffer* buffer)
     }
 
     queues.erase(entry);
+}
+
+void BufferUploadQueue::Move(RHI::GPUBuffer* from, RHI::GPUBuffer* to)
+{
+    const auto entry = queues.find(from);
+
+    if (from == to || entry == queues.end())
+    {
+        return;
+    }
+
+    std::deque<Upload> moved = std::move(entry->second);
+    queues.erase(entry);
+
+    for (Upload& upload : moved)
+    {
+        upload.buffer = to;
+        owners[upload.id] = to;
+    }
+
+    std::deque<Upload>& queue = queues[to];
+    std::deque<Upload> merged;
+
+    std::merge(std::make_move_iterator(queue.begin()), std::make_move_iterator(queue.end()),
+        std::make_move_iterator(moved.begin()), std::make_move_iterator(moved.end()),
+        std::back_inserter(merged), [](const Upload& a, const Upload& b)
+    {
+        return a.id < b.id;
+    });
+
+    queue = std::move(merged);
 }
 
 void BufferUploadQueue::Clear()
