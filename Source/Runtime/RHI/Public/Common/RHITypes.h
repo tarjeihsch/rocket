@@ -84,6 +84,9 @@ namespace RHI
         ComputeShaderWrite,
         ComputeShaderReadWrite,
         IndirectArgument,
+
+        // Read as the indices of an indexed draw.
+        IndexRead,
         TransferSrc,
         TransferDst,
         AccelerationStructureBuild,

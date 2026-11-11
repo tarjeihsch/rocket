@@ -225,7 +225,8 @@ namespace RHI
             case GPUAccessType::ComputeShaderWrite:
             case GPUAccessType::ComputeShaderReadWrite: return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
             case GPUAccessType::IndirectArgument:       return D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
-            case GPUAccessType::TransferSrc:            return D3D12_RESOURCE_STATE_COPY_SOURCE;
+            case GPUAccessType::IndexRead:              return D3D12_RESOURCE_STATE_INDEX_BUFFER;
+            case GPUAccessType::TransferSrc:           return D3D12_RESOURCE_STATE_COPY_SOURCE;
             case GPUAccessType::TransferDst:            return D3D12_RESOURCE_STATE_COPY_DEST;
             default: throw std::invalid_argument("Unsupported D3D12 buffer access");
         }

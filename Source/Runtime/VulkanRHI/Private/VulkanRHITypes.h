@@ -103,6 +103,11 @@ namespace RHI
             access = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
             break;
 
+        case GPUAccessType::IndexRead:
+            stage = VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT;
+            access = VK_ACCESS_2_INDEX_READ_BIT;
+            break;
+
         case GPUAccessType::TransferSrc:
             stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
             access = VK_ACCESS_2_TRANSFER_READ_BIT;
