@@ -115,65 +115,6 @@ namespace
         std::vector<u32> free;
     };
 
-    class RangeAllocator
-    {
-    public:
-        explicit RangeAllocator(u32 capacity)
-        {
-            free.push_back({ 0, capacity });
-        }
-
-        u32 Allocate(u32 count)
-        {
-            for (Range& range : free)
-            {
-                if (range.count >= count)
-                {
-                    const u32 offset = range.offset;
-
-                    range.offset += count;
-                    range.count -= count;
-
-                    return offset;
-                }
-            }
-
-            return InvalidResourceIndex;
-        }
-
-        void Free(u32 offset, u32 count)
-        {
-            auto next = std::find_if(free.begin(), free.end(), [offset](const Range& range)
-            {
-                return range.offset > offset;
-            });
-
-            next = free.insert(next, { offset, count });
-
-            const auto following = next + 1;
-            if (following != free.end() && next->offset + next->count == following->offset)
-            {
-                next->count += following->count;
-                next = free.erase(following) - 1;
-            }
-
-            if (next != free.begin() && (next - 1)->offset + (next - 1)->count == next->offset)
-            {
-                (next - 1)->count += next->count;
-                free.erase(next);
-            }
-        }
-
-    private:
-        struct Range
-        {
-            u32 offset;
-            u32 count;
-        };
-
-        std::vector<Range> free;
-    };
-
     struct DescriptorRegistry
     {
         DescriptorAllocator persistent_textures{ 0, PersistentTextureCount, TextureSlotStride };
@@ -295,22 +236,6 @@ namespace
         bool polling = false;
     };
 
-    struct GeometryPool
-    {
-        std::unique_ptr<RHI::GPUBuffer> vertex_buffer;
-        std::unique_ptr<RHI::GPUBuffer> index_buffer;
-
-        RangeAllocator vertices{ VertexPoolCapacity };
-        RangeAllocator indices{ IndexPoolCapacity };
-
-        u32 vertex_capacity = VertexPoolCapacity;
-        u32 index_capacity = IndexPoolCapacity;
-
-        // Signals the copy into a grown buffer, which the next frame waits for.
-        std::unique_ptr<RHI::GPUFence> fence;
-        u64 fence_value = 0;
-    };
-
     // The copies queued into buffers, and the bytes of each frame they are copied from, which
     // the frame takes from the start of its own staging buffer. The staging buffers are made by
     // the first frame that copies, and stay mapped.
@@ -327,43 +252,10 @@ namespace
     MemoryPools s_memory_pools;
     FrameUpload s_frame_upload;
     UploadQueue s_upload_queue;
-    GeometryPool s_geometry_pool;
+    BufferPool<Vertex> s_vertex_pool;
+    BufferPool<u32> s_index_pool;
     BufferUploadState s_buffer_uploads;
     DeferredReleaseQueue s_deferred_releases;
-
-    // Moves a geometry buffer into a new one with room for the count past its
-    // capacity, which grows it by half at least. The GPU is idle first, so nothing
-    // reads or writes the buffer meanwhile, and the next frame waits for the copy.
-    // Frames and uploads find the new buffer, as they look it up as they record.
-    void GrowGeometryBuffer(std::unique_ptr<RHI::GPUBuffer>& buffer, RangeAllocator& ranges, u32& capacity, u32 count, u64 stride, RHI::GPUBufferDesc desc, const char* debug_name)
-    {
-        const u32 grown_capacity = Math::Max(capacity + capacity / 2, capacity + count);
-
-        RHI::GetRHI()->WaitIdle();
-
-        desc.size = static_cast<u64>(grown_capacity) * stride;
-        desc.pool = s_memory_pools.geometry.get();
-
-        std::unique_ptr<RHI::GPUBuffer> grown(RHI::GetRHI()->CreateBuffer(desc));
-        grown->SetDebugName(debug_name);
-
-        std::unique_ptr<RHI::GPUCommandList> command_list(RHI::GetRHI()->CreateCommandList({ RHI::GPUQueueFlag::Transfer }));
-        command_list->Begin();
-        command_list->CopyBufferToBuffer(buffer.get(), grown.get(), static_cast<u64>(capacity) * stride, 0, 0);
-        command_list->End();
-
-        const u64 value = ++s_geometry_pool.fence_value;
-        RHI::GetRHI()->Submit(command_list.get(), s_geometry_pool.fence.get(), value);
-        s_geometry_pool.fence->Wait(value);
-        RHI::GetRHI()->Wait(RHI::GPUQueueFlag::Graphics, s_geometry_pool.fence.get(), value);
-
-        buffer = std::move(grown);
-        ranges.Free(capacity, grown_capacity - capacity);
-
-        Log::Printf("[Graphics] %s grew from %u to %u\n", debug_name, capacity, grown_capacity);
-
-        capacity = grown_capacity;
-    }
 
     struct FrameState
     {
@@ -578,13 +470,13 @@ namespace
         for (const Submesh& submesh : model.submeshes)
         {
             RHI::GPUAccelerationStructureTriangles triangles;
-            triangles.vertex_buffer = s_geometry_pool.vertex_buffer.get();
-            triangles.vertex_offset = static_cast<u64>(model.vertex_offset) * sizeof(Vertex);
+            triangles.vertex_buffer = s_vertex_pool.GetBuffer();
+            triangles.vertex_offset = model.vertices.offset * sizeof(Vertex);
             triangles.vertex_format = RHI::GPUFormat::RGB32_FLOAT;
             triangles.vertex_stride = sizeof(Vertex);
-            triangles.vertex_count = model.vertex_count;
-            triangles.index_buffer = s_geometry_pool.index_buffer.get();
-            triangles.index_offset = static_cast<u64>(model.first_index + submesh.first_index) * sizeof(u32);
+            triangles.vertex_count = static_cast<u32>(model.vertices.size);
+            triangles.index_buffer = s_index_pool.GetBuffer();
+            triangles.index_offset = (model.indices.offset + submesh.first_index) * sizeof(u32);
             triangles.index_count = submesh.index_count;
 
             builder->AddTriangles(triangles);
@@ -2148,7 +2040,7 @@ void RenderGraph::Execute()
                     // The GPU sizes indirect draws, so only their call is counted here.
                     ADD_COUNTER_STAT(BatchDrawCalls, 1);
 
-                    const RHI::GPUBuffer* index_buffer = command.index_buffer != nullptr ? command.index_buffer : s_geometry_pool.index_buffer.get();
+                    const RHI::GPUBuffer* index_buffer = command.index_buffer != nullptr ? command.index_buffer : s_index_pool.GetBuffer();
 
                     if (index_buffer != bound_index_buffer)
                     {
@@ -2722,26 +2614,8 @@ const Texture2D* FindTexture(u64 key)
 static Task<void> LoadModel(u64 key, const Mesh& mesh, const BulkReader& bulk)
 {
     Model model;
-    model.vertex_count = mesh.vertex_count;
-    model.index_count = mesh.index_count;
-    model.vertex_offset = s_geometry_pool.vertices.Allocate(model.vertex_count);
-
-    if (model.vertex_offset == InvalidResourceIndex)
-    {
-        GrowGeometryBuffer(s_geometry_pool.vertex_buffer, s_geometry_pool.vertices, s_geometry_pool.vertex_capacity, model.vertex_count, sizeof(Vertex),
-            RHI::GPUBufferDesc::DefaultBuffer(0, RHI::GPUBufferFlag::Storage), "Vertex Pool");
-        model.vertex_offset = s_geometry_pool.vertices.Allocate(model.vertex_count);
-    }
-
-    model.first_index = s_geometry_pool.indices.Allocate(model.index_count);
-
-    if (model.first_index == InvalidResourceIndex)
-    {
-        GrowGeometryBuffer(s_geometry_pool.index_buffer, s_geometry_pool.indices, s_geometry_pool.index_capacity, model.index_count, sizeof(u32),
-            RHI::GPUBufferDesc::IndexBuffer(0), "Index Pool");
-        model.first_index = s_geometry_pool.indices.Allocate(model.index_count);
-    }
-
+    model.vertices = s_vertex_pool.Allocate(mesh.vertex_count);
+    model.indices = s_index_pool.Allocate(mesh.index_count);
     model.aabb = mesh.aabb;
     model.submeshes = mesh.submeshes;
 
@@ -2749,8 +2623,6 @@ static Task<void> LoadModel(u64 key, const Mesh& mesh, const BulkReader& bulk)
     {
         model.materials.push_back(slot.material);
     }
-
-    ensure(model.vertex_offset != InvalidResourceIndex && model.first_index != InvalidResourceIndex);
 
     const u64 vertex_size = static_cast<u64>(mesh.vertex_count) * sizeof(Vertex);
     const u64 index_size = static_cast<u64>(mesh.index_count) * sizeof(u32);
@@ -2762,8 +2634,8 @@ static Task<void> LoadModel(u64 key, const Mesh& mesh, const BulkReader& bulk)
     // The pools are shared by both queues, so the copies need no handover. The
     // frame waiting for the fence is what orders its draws after them.
     RHI::GPUCommandList* command_list = co_await RecordUpload{ *upload };
-    command_list->CopyBufferToBuffer(s_upload_queue.ring_buffer.get(), s_geometry_pool.vertex_buffer.get(), vertex_size, upload->offset, static_cast<u64>(model.vertex_offset) * sizeof(Vertex));
-    command_list->CopyBufferToBuffer(s_upload_queue.ring_buffer.get(), s_geometry_pool.index_buffer.get(), index_size, upload->offset + vertex_size, static_cast<u64>(model.first_index) * sizeof(u32));
+    command_list->CopyBufferToBuffer(s_upload_queue.ring_buffer.get(), s_vertex_pool.GetBuffer(), vertex_size, upload->offset, model.vertices.offset * sizeof(Vertex));
+    command_list->CopyBufferToBuffer(s_upload_queue.ring_buffer.get(), s_index_pool.GetBuffer(), index_size, upload->offset + vertex_size, model.indices.offset * sizeof(u32));
 
     co_await WaitForUpload{ upload->value };
 
@@ -2796,20 +2668,135 @@ void UnloadModel(u64 key)
     s_acceleration_structures.bottom_levels.erase(key);
     std::erase(s_acceleration_structures.pending, key);
 
-    s_geometry_pool.vertices.Free(existing->second.vertex_offset, existing->second.vertex_count);
-    s_geometry_pool.indices.Free(existing->second.first_index, existing->second.index_count);
+    s_vertex_pool.Free(existing->second.vertices);
+    s_index_pool.Free(existing->second.indices);
 
     s_models.erase(existing);
 }
 
 u64 GetIndexPoolAddress()
 {
-    return s_geometry_pool.index_buffer->GetVirtualAddress();
+    return s_index_pool.GetBuffer()->GetVirtualAddress();
 }
 
 u64 GetVertexPoolAddress()
 {
-    return s_geometry_pool.vertex_buffer->GetVirtualAddress();
+    return s_vertex_pool.GetBuffer()->GetVirtualAddress();
+}
+
+void BufferPoolBase::Initialize(u64 item_stride, u64 capacity, const RHI::GPUBufferDesc& buffer_desc, std::string_view debug_name)
+{
+    ensure(buffer == nullptr, "The buffer pool %s is initialized already", name.c_str());
+    ensure(item_stride > 0 && capacity > 0, "A buffer pool of %llu items of %llu bytes",
+        static_cast<unsigned long long>(capacity), static_cast<unsigned long long>(item_stride));
+
+    stride = item_stride;
+    desc = buffer_desc;
+    desc.size = capacity * stride;
+    name = debug_name;
+
+    buffer.reset(RHI::GetRHI()->CreateBuffer(desc));
+    buffer->SetDebugName(name.c_str());
+    blocks = BlockAllocator(capacity);
+}
+
+BlockAllocator::Block BufferPoolBase::Allocate(u64 count)
+{
+    BlockAllocator::Block block;
+
+    if (count == 0 || buffer == nullptr)
+    {
+        return block;
+    }
+
+    if (!blocks.Allocate(count, block))
+    {
+        Grow(count);
+        blocks.Allocate(count, block);
+    }
+
+    ensure(block.IsValid(), "The buffer pool %s has no room for %llu items", name.c_str(), static_cast<unsigned long long>(count));
+    return block;
+}
+
+void BufferPoolBase::Free(const BlockAllocator::Block& block)
+{
+    if (block.IsValid())
+    {
+        blocks.Free(block);
+    }
+}
+
+u64 BufferPoolBase::QueueUpload(const BlockAllocator::Block& block, u64 first, std::span<const u8> bytes)
+{
+    const bool fits = block.IsValid() && bytes.size() % stride == 0 && first + bytes.size() / stride <= block.size;
+
+    ensure(fits, "A copy of %llu bytes from item %llu of a block of %llu items of %s",
+        static_cast<unsigned long long>(bytes.size()), static_cast<unsigned long long>(first), static_cast<unsigned long long>(block.size), name.c_str());
+
+    if (!fits)
+    {
+        return 0;
+    }
+
+    return QueueBufferUpload(buffer.get(), (block.offset + first) * stride, bytes);
+}
+
+void BufferPoolBase::Reset()
+{
+    if (buffer != nullptr)
+    {
+        s_buffer_uploads.queue.CancelAll(buffer.get());
+    }
+
+    buffer.reset();
+    fence.reset();
+    fence_value = 0;
+    blocks = BlockAllocator();
+    desc = RHI::GPUBufferDesc();
+    name.clear();
+    stride = 0;
+}
+
+// The GPU is idle first, so nothing reads or writes the buffer meanwhile, and the graphics queue
+// waits for the copy into the new one.
+void BufferPoolBase::Grow(u64 count)
+{
+    const u64 capacity = blocks.GetCapacity();
+    const u64 grown_capacity = (std::max)(capacity + capacity / 2, capacity + count);
+
+    RHI::GetRHI()->WaitIdle();
+
+    RHI::GPUBufferDesc grown_desc = desc;
+    grown_desc.size = grown_capacity * stride;
+
+    std::unique_ptr<RHI::GPUBuffer> grown(RHI::GetRHI()->CreateBuffer(grown_desc));
+    grown->SetDebugName(name.c_str());
+
+    if (fence == nullptr)
+    {
+        fence.reset(RHI::GetRHI()->CreateFence());
+        fence->SetDebugName((name + " Fence").c_str());
+    }
+
+    std::unique_ptr<RHI::GPUCommandList> command_list(RHI::GetRHI()->CreateCommandList({ RHI::GPUQueueFlag::Transfer }));
+    command_list->Begin();
+    command_list->CopyBufferToBuffer(buffer.get(), grown.get(), capacity * stride, 0, 0);
+    command_list->End();
+
+    const u64 value = ++fence_value;
+    RHI::GetRHI()->Submit(command_list.get(), fence.get(), value);
+    fence->Wait(value);
+    RHI::GetRHI()->Wait(RHI::GPUQueueFlag::Graphics, fence.get(), value);
+
+    // The copies not made yet land in the new buffer, after the copy of the old one.
+    s_buffer_uploads.queue.Move(buffer.get(), grown.get());
+
+    buffer = std::move(grown);
+    desc = grown_desc;
+    blocks.Grow(grown_capacity);
+
+    Log::Printf("[Graphics] %s grew from %llu to %llu\n", name.c_str(), static_cast<unsigned long long>(capacity), static_cast<unsigned long long>(grown_capacity));
 }
 
 void ShutdownGraphics()
@@ -2859,7 +2846,8 @@ void ShutdownGraphics()
     s_frame = FrameState();
     s_upload_queue = UploadQueue();
     s_pipeline_cache = PipelineCache();
-    s_geometry_pool = GeometryPool();
+    s_vertex_pool.Reset();
+    s_index_pool.Reset();
 
     // Every resource in the pools is gone by now, which they have to be first.
     s_memory_pools = MemoryPools();
@@ -2979,20 +2967,13 @@ public:
             s_frame_upload.fence->SetDebugName("Frame Upload Fence");
         }
 
-        RHI::GPUBufferDesc vertex_buffer_desc = RHI::GPUBufferDesc::DefaultBuffer(static_cast<u64>(VertexPoolCapacity) * sizeof(Vertex), RHI::GPUBufferFlag::Storage);
+        RHI::GPUBufferDesc vertex_buffer_desc = RHI::GPUBufferDesc::DefaultBuffer(0, RHI::GPUBufferFlag::Storage);
         vertex_buffer_desc.pool = s_memory_pools.geometry.get();
+        s_vertex_pool.Initialize(VertexPoolCapacity, vertex_buffer_desc, "Vertex Pool");
 
-        s_geometry_pool.vertex_buffer.reset(RHI::GetRHI()->CreateBuffer(vertex_buffer_desc));
-        s_geometry_pool.vertex_buffer->SetDebugName("Vertex Pool");
-
-        RHI::GPUBufferDesc index_buffer_desc = RHI::GPUBufferDesc::IndexBuffer(static_cast<u64>(IndexPoolCapacity) * sizeof(u32));
+        RHI::GPUBufferDesc index_buffer_desc = RHI::GPUBufferDesc::IndexBuffer(0);
         index_buffer_desc.pool = s_memory_pools.geometry.get();
-
-        s_geometry_pool.index_buffer.reset(RHI::GetRHI()->CreateBuffer(index_buffer_desc));
-        s_geometry_pool.index_buffer->SetDebugName("Index Pool");
-
-        s_geometry_pool.fence.reset(RHI::GetRHI()->CreateFence());
-        s_geometry_pool.fence->SetDebugName("Geometry Pool Fence");
+        s_index_pool.Initialize(IndexPoolCapacity, index_buffer_desc, "Index Pool");
 
         RHI::GPUBufferDesc ring_buffer_desc = RHI::GPUBufferDesc::UploadBuffer(UploadRingCapacity);
         ring_buffer_desc.pool = s_memory_pools.upload.get();

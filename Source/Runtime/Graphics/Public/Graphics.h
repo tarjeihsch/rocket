@@ -3,11 +3,14 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include <Delegate.h>
 #include <Hash.h>
+#include <Utils/BlockAllocator.h>
 
 #include "GraphicsTypes.h"
 
@@ -217,6 +220,81 @@ void CancelBufferUploads(RHI::GPUBuffer* buffer);
 // do those after them. The passes added after it see what it copied. Adds the ids of the copies
 // it makes to copied, and adds no pass when it makes none.
 void AddBufferUploadPass(BufferHandle buffer, u64 budget, std::vector<u64>& copied);
+
+// A GPU buffer of items of one size, handed out in blocks of items. When a block does not fit, the
+// buffer is moved into one larger by half at least, with the GPU idle. Every block stays where it
+// was, and the copies queued into the buffer go to the new one, but the buffer and its address are
+// not the same any more, so a frame looks them up as it records. BufferPool is the typed face of
+// it. Call it on the thread that runs the frames.
+class BufferPoolBase
+{
+public:
+    BufferPoolBase() = default;
+
+    BufferPoolBase(const BufferPoolBase&) = delete;
+    BufferPoolBase& operator=(const BufferPoolBase&) = delete;
+
+    // A block of count items, which grows the buffer when no free place holds them. An empty
+    // block for no items, or before Initialize.
+    BlockAllocator::Block Allocate(u64 count);
+
+    // Gives the block back at once, so it must be that no frame the GPU may still be drawing reads
+    // it: free it from DeferRelease, or with the GPU idle. An empty block is left as it is.
+    void Free(const BlockAllocator::Block& block);
+
+    // Destroys the buffer, with the copies queued into it, and gives back every block, which
+    // leaves the pool as it was before Initialize.
+    void Reset();
+
+    RHI::GPUBuffer* GetBuffer() const { return buffer.get(); }
+
+    // In items.
+    u64 GetCapacity() const { return blocks.GetCapacity(); }
+    u64 GetUsedCount() const { return blocks.GetUsedSize(); }
+
+protected:
+    // Creates the buffer, of capacity items of stride bytes, from the description but its size,
+    // which a grown buffer is created from too.
+    void Initialize(u64 stride, u64 capacity, const RHI::GPUBufferDesc& desc, std::string_view name);
+
+    // Queues a copy of the bytes into the block from its first item, as QueueBufferUpload does.
+    u64 QueueUpload(const BlockAllocator::Block& block, u64 first, std::span<const u8> bytes);
+
+private:
+    // Moves the buffer into a new one with room for count more items.
+    void Grow(u64 count);
+
+    std::unique_ptr<RHI::GPUBuffer> buffer;
+    BlockAllocator blocks;
+    RHI::GPUBufferDesc desc;
+    std::string name;
+    u64 stride = 0;
+
+    // Signals the copy into a grown buffer, which the graphics queue waits for.
+    std::unique_ptr<RHI::GPUFence> fence;
+    u64 fence_value = 0;
+};
+
+template <typename T>
+class BufferPool final : public BufferPoolBase
+{
+public:
+    static_assert(std::is_trivially_copyable_v<T>);
+
+    // Room for capacity items at first. The description gives the buffer all but its size.
+    void Initialize(u64 capacity, const RHI::GPUBufferDesc& buffer_desc, std::string_view debug_name)
+    {
+        BufferPoolBase::Initialize(sizeof(T), capacity, buffer_desc, debug_name);
+    }
+
+    // Queues a copy of the items into the block, from its first item on, which a frame makes once
+    // its AddBufferUploadPass for the buffer has room for it. Returns the id of the copy, which
+    // CancelBufferUpload takes, or 0 when it is larger than BufferUploadFrameCapacity.
+    u64 Upload(const BlockAllocator::Block& block, std::span<const T> items, u64 first = 0)
+    {
+        return QueueUpload(block, first, std::span<const u8>(reinterpret_cast<const u8*>(items.data()), items.size_bytes()));
+    }
+};
 
 // A texture the GPU copied for the CPU, with its rows packed tightly. The pixels
 // stay valid until the next BeginFrame.

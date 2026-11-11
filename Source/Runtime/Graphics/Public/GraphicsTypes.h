@@ -12,6 +12,7 @@
 #include <Jobs/Task.h>
 #include <CoreTypes.h>
 #include <Color.h>
+#include <Utils/BlockAllocator.h>
 
 inline constexpr u32 InvalidResourceIndex = 0xFFFFFFFFu;
 inline constexpr u32 MaxUserBufferEntries = 16;
@@ -566,11 +567,9 @@ struct Mesh
  */
 struct Model
 {
-    u32 vertex_offset = 0;
-    u32 vertex_count = 0;
-
-    u32 first_index = 0;
-    u32 index_count = 0;
+    // Its vertices and indices in the pools: the offset is the first one, the size how many.
+    BlockAllocator::Block vertices;
+    BlockAllocator::Block indices;
 
     AABB aabb;
 
