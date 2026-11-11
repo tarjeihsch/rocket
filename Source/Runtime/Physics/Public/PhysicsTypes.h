@@ -14,6 +14,36 @@ namespace Physics
         Dynamic
     };
 
+    // What a shape is and what a query traces, in one list, as Unreal's ECollisionChannel. A shape has one
+    // channel as its object type. A ray traces along one channel. Games name their own channels from
+    // GameTraceChannel1 on, up to MaxCollisionChannels in all.
+    enum class CollisionChannel : u8
+    {
+        WorldStatic,
+        WorldDynamic,
+        Pawn,
+        Visibility,
+        Camera,
+        PhysicsBody,
+        GameTraceChannel1,
+    };
+
+    constexpr u32 MaxCollisionChannels = 64;
+
+    constexpr u64 ChannelBit(CollisionChannel channel)
+    {
+        return 1ull << static_cast<u32>(channel);
+    }
+
+    // How a shape takes part in collision: its object type, and the channels it blocks (one bit each, from
+    // ChannelBit). Two shapes collide when each blocks the other's object type. A ray hits a shape that
+    // blocks the ray's channel. The default is Unreal's BlockAll.
+    struct CollisionProfile
+    {
+        CollisionChannel object_type = CollisionChannel::WorldStatic;
+        u64 blocks = ~0ull;
+    };
+
     // Names a body in the physics world. It is a plain ID, so it can live in a
     // component, but unlike an asset ID it only exists once the body is created.
     struct RigidbodyHandle
@@ -35,17 +65,10 @@ namespace Physics
         }
     };
 
-    struct RigidbodyDesc
+    // A triangle of a submesh, counter-clockwise seen from outside.
+    struct Triangle
     {
-        BodyType type = BodyType::Dynamic;
-        Vector3 position = Vector3::ZeroVector();
-        Quaternion rotation = Quaternion::Identity();
-        Vector3 half_extent = Vector3::OneVector();
-
-        // Where the box is centered, in the space of the body.
-        Vector3 center = Vector3::ZeroVector();
-        float density = 1.0f;
-        u64 user_data = 0;
+        Vector3 vertices[3];
     };
 
     // What a ray cast found. Nothing else is valid when hit is false.

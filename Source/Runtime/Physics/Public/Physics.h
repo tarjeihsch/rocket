@@ -1,6 +1,7 @@
 #pragma once
 
 #include <span>
+#include <vector>
 
 #include <PhysicsTypes.h>
 
@@ -23,13 +24,23 @@ namespace Physics
     // from 0 to 1.
     float GetInterpolationAlpha();
 
-    RigidbodyHandle CreateBody(const RigidbodyDesc& desc);
+    // A body with no shapes, at the pose. The user data comes back in its move events.
+    RigidbodyHandle CreateBody(BodyType type, const BodyPose& pose, u64 user_data);
     void DestroyBody(RigidbodyHandle body);
-
-    // Replaces the box of the body, which keeps its velocity, and updates its
-    // mass to the new box.
-    void SetBox(RigidbodyHandle body, const Vector3& half_extent, const Vector3& center);
     bool IsValid(RigidbodyHandle body);
+
+    // The user data the body was created with.
+    u64 GetUserData(RigidbodyHandle body);
+
+    // Gives the body the submesh that has the key, made of the triangles in the space of the body times
+    // the scale, colliding as the profile says. It replaces the one the body had, and no triangles take it
+    // away. Returns false when the submesh cannot be made, which keeps the old one. Only a static body
+    // collides with a submesh.
+    bool UploadSubmesh(RigidbodyHandle body, u64 key, std::span<const Triangle> triangles, const Vector3& scale, const CollisionProfile& profile = {});
+
+    // The triangles of the body's submeshes as they collide, in the world, which it clears first. For
+    // drawing what a body is to the physics.
+    void GetTriangles(RigidbodyHandle body, std::vector<Triangle>& triangles);
 
     // Moves the body without simulating the way there, and wakes it.
     void Teleport(RigidbodyHandle body, const Vector3& position, const Quaternion& rotation);
@@ -48,9 +59,9 @@ namespace Physics
 
     float GetMass(RigidbodyHandle body);
 
-    // Casts a ray along the unit direction and returns the closest body it meets
-    // within max_distance.
-    RayCastHit RayCast(const Vector3& origin, const Vector3& direction, float max_distance);
+    // Casts a ray along the unit direction and returns the closest body within max_distance with a shape
+    // that blocks the channel, as Unreal's LineTraceSingleByChannel.
+    RayCastHit RayCast(const Vector3& origin, const Vector3& direction, float max_distance, CollisionChannel channel);
 
     bool IsAwake(RigidbodyHandle body);
     void SetAwake(RigidbodyHandle body, bool awake);
