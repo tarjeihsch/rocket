@@ -32,10 +32,13 @@ namespace Physics
     // The user data the body was created with.
     u64 GetUserData(RigidbodyHandle body);
 
+    // Set before the body's submeshes are uploaded, which take their form from the type.
+    void SetBodyType(RigidbodyHandle body, BodyType type);
+
     // Gives the body the submesh that has the key, made of the triangles in the space of the body times
     // the scale, colliding as the profile says. It replaces the one the body had, and no triangles take it
-    // away. Returns false when the submesh cannot be made, which keeps the old one. Only a static body
-    // collides with a submesh.
+    // away. Returns false when the submesh cannot be made, which keeps the old one. A static body collides
+    // with the triangles, and any other body with their convex hull.
     bool UploadSubmesh(RigidbodyHandle body, u64 key, std::span<const Triangle> triangles, const Vector3& scale, const CollisionProfile& profile = {});
 
     // The triangles of the body's submeshes as they collide, in the world, which it clears first. For

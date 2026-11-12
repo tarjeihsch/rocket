@@ -1,13 +1,16 @@
 #include "Physics.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <format>
 #include <numeric>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <box3d/box3d.h>
 
+#include <Assertion.h>
 #include <Module.h>
 #include <Stats.h>
 #include <TickScheduler.h>
@@ -210,7 +213,85 @@ namespace Physics
         return filter;
     }
 
-    // A submesh is a mesh shape whose user data is its key.
+    void SetBodyType(RigidbodyHandle body, BodyType type)
+    {
+        const b3BodyId id = UnpackBodyId(body.id);
+        ensure(b3Body_GetShapeCount(id) == 0 || b3Body_GetType(id) == ToB3BodyType(type), "The type of a body is set before its submeshes");
+
+        b3Body_SetType(id, ToB3BodyType(type));
+    }
+
+    static void SetFilter(b3ShapeId shape, const b3Filter& filter)
+    {
+        // Setting a filter costs almost as much as a new shape, so only one that changed is set.
+        const b3Filter old_filter = b3Shape_GetFilter(shape);
+
+        if (old_filter.categoryBits != filter.categoryBits || old_filter.maskBits != filter.maskBits)
+        {
+            b3Shape_SetFilter(shape, filter, true);
+        }
+    }
+
+    // A mesh shape holds on to its mesh, which is freed after it.
+    static void DestroySubmesh(b3ShapeId shape)
+    {
+        const b3MeshData* const mesh = b3Shape_GetType(shape) == b3_meshShape ? b3Shape_GetMesh(shape).data : nullptr;
+        b3DestroyShape(shape, true);
+
+        if (mesh != nullptr)
+        {
+            b3DestroyMesh(const_cast<b3MeshData*>(mesh));
+        }
+    }
+
+    static bool UploadHull(b3BodyId id, b3ShapeId existing, u64 key, std::span<const Triangle> triangles, const Vector3& scale, const b3Filter& filter)
+    {
+        std::vector<b3Vec3> points;
+        points.reserve(triangles.size() * 3);
+
+        for (const Triangle& triangle : triangles)
+        {
+            for (const Vector3& corner : triangle.vertices)
+            {
+                points.push_back({ corner.x * scale.x, corner.y * scale.y, corner.z * scale.z });
+            }
+        }
+
+        const auto as_tuple = [](const b3Vec3& point) { return std::tie(point.x, point.y, point.z); };
+        std::ranges::sort(points, {}, as_tuple);
+        points.erase(std::ranges::unique(points, {}, as_tuple).begin(), points.end());
+
+        b3HullData* const hull = b3CreateHull(points.data(), static_cast<int>(points.size()), B3_MAX_HULL_VERTICES);
+
+        if (hull == nullptr)
+        {
+            return false;
+        }
+
+        if (B3_IS_NON_NULL(existing) && b3Shape_GetType(existing) == b3_hullShape)
+        {
+            b3Shape_SetHull(existing, hull);
+            SetFilter(existing, filter);
+            b3Body_ApplyMassFromShapes(id);
+        }
+        else
+        {
+            if (B3_IS_NON_NULL(existing))
+            {
+                DestroySubmesh(existing);
+            }
+
+            b3ShapeDef shape_def = b3DefaultShapeDef();
+            shape_def.userData = ToUserData(key);
+            shape_def.filter = filter;
+            b3CreateHullShape(id, &shape_def, hull);
+        }
+
+        b3DestroyHull(hull);
+        return true;
+    }
+
+    // A submesh is a shape whose user data is its key.
     bool UploadSubmesh(RigidbodyHandle body, u64 key, std::span<const Triangle> triangles, const Vector3& scale, const CollisionProfile& profile)
     {
         const b3BodyId id = UnpackBodyId(body.id);
@@ -218,25 +299,37 @@ namespace Physics
 
         for (const b3ShapeId shape : GetShapes(id))
         {
-            if (b3Shape_GetType(shape) == b3_meshShape && b3Shape_GetUserData(shape) == ToUserData(key))
+            if (b3Shape_GetUserData(shape) == ToUserData(key))
             {
                 existing = shape;
                 break;
             }
         }
 
-        const b3MeshData* const old_mesh = B3_IS_NON_NULL(existing) ? b3Shape_GetMesh(existing).data : nullptr;
-
         if (triangles.empty())
         {
-            if (old_mesh != nullptr)
+            if (B3_IS_NON_NULL(existing))
             {
-                b3DestroyShape(existing, false);
-                b3DestroyMesh(const_cast<b3MeshData*>(old_mesh));
+                DestroySubmesh(existing);
             }
 
             return true;
         }
+
+        const b3Filter filter = ToB3Filter(profile);
+
+        if (b3Body_GetType(id) != b3_staticBody)
+        {
+            return UploadHull(id, existing, key, triangles, scale, filter);
+        }
+
+        if (B3_IS_NON_NULL(existing) && b3Shape_GetType(existing) != b3_meshShape)
+        {
+            DestroySubmesh(existing);
+            existing = b3_nullShapeId;
+        }
+
+        const b3MeshData* const old_mesh = B3_IS_NON_NULL(existing) ? b3Shape_GetMesh(existing).data : nullptr;
 
         // Each corner is a vertex of its own until the weld joins them.
         std::vector<int32_t> indices(triangles.size() * 3);
@@ -260,20 +353,11 @@ namespace Physics
             return false;
         }
 
-        const b3Filter filter = ToB3Filter(profile);
-
         if (old_mesh != nullptr)
         {
             b3Shape_SetMesh(existing, mesh, ToB3Vec3(scale));
             b3DestroyMesh(const_cast<b3MeshData*>(old_mesh));
-
-            // Setting a filter costs almost as much as a new shape, so only one that changed is set.
-            const b3Filter old_filter = b3Shape_GetFilter(existing);
-
-            if (old_filter.categoryBits != filter.categoryBits || old_filter.maskBits != filter.maskBits)
-            {
-                b3Shape_SetFilter(existing, filter, true);
-            }
+            SetFilter(existing, filter);
         }
         else
         {
@@ -286,7 +370,8 @@ namespace Physics
         return true;
     }
 
-    // The welded vertices of each mesh, scaled as the shape scales them, then moved with the body.
+    // The welded vertices of each mesh, scaled as the shape scales them, and each hull face as a fan of
+    // triangles, then moved with the body.
     void GetTriangles(RigidbodyHandle body, std::vector<Triangle>& triangles)
     {
         triangles.clear();
@@ -295,28 +380,48 @@ namespace Physics
         const b3WorldTransform transform = b3Body_GetTransform(id);
         const b3Vec3 position = b3ToVec3(transform.p);
 
+        const auto add_triangle = [&](const b3Vec3& a, const b3Vec3& b, const b3Vec3& c)
+        {
+            Triangle& triangle = triangles.emplace_back();
+            const b3Vec3 corners[3] = { a, b, c };
+
+            for (u32 corner = 0; corner < 3; ++corner)
+            {
+                triangle.vertices[corner] = FromB3Vec3(b3Add(b3RotateVector(transform.q, corners[corner]), position));
+            }
+        };
+
         for (const b3ShapeId shape : GetShapes(id))
         {
-            if (b3Shape_GetType(shape) != b3_meshShape)
+            const b3ShapeType type = b3Shape_GetType(shape);
+
+            if (type == b3_meshShape)
             {
-                continue;
-            }
+                const b3Mesh mesh = b3Shape_GetMesh(shape);
+                const b3Vec3* const vertices = b3GetMeshVertices(mesh.data);
+                const b3MeshTriangle* const mesh_triangles = b3GetMeshTriangles(mesh.data);
 
-            const b3Mesh mesh = b3Shape_GetMesh(shape);
-            const b3Vec3* const vertices = b3GetMeshVertices(mesh.data);
-            const b3MeshTriangle* const mesh_triangles = b3GetMeshTriangles(mesh.data);
-
-            for (int index = 0; index < mesh.data->triangleCount; ++index)
-            {
-                const b3MeshTriangle& corners = mesh_triangles[index];
-                const int32_t vertex_indices[3] = { corners.index1, corners.index2, corners.index3 };
-
-                Triangle& triangle = triangles.emplace_back();
-
-                for (u32 corner = 0; corner < 3; ++corner)
+                for (int index = 0; index < mesh.data->triangleCount; ++index)
                 {
-                    const b3Vec3 local = b3Mul(mesh.scale, vertices[vertex_indices[corner]]);
-                    triangle.vertices[corner] = FromB3Vec3(b3Add(b3RotateVector(transform.q, local), position));
+                    const b3MeshTriangle& corners = mesh_triangles[index];
+                    add_triangle(b3Mul(mesh.scale, vertices[corners.index1]), b3Mul(mesh.scale, vertices[corners.index2]), b3Mul(mesh.scale, vertices[corners.index3]));
+                }
+            }
+            else if (type == b3_hullShape)
+            {
+                const b3HullData* const hull = b3Shape_GetHull(shape);
+                const b3Vec3* const points = b3GetHullPoints(hull);
+                const b3HullHalfEdge* const edges = b3GetHullEdges(hull);
+                const b3HullFace* const faces = b3GetHullFaces(hull);
+
+                for (int face = 0; face < hull->faceCount; ++face)
+                {
+                    const int first = faces[face].edge;
+
+                    for (int edge = edges[first].next; edges[edge].next != first; edge = edges[edge].next)
+                    {
+                        add_triangle(points[edges[first].origin], points[edges[edge].origin], points[edges[edges[edge].next].origin]);
+                    }
                 }
             }
         }
