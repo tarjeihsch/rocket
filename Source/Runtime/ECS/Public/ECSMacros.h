@@ -3,7 +3,7 @@
 // The most actors there can be at once, which sizes the lookup of every component. A
 // cooked level is for this value, so a change to it needs the levels cooked again.
 #ifndef MAX_ACTORS
-#define MAX_ACTORS 10000
+#define MAX_ACTORS 32768
 #endif
 
 // The most component types there can be, which sizes the table that holds them.
