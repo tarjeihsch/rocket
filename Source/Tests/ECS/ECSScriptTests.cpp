@@ -167,7 +167,7 @@ static void CheckActors()
 {
     ResetECS();
 
-    assert(VM::RunString(R"(
+    const std::string source = "local MaxActors = " + std::to_string(MAX_ACTORS) + R"(
 
         local a, b = AddActor(), AddActor()
         assert(a == 0 and b == 1)
@@ -179,15 +179,17 @@ static void CheckActors()
         assert(not IsValidActor(a) and GetActorCount() == 1)
         assert(AddActor() == a)
 
-        for i = 3, 10000 do assert(AddActor() ~= nil) end
+        for i = 3, MaxActors do assert(AddActor() ~= nil) end
         assert(AddActor() == nil)
-        assert(GetActorCount() == 10000)
+        assert(GetActorCount() == MaxActors)
 
         -- The math types of the components are what the engine has.
         local ffi = require('ffi')
         assert(ffi.sizeof('Vector2') == 8 and ffi.sizeof('Vector3') == 12 and ffi.sizeof('Vector4') == 16)
         assert(ffi.sizeof('Quaternion') == 16 and ffi.sizeof('LinearColor') == 16)
-    )", "=actors"));
+    )";
+
+    assert(VM::RunString(source, "=actors"));
 }
 
 // A component is asked for by its name, and only those with members are there.
