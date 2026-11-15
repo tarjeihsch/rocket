@@ -26,7 +26,7 @@ struct lua_State;
 using VMValue = std::variant<bool, double, std::string_view>;
 
 /**
- * A cooked script: the Lua source ScriptEncoder.py wraps in an asset. The VM compiles
+ * A cooked script: the Lua source Cook_WriteScript wraps in an asset. The VM compiles
  * it every time it runs it, and the asset stays as it was cooked.
  */
 struct Script
@@ -34,6 +34,7 @@ struct Script
     // 'SCRP' read as a little-endian u32: the header of a cooked script.
     static constexpr u32 AssetMagic = 0x50524353u;
     static constexpr u32 AssetVersion = 1;
+    static constexpr std::string_view AssetName = "Script";
 
     // The path of the source the script was cooked from, such as Scripts/Main.lua.
     // The errors of the script name it.
@@ -51,6 +52,11 @@ struct Script
     // is cooked again with an error keeps the version already loaded. A script the VM
     // ran is queued to run again with the new version.
     static Task<bool> OnLoaded(AssetId id, const Script& script, const BulkReader& bulk);
+
+    static u64 GetMemorySize(const Script& script)
+    {
+        return sizeof(Script) + script.name.size() + script.source.size();
+    }
 };
 
 using ScriptHandle = AssetHandle<Script>;

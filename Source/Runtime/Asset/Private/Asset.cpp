@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <Assertion.h>
-#include <cstdio>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -10,7 +9,6 @@
 #include <utility>
 
 #include <Utils/DirectoryWatcher.h>
-#include <Utils/File.h>
 #include <Utils/Time.h>
 
 #include <Archive.h>
@@ -20,10 +18,17 @@
 #include <Jobs/JobSystem.h>
 #include <Log.h>
 #include <Module.h>
+#include <Stats.h>
 #include <TickScheduler.h>
 
-// The index of cooked assets ManifestEncoder.py writes next to them.
-static constexpr const char* ManifestPath = ASSET_DIR "Assets.manifest";
+#include "CookSession.h"
+
+DECLARE_STAT_GROUP(Assets, "Assets");
+DECLARE_FLOAT_STAT(LoadedAssets, "Loaded", Assets);
+DECLARE_MEMORY_STAT(AssetMemory, "Memory", Assets);
+DECLARE_COUNTER_STAT(AssetLoads, "Loads", Assets);
+DECLARE_COUNTER_STAT(AssetReloads, "Reloads", Assets);
+DECLARE_FLOAT_STAT(FailingCooks, "Failing Cooks", Assets);
 
 // A cooked file that changed is reloaded once it has been quiet for this long. An
 // encoder writes a file in a burst of changes, and the reload should meet the end of it.
@@ -32,27 +37,18 @@ static constexpr Timespan HotReloadDelay(TICK_MS * 100);
 // Reloads the assets whose cooked files change while the game runs.
 static CVar<bool> CVarHotReload("asset_hot_reload", true);
 
+// Starts the cook tool beside the game, which recooks the assets that change while it runs.
+static CVar<bool> CVarAssetWatch("asset_watch", true);
+
+static std::unique_ptr<CookSession> s_cook_session;
+
+static constexpr AssetId ManifestId = HashName("Assets.manifest");
+
 // Watches the directory the assets were cooked into, from the mount to the shutdown.
 static std::unique_ptr<DirectoryWatcher> s_watcher;
 
 // When each cooked file that changed last changed, by the ID of its asset.
 static std::unordered_map<AssetId, u64> s_changes;
-
-// 'MNFT' read as a little-endian u32.
-static constexpr u32 ManifestMagic = 0x54464E4Du;
-static constexpr u32 ManifestVersion = 1;
-
-struct ManifestRecord
-{
-    AssetId id = InvalidAssetId;
-    std::string path;
-
-    friend Archive& operator<<(Archive& archive, ManifestRecord& record)
-    {
-        archive << record.id << record.path;
-        return archive;
-    }
-};
 
 // Suspends a load until one of its dependencies has finished loading.
 struct WaitForLoad
@@ -92,28 +88,66 @@ static void ReleaseDependencies(std::vector<AssetEntry*>& dependencies)
     dependencies.clear();
 }
 
-// Reads a cooked asset up to the bulk section it ends with, which its type reads
-// on its own. The header gives the size of the section right after the magic and
-// the version. A file cut short reads as a payload that ends early, which the
-// loader refuses.
-static std::vector<u8> LoadHeaderAndPayload(const char* path)
+// The bulk reads of one load, which go to the asset source of the entry's record.
+// It lives as long as the load does.
+class EntryBulkSource final : public IBulkSource
 {
-    std::FILE* file = std::fopen(path, "rb");
-    ensure(file != nullptr, "Failed to load file %s", path);
+public:
+    EntryBulkSource(IAssetSource& source, const AssetRecord& record)
+        : source(source)
+        , record(record)
+    {
+    }
 
-    std::fseek(file, 0, SEEK_END);
-    const u64 file_size = static_cast<u64>(std::ftell(file));
+    bool Read(u64 offset, void* destination, u64 size) const override
+    {
+        return source.Read(record, offset, destination, size);
+    }
+
+private:
+    IAssetSource& source;
+    const AssetRecord& record;
+};
+
+struct CookedFile
+{
+    // The file up to the bulk section it ends with, which its type reads on its own.
+    std::vector<u8> data;
+
+    u64 disk_size = 0;
+};
+
+// The header gives the size of the bulk section right after the magic and the
+// version. A file that is missing or cut short reads as an empty or a payload that
+// ends early, which the loader refuses.
+static CookedFile LoadHeaderAndPayload(IAssetSource& source, const AssetRecord& record)
+{
+    CookedFile file;
+    file.disk_size = source.GetSize(record);
 
     u64 bulk_size = 0;
-    std::fseek(file, static_cast<long>(sizeof(u32) * 2), SEEK_SET);
-    std::fread(&bulk_size, sizeof(bulk_size), 1, file);
 
-    std::vector<u8> data(file_size - std::min<u64>(bulk_size, file_size));
-    std::fseek(file, 0, SEEK_SET);
-    std::fread(data.data(), 1, data.size(), file);
-    std::fclose(file);
+    if (file.disk_size < sizeof(u32) * 2 + sizeof(bulk_size) || !source.Read(record, sizeof(u32) * 2, &bulk_size, sizeof(bulk_size)))
+    {
+        return {};
+    }
 
-    return data;
+    file.data.resize(file.disk_size - std::min<u64>(bulk_size, file.disk_size));
+
+    if (!source.Read(record, 0, file.data.data(), file.data.size()))
+    {
+        return {};
+    }
+
+    return file;
+}
+
+static void RecordLoad(AssetEntry& entry, const void* payload, u64 disk_size, u64 start)
+{
+    ++entry.revision;
+    entry.disk_size = disk_size;
+    entry.memory_size = entry.loader->GetMemorySize(payload);
+    entry.load_time = Clock::GetDelta(start, Clock::GetTicks());
 }
 
 AssetManager& AssetManager::Get()
@@ -162,8 +196,9 @@ void AssetManager::Reload(AssetId id)
         return;
     }
 
-    std::vector<u8> data = LoadHeaderAndPayload(entry->path.c_str());
-    MemoryReader reader(data);
+    const u64 start = Clock::GetTicks();
+    const CookedFile file = LoadHeaderAndPayload(*asset_source, entry->record);
+    MemoryReader reader(file.data);
 
     // The new dependencies are pinned before the old ones are released, so a
     // dependency both versions share stays loaded throughout.
@@ -193,25 +228,60 @@ void AssetManager::Reload(AssetId id)
 
         if (AreLoaded(dependencies))
         {
-            const BulkReader bulk{ entry->path, data.size() };
+            const EntryBulkSource bulk_source(*asset_source, entry->record);
+            const BulkReader bulk{ entry->record.path, file.data.size(), bulk_source };
             payload = RunBlocking(loader->Load(id, reader, bulk), JobLane::Main);
         }
     }
 
     if (payload == nullptr)
     {
-        Log::Error("[Asset] Failed to reload %s, keeping the version already loaded\n", entry->path.c_str());
+        Log::Error("[Asset] Failed to reload %s, keeping the version already loaded\n", entry->record.path.c_str());
         ReleaseDependencies(dependencies);
         ReleaseDependencies(streamed_dependencies);
         return;
     }
 
     entry->payload = payload;
+    RecordLoad(*entry, payload, file.disk_size, start);
 
     ReleaseDependencies(entry->dependencies);
     ReleaseDependencies(entry->streamed_dependencies);
     entry->dependencies = std::move(dependencies);
     entry->streamed_dependencies = std::move(streamed_dependencies);
+
+    ADD_COUNTER_STAT(AssetReloads, 1);
+
+    entry->on_reloaded.Broadcast(id);
+}
+
+void AssetManager::Refresh()
+{
+    AssetRegistry registry;
+
+    if (asset_source == nullptr || !asset_source->ReadRegistry(registry))
+    {
+        return;
+    }
+
+    for (AssetRecord& record : registry.records)
+    {
+        const auto [entry, inserted] = entries.try_emplace(record.id);
+        AssetRecord& stored = entry->second.record;
+
+        if (inserted)
+        {
+            stored = std::move(record);
+            continue;
+        }
+
+        // The path stays as it is, since a load in flight reads it on a worker.
+        stored.type = record.type;
+        stored.size = record.size;
+        stored.content_hash = record.content_hash;
+        stored.dependencies = std::move(record.dependencies);
+        stored.streamed_dependencies = std::move(record.streamed_dependencies);
+    }
 }
 
 void AssetManager::Shutdown()
@@ -238,47 +308,33 @@ void AssetManager::Shutdown()
 
     entries.clear();
     loaders.clear();
+    asset_source.reset();
 }
 
-void AssetManager::Mount()
+void AssetManager::Mount(std::unique_ptr<IAssetSource> source)
 {
-    const std::filesystem::path manifest_path = CommandLine::GetProgramPath().parent_path() / ManifestPath;
+    AssetRegistry registry;
 
-    std::vector<u8> manifest_data = LoadFile(manifest_path.string().c_str());
-    MemoryReader reader(manifest_data);
-
-    u32 magic = 0;
-    u32 version = 0;
-    reader << magic << version;
-
-    if (magic != ManifestMagic || version != ManifestVersion)
+    if (!source->ReadRegistry(registry))
     {
-        Log::Error("[Asset] %s was not cooked for this build\n", manifest_path.string().c_str());
         return;
     }
 
-    std::vector<ManifestRecord> records;
-    reader << records;
-
-    if (reader.IsError())
-    {
-        Log::Error("[Asset] %s is truncated\n", manifest_path.string().c_str());
-        return;
-    }
-
-    // ManifestEncoder.py refuses two paths with the same ID, so every record has
+    // Cook_WriteRegistry refuses two paths with the same ID, so every record has
     // an entry of its own.
-    const std::filesystem::path root = manifest_path.parent_path();
-
-    for (const ManifestRecord& record : records)
+    for (AssetRecord& record : registry.records)
     {
-        AssetEntry& entry = entries[record.id];
-        entry.id = record.id;
-        entry.name = record.path;
-        entry.path = (root / record.path).string();
+        entries[record.id].record = std::move(record);
     }
 
-    s_watcher = std::make_unique<DirectoryWatcher>(root);
+    asset_source = std::move(source);
+
+    const std::filesystem::path watch_directory = asset_source->GetWatchDirectory();
+
+    if (!watch_directory.empty())
+    {
+        s_watcher = std::make_unique<DirectoryWatcher>(watch_directory);
+    }
 }
 
 AssetEntry* AssetManager::FindEntry(AssetId id)
@@ -292,7 +348,22 @@ std::string_view AssetManager::GetName(AssetId id)
 {
     const AssetEntry* entry = FindEntry(id);
 
-    return entry != nullptr ? std::string_view(entry->name) : std::string_view();
+    return entry != nullptr ? std::string_view(entry->record.path) : std::string_view();
+}
+
+MulticastDelegate<void(AssetId)>& AssetManager::OnReloaded(AssetId id)
+{
+    AssetEntry* entry = FindEntry(id);
+    ensure(entry != nullptr, "%016llx is not in the manifest", id);
+
+    return entry->on_reloaded;
+}
+
+u32 AssetManager::GetRevision(AssetId id)
+{
+    const AssetEntry* entry = FindEntry(id);
+
+    return entry != nullptr ? entry->revision : 0;
 }
 
 AssetId AssetManager::FindId(std::string_view path)
@@ -382,7 +453,7 @@ bool AssetManager::LoadEntry(AssetId id, IAssetLoader& loader)
 
     if (entry->loader != &loader)
     {
-        Log::Error("[Asset] %s is not the type it was loaded as\n", entry->path.c_str());
+        Log::Error("[Asset] %s is not the type it was loaded as\n", entry->record.path.c_str());
         return false;
     }
 
@@ -403,7 +474,7 @@ void AssetManager::StartLoad(AssetEntry& entry)
 void AssetManager::Flush(AssetEntry& entry)
 {
     // The steps of a load are jobs, so this thread runs jobs while it waits for the
-    // load to finish. ManifestEncoder.py refuses dependency cycles, which would leave
+    // load to finish. Cook_WriteRegistry refuses dependency cycles, which would leave
     // loads waiting on each other instead.
     JobSystem::Get().HelpUntil([](const void* context)
     {
@@ -413,12 +484,14 @@ void AssetManager::Flush(AssetEntry& entry)
 
 Task<void> AssetManager::LoadAsset(AssetEntry& entry)
 {
+    const u64 start = Clock::GetTicks();
+
     // Spawned on the worker lane, so the header and payload are read off the main thread.
-    std::vector<u8> data = LoadHeaderAndPayload(entry.path.c_str());
+    const CookedFile file = LoadHeaderAndPayload(*asset_source, entry.record);
 
     co_await JobHop(JobLane::Main);
 
-    MemoryReader reader(data);
+    MemoryReader reader(file.data);
 
     entry.loader = ReadHeader(reader, entry.dependencies, entry.streamed_dependencies);
 
@@ -446,10 +519,18 @@ Task<void> AssetManager::LoadAsset(AssetEntry& entry)
     }
 
     // The bulk section starts where the read of the file stopped.
-    const BulkReader bulk{ entry.path, data.size() };
+    const EntryBulkSource bulk_source(*asset_source, entry.record);
+    const BulkReader bulk{ entry.record.path, file.data.size(), bulk_source };
 
     // An asset refers to its dependencies, so one that failed fails it too.
-    CompleteLoad(entry, AreLoaded(entry.dependencies) ? co_await entry.loader->Load(entry.id, reader, bulk) : nullptr);
+    const void* payload = AreLoaded(entry.dependencies) ? co_await entry.loader->Load(entry.record.id, reader, bulk) : nullptr;
+
+    if (payload != nullptr)
+    {
+        RecordLoad(entry, payload, file.disk_size, start);
+    }
+
+    CompleteLoad(entry, payload);
 }
 
 void AssetManager::CompleteLoad(AssetEntry& entry, const void* payload)
@@ -459,9 +540,13 @@ void AssetManager::CompleteLoad(AssetEntry& entry, const void* payload)
 
     if (entry.state == AssetState::Failed)
     {
-        Log::Error("[Asset] Failed to load %s\n", entry.path.c_str());
+        Log::Error("[Asset] Failed to load %s\n", entry.record.path.c_str());
         ReleaseDependencies(entry.dependencies);
         ReleaseDependencies(entry.streamed_dependencies);
+    }
+    else
+    {
+        ADD_COUNTER_STAT(AssetLoads, 1);
     }
 
     // A coroutine resumed here can start loads of its own, so the lists are taken
@@ -482,32 +567,27 @@ void AssetManager::CompleteLoad(AssetEntry& entry, const void* payload)
 
 IAssetLoader* AssetManager::ReadHeader(Archive& archive, std::vector<AssetEntry*>& dependencies, std::vector<AssetEntry*>& streamed_dependencies)
 {
-    // The size of the bulk section is only needed to read the file without it.
-    u32 magic = 0;
-    u32 version = 0;
-    u64 bulk_size = 0;
-    archive << magic << version << bulk_size;
+    AssetHeader header;
+    archive << header;
 
-    const auto loader = loaders.find(magic);
+    const auto loader = loaders.find(header.magic);
 
-    if (loader == loaders.end() || version != loader->second->GetVersion())
+    // A file cooked while the game runs can name an asset the registry has not listed yet.
+    const auto is_listed = [this](AssetId id)
     {
-        return nullptr;
-    }
+        return entries.contains(id);
+    };
 
-    std::vector<AssetId> dependency_ids;
-    std::vector<AssetId> streamed_ids;
-    archive << dependency_ids << streamed_ids;
-
-    if (archive.IsError())
+    if (loader == loaders.end() || header.version != loader->second->GetVersion() || archive.IsError()
+        || !std::ranges::all_of(header.dependencies, is_listed) || !std::ranges::all_of(header.streamed_dependencies, is_listed))
     {
         return nullptr;
     }
 
     // A dependency is pinned before it starts loading, so UnloadUnused cannot
-    // free it while this asset still waits on the others. ManifestEncoder.py
+    // free it while this asset still waits on the others. Cook_WriteRegistry
     // refuses a dependency that was not cooked, so the manifest lists each one.
-    for (AssetId dependency_id : dependency_ids)
+    for (AssetId dependency_id : header.dependencies)
     {
         AssetEntry& dependency = entries.at(dependency_id);
         ++dependency.ref_count;
@@ -515,7 +595,7 @@ IAssetLoader* AssetManager::ReadHeader(Archive& archive, std::vector<AssetEntry*
         dependencies.push_back(&dependency);
     }
 
-    for (AssetId streamed_id : streamed_ids)
+    for (AssetId streamed_id : header.streamed_dependencies)
     {
         AssetEntry& dependency = entries.at(streamed_id);
         ++dependency.ref_count;
@@ -528,7 +608,7 @@ IAssetLoader* AssetManager::ReadHeader(Archive& archive, std::vector<AssetEntry*
 
 void AssetManager::UnloadAsset(AssetEntry& entry)
 {
-    entry.loader->Unload(entry.id);
+    entry.loader->Unload(entry.record.id);
 
     entry.payload = nullptr;
     entry.state = AssetState::Unloaded;
@@ -537,7 +617,9 @@ void AssetManager::UnloadAsset(AssetEntry& entry)
     ReleaseDependencies(entry.streamed_dependencies);
 }
 
-// Reloads the loaded assets whose cooked files changed and have stayed quiet.
+// Reloads the loaded assets whose cooked files changed, once the cooked folder as a whole
+// has been quiet. The cook writes the registry after the assets of a batch, so waiting for
+// the whole batch lets an asset that refers to one cooked beside it find it in the registry.
 static void TickHotReload(float delta_time)
 {
     // A manifest that did not mount leaves no watcher, and no assets to reload.
@@ -554,27 +636,100 @@ static void TickHotReload(float delta_time)
         s_changes[HashName(path)] = now;
     }
 
-    for (auto change = s_changes.begin(); change != s_changes.end();)
+    const bool settled = std::ranges::all_of(s_changes, [now](const auto& change)
     {
-        if (Clock::GetDelta(change->second, now) < HotReloadDelay)
-        {
-            ++change;
-            continue;
-        }
+        return Clock::GetDelta(change.second, now) >= HotReloadDelay;
+    });
 
-        // A file that is no asset, or an asset that is not loaded, has nothing to replace.
-        if (CVarHotReload.Get())
-        {
-            AssetManager::Get().Reload(change->first);
-        }
-
-        change = s_changes.erase(change);
+    if (s_changes.empty() || !settled)
+    {
+        return;
     }
+
+    if (s_changes.erase(ManifestId) != 0)
+    {
+        AssetManager::Get().Refresh();
+    }
+
+    // A file that is no asset, or an asset that is not loaded, has nothing to replace.
+    if (CVarHotReload.Get())
+    {
+        for (const auto& [id, time] : s_changes)
+        {
+            AssetManager::Get().Reload(id);
+        }
+    }
+
+    s_changes.clear();
+}
+
+static void TickCookSession(float delta_time)
+{
+    s_cook_session->Tick();
 }
 
 class AssetModule final : public IModule
 {
 public:
+#if STATS_ENABLED
+    static void TickStats(float delta_time)
+    {
+        if (!StatGroup_Assets.IsEnabled())
+        {
+            return;
+        }
+
+        u32 loaded = 0;
+        u64 memory = 0;
+
+        for (const auto& [id, entry] : AssetManager::Get().entries)
+        {
+            if (entry.state == AssetState::Loaded)
+            {
+                ++loaded;
+                memory += entry.memory_size;
+            }
+        }
+
+        SET_FLOAT_STAT(LoadedAssets, static_cast<float>(loaded));
+        SET_MEMORY_STAT(AssetMemory, memory);
+        SET_FLOAT_STAT(FailingCooks, s_cook_session != nullptr ? static_cast<float>(s_cook_session->GetFailureCount()) : 0.0f);
+    }
+
+    static void FillTable(StatTableWriter& writer)
+    {
+        static std::vector<const AssetEntry*> loaded;
+
+        loaded.clear();
+
+        for (const auto& [id, entry] : AssetManager::Get().entries)
+        {
+            if (entry.state == AssetState::Loaded)
+            {
+                loaded.push_back(&entry);
+            }
+        }
+
+        std::ranges::sort(loaded, [](const AssetEntry* a, const AssetEntry* b)
+        {
+            return a->memory_size != b->memory_size ? a->memory_size > b->memory_size : a->record.path < b->record.path;
+        });
+
+        for (const AssetEntry* entry : loaded)
+        {
+            writer.Text(entry->record.path);
+            writer.Text(entry->loader->GetName());
+            writer.Number(static_cast<double>(entry->disk_size));
+            writer.Number(static_cast<double>(entry->memory_size));
+            writer.Number(entry->ref_count);
+            writer.Number(entry->revision);
+            writer.Number(entry->load_time.ToMilliseconds());
+            writer.Number(static_cast<double>(entry->dependencies.size() + entry->streamed_dependencies.size()));
+            writer.EndRow();
+        }
+    }
+#endif
+
     std::string_view GetName() const override
     {
         return "AssetModule";
@@ -587,21 +742,59 @@ public:
         asset_manager.RegisterAsset<Mesh>();
         asset_manager.RegisterAsset<Bitmap>();
         asset_manager.RegisterAsset<Font>();
+        asset_manager.RegisterAsset<Shader>();
         asset_manager.RegisterAsset<Material>();
-        asset_manager.Mount();
+        asset_manager.Mount(std::make_unique<LooseAssetSource>(CommandLine::GetProgramPath().parent_path() / ASSET_DIR));
+
+        if (CVarAssetWatch.Get())
+        {
+            s_cook_session = CookSession::Start(CommandLine::GetProgramPath().parent_path() / "CookSession.txt");
+        }
+
+        if (s_cook_session != nullptr)
+        {
+            TickScheduler::Register(TickScheduler::Stage::PreSimulation, 11, "AssetCookSession", TickCookSession);
+        }
 
         // After the coroutines of the loads have been pumped, so a reload does not
         // start in the middle of one.
         TickScheduler::Register(TickScheduler::Stage::PreSimulation, 12, "AssetHotReload", TickHotReload);
+
+#if STATS_ENABLED
+        TickScheduler::Register(TickScheduler::Stage::PreSimulation, 13, "AssetStats", TickStats);
+#endif
     }
 
     void Shutdown() override
     {
+        TickScheduler::Unregister("AssetCookSession");
         TickScheduler::Unregister("AssetHotReload");
+
+#if STATS_ENABLED
+        TickScheduler::Unregister("AssetStats");
+#endif
+
+        s_cook_session.reset();
 
         AssetManager::Get().Shutdown();
     }
 };
+
+#if STATS_ENABLED
+static constexpr StatColumn AssetColumns[] =
+{
+    { "Name", StatColumnType::Text },
+    { "Type", StatColumnType::Text },
+    { "Size", StatColumnType::Bytes },
+    { "Memory", StatColumnType::Bytes },
+    { "Refs", StatColumnType::Integer },
+    { "Revision", StatColumnType::Integer },
+    { "Load", StatColumnType::Duration },
+    { "Deps", StatColumnType::Integer },
+};
+#endif
+
+DECLARE_TABLE_STAT(AssetTable, "Loaded Assets", Assets, AssetColumns, AssetModule::FillTable);
 
 IModule* GetAssetModule()
 {

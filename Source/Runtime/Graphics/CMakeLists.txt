@@ -47,5 +47,3 @@ target_link_libraries(Graphics
 )
 
 set_target_properties(Graphics PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-target_compile_definitions(Graphics PRIVATE SHADER_DIR="Shaders/")

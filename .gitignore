@@ -8,6 +8,10 @@
 !/Source/
 !/Plugins/
 !/CMake/
+!/Binaries/
+/Binaries/*
+!/Binaries/ThirdParty/
+!/Binaries/ThirdParty/**
 
 # Do not ignore source, config and plugins dirs.
 !/Config/**
@@ -22,3 +26,7 @@
 !.clang-format
 !Dockerfile
 !setup.sh
+
+# Python tool caches.
+__pycache__/
+*.pyc

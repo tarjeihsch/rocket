@@ -211,11 +211,10 @@ enum class BlendMode : u8
     Additive
 };
 
-// TODO: Rename to GraphicsPipelineKey
-struct PipelineKey
+struct GraphicsPipelineKey
 {
-    std::string_view vertex_shader;
-    std::string_view fragment_shader;
+    u64 vertex_shader = 0;
+    u64 fragment_shader = 0;
     RHI::GPUCullMode cull = RHI::GPUCullMode::Back;
     RHI::GPUCompareOp compare_op = RHI::GPUCompareOp::Greater;
     BlendMode blend = BlendMode::Opaque;
@@ -227,18 +226,15 @@ struct PipelineKey
     u32 color_format_count = 1;
     RHI::GPUFormat depth_format = RHI::GPUFormat::Unknown;
 
-    bool operator==(const PipelineKey&) const = default;
+    bool operator==(const GraphicsPipelineKey&) const = default;
 };
 
-// TODO: Rename to GraphicsPipelineKeyHash
-struct PipelineKeyHash
+struct GraphicsPipelineKeyHash
 {
-    size_t operator()(const PipelineKey& key) const
+    size_t operator()(const GraphicsPipelineKey& key) const
     {
-        const std::hash<std::string_view> hash_string;
-
-        size_t hash = hash_string(key.vertex_shader);
-        hash = hash * 31u + hash_string(key.fragment_shader);
+        size_t hash = static_cast<size_t>(key.vertex_shader);
+        hash = hash * 31u + static_cast<size_t>(key.fragment_shader);
         hash = hash * 31u + static_cast<size_t>(key.cull);
         hash = hash * 31u + static_cast<size_t>(key.compare_op);
         hash = hash * 31u + static_cast<size_t>(key.blend);
@@ -258,22 +254,18 @@ struct PipelineKeyHash
 
 struct GraphicsPipeline
 {
-    std::unique_ptr<RHI::GPUShader> vertex_shader;
-    std::unique_ptr<RHI::GPUShader> fragment_shader;
     std::unique_ptr<RHI::GPUGraphicsPipeline> pipeline;
 };
 
 struct ComputePipeline
 {
-    std::unique_ptr<RHI::GPUShader> shader;
     std::unique_ptr<RHI::GPUComputePipeline> pipeline;
 };
 
 struct PipelineCache
 {
-    std::unordered_map<PipelineKey, GraphicsPipeline, PipelineKeyHash> entries;
-    // TODO: Use ComputePipelineKey as key, ComputePipelineKeyHash as hash
-    std::unordered_map<std::string_view, ComputePipeline> compute_entries;
+    std::unordered_map<GraphicsPipelineKey, GraphicsPipeline, GraphicsPipelineKeyHash> entries;
+    std::unordered_map<u64, ComputePipeline> compute_entries;
 };
 
 struct DispatchCommand
@@ -287,8 +279,8 @@ struct DispatchCommand
 
 // CPU-side image: the asset a texture is uploaded from.
 // How the texels of a bitmap are stored. Every cooked bitmap is block compressed
-// except a font atlas, whose distances block compression would break. Mirrors
-// BITMAP_FORMATS in AssetFormat.py.
+// except a font atlas, whose distances block compression would break. Mirrored by
+// BitmapFormat in the assets module of the rocket package.
 enum class BitmapFormat : u32
 {
     // Four bytes per texel.
@@ -303,12 +295,13 @@ enum class BitmapFormat : u32
 };
 
 // A cooked bitmap is this struct as laid out in memory, so it loads with one copy,
-// and its texels follow in the bulk section. AssetFormat.py writes the same layout.
+// and its texels follow in the bulk section. Cook_WriteBitmap writes the same layout.
 struct Bitmap
 {
     // 'BMAP' read as a little-endian u32: the header of a cooked bitmap.
     static constexpr u32 AssetMagic = 0x50414D42u;
     static constexpr u32 AssetVersion = 4;
+    static constexpr std::string_view AssetName = "Bitmap";
 
     u32 width;
 
@@ -328,13 +321,18 @@ struct Bitmap
     // the asset.
     static Task<bool> OnLoaded(u64 id, Bitmap& bitmap, const BulkReader& bulk);
     static void OnUnloaded(u64 id);
+
+    static u64 GetMemorySize(const Bitmap& bitmap)
+    {
+        return sizeof(Bitmap) + bitmap.texels.size;
+    }
 };
 
 static_assert(sizeof(Bitmap) == 32);
 
 // How a material map's texels are read: sRGB color is decoded to linear by the
-// sampler, and linear data such as normals is read as stored. Mirrors
-// ColorSpace in MaterialEncoder.py.
+// sampler, and linear data such as normals is read as stored. Mirrored by
+// ColorSpace in the assets module of the rocket package.
 enum class ColorSpace : u8
 {
     Linear = 0,
@@ -366,13 +364,14 @@ struct MaterialMap
 };
 
 // A glTF metallic-roughness material. A cooked material is this struct as laid
-// out in memory, so it loads with one copy. MaterialEncoder.py writes the same
+// out in memory, so it loads with one copy. Cook_WriteMaterial writes the same
 // layout.
 struct Material
 {
     // 'MATL' read as a little-endian u32: the header of a cooked material.
     static constexpr u32 AssetMagic = 0x4C54414Du;
     static constexpr u32 AssetVersion = 3;
+    static constexpr std::string_view AssetName = "Material";
 
     MaterialParameters parameters;
 
@@ -394,6 +393,44 @@ static_assert(sizeof(Material) == 128);
 // What a slot without a material, and an instance without a parent, draws with: a
 // white dielectric with no maps.
 extern const Material DefaultMaterial;
+
+enum class ShaderStage : u8
+{
+    Vertex,
+    Fragment,
+    Compute
+};
+
+enum class ShaderFormat : u8
+{
+    SPIRV,
+    DXIL
+};
+
+struct Shader
+{
+    static constexpr u32 AssetMagic = 0x52444853u;
+    static constexpr u32 AssetVersion = 1;
+    static constexpr std::string_view AssetName = "Shader";
+
+    ShaderStage stage = ShaderStage::Vertex;
+    ShaderFormat format = ShaderFormat::SPIRV;
+    std::vector<u8> bytecode;
+
+    friend Archive& operator<<(Archive& archive, Shader& shader)
+    {
+        archive << shader.stage << shader.format << shader.bytecode;
+        return archive;
+    }
+
+    static Task<bool> OnLoaded(u64 id, Shader& shader, const BulkReader& bulk);
+    static void OnUnloaded(u64 id);
+
+    static u64 GetMemorySize(const Shader& shader)
+    {
+        return sizeof(Shader) + shader.bytecode.size();
+    }
+};
 
 struct Texture2D
 {
@@ -528,6 +565,7 @@ struct Mesh
     // 'MESH' read as a little-endian u32: the header of a cooked mesh.
     static constexpr u32 AssetMagic = 0x4853454Du;
     static constexpr u32 AssetVersion = 4;
+    static constexpr std::string_view AssetName = "Mesh";
 
     // The geometry of a mesh built at runtime. Empty in a loaded mesh asset, whose
     // vertices and indices load from its bulk section into the geometry pools.
@@ -544,7 +582,7 @@ struct Mesh
     u32 index_count;
     BulkData geometry;
 
-    // The layout ModelEncoder.py writes: the bounds, the vertex and index counts and
+    // The layout Cook_WriteMesh writes: the bounds, the vertex and index counts and
     // the range of the geometry, then the submeshes and the material slots as
     // arrays of Submesh and MaterialSlot.
     friend Archive& operator<<(Archive& archive, Mesh& mesh)
@@ -555,6 +593,11 @@ struct Mesh
 
     static Task<bool> OnLoaded(u64 id, Mesh& mesh, const BulkReader& bulk);
     static void OnUnloaded(u64 id);
+
+    static u64 GetMemorySize(const Mesh& mesh)
+    {
+        return sizeof(Mesh) + mesh.geometry.size;
+    }
 };
 
 /**
@@ -668,12 +711,13 @@ inline constexpr u32 FontFirstGlyph = 32;
 inline constexpr u32 FontGlyphCount = 95;
 
 // A cooked font is this struct as laid out in memory, so it loads with one copy.
-// FontEncoder.py writes the same layout.
+// Cook_WriteFont writes the same layout.
 struct Font
 {
     // 'FONT' read as a little-endian u32: the header of a cooked font.
     static constexpr u32 AssetMagic = 0x544E4F46u;
     static constexpr u32 AssetVersion = 2;
+    static constexpr std::string_view AssetName = "Font";
 
     // The asset ID of the atlas bitmap, which is also the key of its texture.
     u64 atlas;

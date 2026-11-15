@@ -158,7 +158,7 @@ template<typename T>
 inline ComponentSet<T> g_components;
 
 /**
- * A cooked level: the image of the ECS that LevelEncoder.py writes. Loading it keeps the
+ * A cooked level: the image of the ECS that Cook_WriteLevel writes. Loading it keeps the
  * image; ECS::SpawnLevel copies the image into the components with ECS::Serialize, which
  * makes the level the current one.
  */
@@ -167,6 +167,7 @@ struct Level
     // 'LEVL' read as a little-endian u32: the header of a cooked level.
     static constexpr u32 AssetMagic = 0x4C56454Cu;
     static constexpr u32 AssetVersion = 3;
+    static constexpr std::string_view AssetName = "Level";
 
     std::vector<u8> image;
 
@@ -174,5 +175,10 @@ struct Level
     {
         archive << level.image;
         return archive;
+    }
+
+    static u64 GetMemorySize(const Level& level)
+    {
+        return sizeof(Level) + level.image.size();
     }
 };

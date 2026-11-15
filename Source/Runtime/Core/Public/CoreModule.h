@@ -261,6 +261,48 @@ extern "C"
         return Stats::GetTimelineSpans(*static_cast<StatBase*>(stat), track, spans, capacity);
     }
 
+    CORE_API inline uint32_t Stats_GetTableColumnCount(void* stat)
+    {
+        const StatTable* table = Stats::GetTable(*static_cast<StatBase*>(stat));
+
+        return table != nullptr ? static_cast<uint32_t>(table->GetColumns().size()) : 0;
+    }
+
+    CORE_API inline const char* Stats_GetTableColumnName(void* stat, uint32_t column)
+    {
+        const StatTable* table = Stats::GetTable(*static_cast<StatBase*>(stat));
+
+        return table != nullptr && column < table->GetColumns().size() ? table->GetColumns()[column].name : "";
+    }
+
+    CORE_API inline uint8_t Stats_GetTableColumnType(void* stat, uint32_t column)
+    {
+        const StatTable* table = Stats::GetTable(*static_cast<StatBase*>(stat));
+
+        return table != nullptr && column < table->GetColumns().size() ? static_cast<uint8_t>(table->GetColumns()[column].type) : 0;
+    }
+
+    CORE_API inline uint32_t Stats_GetTableRowCount(void* stat)
+    {
+        const StatTable* table = Stats::GetTable(*static_cast<StatBase*>(stat));
+
+        return table != nullptr ? table->GetRowCount() : 0;
+    }
+
+    CORE_API inline double Stats_GetTableNumber(void* stat, uint32_t row, uint32_t column)
+    {
+        const StatTable* table = Stats::GetTable(*static_cast<StatBase*>(stat));
+
+        return table != nullptr ? table->GetNumber(row, column) : 0.0;
+    }
+
+    CORE_API inline const char* Stats_GetTableText(void* stat, uint32_t row, uint32_t column)
+    {
+        const StatTable* table = Stats::GetTable(*static_cast<StatBase*>(stat));
+
+        return table != nullptr ? table->GetText(row, column) : "";
+    }
+
     CORE_API inline void Math_TRSEuler(const float* location, const float* euler, const float* scale, float* result)
     {
         const Math::Matrix<float, 4, 4> matrix = Math::TRSEuler(

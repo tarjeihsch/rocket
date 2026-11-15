@@ -5,6 +5,8 @@
 #include <array>
 #include <atomic>
 #include <span>
+#include <string_view>
+#include <vector>
 
 #include <CVar.h>
 #include <Utils/Time.h>
@@ -25,12 +27,17 @@
 //   DECLARE_COUNTER_STAT(Events, "Move Events", Physics);
 //   DECLARE_TIMELINE_STAT(Islands, "Islands", Physics);
 //   DECLARE_MEMORY_STAT(Shapes, "Shapes", Physics);
+//   DECLARE_TABLE_STAT(Bodies, "Bodies", Physics, BodyColumns, FillBodies);
 //
 //   SCOPE_CYCLE_COUNTER(Step);
 //   SET_FLOAT_STAT(Accumulator, 3.5f);
 //   ADD_COUNTER_STAT(Events, 4);
 //   SCOPE_TIMELINE_COUNTER(Islands, track);
 //   ADD_MEMORY_STAT(Shapes, sizeof(Shape));
+//
+// A table stat is a list of rows the group fills at the end of each frame, while it
+// is shown: FillBodies(StatTableWriter&) writes the cells of a row left to right, one
+// column of BodyColumns each, with Text or Number, and ends the row with EndRow.
 //
 // A group is shared between files with DECLARE_STAT_GROUP_EXTERN. A stat is
 // private to the file that declares it. The variable of a group is declared with
@@ -70,6 +77,7 @@ enum class StatType : u8
     Counter,
     Timeline,
     Memory,
+    Table,
 };
 
 class StatBase
@@ -292,6 +300,75 @@ private:
     u32 track_count = 0;
 };
 
+enum class StatColumnType : u8
+{
+    Text,
+    Integer,
+    Bytes,
+    Duration
+};
+
+struct StatColumn
+{
+    const char* name;
+    StatColumnType type;
+};
+
+class StatTableWriter
+{
+public:
+    explicit StatTableWriter(std::span<const StatColumn> columns);
+
+    void Text(std::string_view text);
+    void Number(double number);
+    void EndRow();
+
+private:
+    friend class StatTable;
+
+    struct Cell
+    {
+        double number = 0.0;
+        u32 text = 0;
+    };
+
+    void Clear();
+    bool Expects(bool text) const;
+    const Cell* Find(u32 row, u32 column) const;
+
+    std::span<const StatColumn> columns;
+    std::vector<Cell> cells;
+
+    // The first string is empty, and is the text of every number cell.
+    std::vector<char> characters;
+    u32 row_count = 0;
+};
+
+class StatTable final : public StatBase
+{
+public:
+    using FillFunction = void (*)(StatTableWriter& writer);
+
+    StatTable(const char* name, StatGroup& group, std::span<const StatColumn> columns, FillFunction fill)
+        : StatBase(name, group, StatType::Table), columns(columns), fill(fill), writer(columns)
+    {
+    }
+
+    void EndFrame() override;
+
+    std::span<const StatColumn> GetColumns() const { return columns; }
+    u32 GetRowCount() const { return writer.row_count; }
+
+    // The text is valid until the next EndFrame.
+    double GetNumber(u32 row, u32 column) const;
+    const char* GetText(u32 row, u32 column) const;
+
+private:
+    std::span<const StatColumn> columns;
+    FillFunction fill;
+    StatTableWriter writer;
+};
+
 // Times the scope it lives in, unless its group is hidden.
 class StatCycleScope
 {
@@ -361,7 +438,8 @@ namespace Stats
     // The values of a stat as numbers, for a reader that does not know its type. A cycle's
     // times are in milliseconds, and a counter's last and peak are whole numbers. Calls is the
     // count of a cycle's last frame, and 0 for the other types. A timeline's times are its
-    // span time in milliseconds, and its calls are its spans. A memory stat's values are bytes.
+    // span time in milliseconds, and its calls are its spans. A memory stat's values are bytes. A
+    // table has no values, and its calls are its rows.
     double GetLast(const StatBase& stat);
     double GetAverage(const StatBase& stat);
     double GetPeak(const StatBase& stat);
@@ -373,6 +451,8 @@ namespace Stats
     u32 GetTimelineTrackCount(const StatBase& stat);
     double GetTimelineLength(const StatBase& stat);
     u32 GetTimelineSpans(const StatBase& stat, u32 track, float* spans, u32 capacity);
+
+    const StatTable* GetTable(const StatBase& stat);
 
     // Takes the groups' variables, then latches every stat. Called once per frame,
     // from the main thread, when the frame's work is done.
@@ -392,6 +472,7 @@ namespace Stats
 #define DECLARE_COUNTER_STAT(Name, DisplayName, Group) static StatCounter Stat_##Name(DisplayName, StatGroup_##Group)
 #define DECLARE_TIMELINE_STAT(Name, DisplayName, Group) static StatTimeline Stat_##Name(DisplayName, StatGroup_##Group)
 #define DECLARE_MEMORY_STAT(Name, DisplayName, Group) static StatMemory Stat_##Name(DisplayName, StatGroup_##Group)
+#define DECLARE_TABLE_STAT(Name, DisplayName, Group, Columns, Fill) static StatTable Stat_##Name(DisplayName, StatGroup_##Group, Columns, Fill)
 
 #define SCOPE_CYCLE_COUNTER(Name) StatCycleScope STATS_CONCAT(StatScope_, __LINE__)(Stat_##Name)
 #define SCOPE_TIMELINE_COUNTER(Name, Track) StatTimelineScope STATS_CONCAT(StatScope_, __LINE__)(Stat_##Name, Track)
@@ -411,6 +492,7 @@ namespace Stats
 #define DECLARE_COUNTER_STAT(Name, DisplayName, Group) static_assert(true)
 #define DECLARE_TIMELINE_STAT(Name, DisplayName, Group) static_assert(true)
 #define DECLARE_MEMORY_STAT(Name, DisplayName, Group) static_assert(true)
+#define DECLARE_TABLE_STAT(Name, DisplayName, Group, Columns, Fill) static_assert(true)
 
 #define SCOPE_CYCLE_COUNTER(Name) ((void)0)
 #define SCOPE_TIMELINE_COUNTER(Name, Track) ((void)0)

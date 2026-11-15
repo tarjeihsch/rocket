@@ -26,6 +26,7 @@ struct DirectoryWatcher::State
 
     std::mutex mutex;
     std::set<std::string> changes;
+    std::set<std::string> removals;
 };
 
 static void AddChanges(DirectoryWatcher::State& state, const std::vector<char>& received)
@@ -37,14 +38,29 @@ static void AddChanges(DirectoryWatcher::State& state, const std::vector<char>& 
         const FILE_NOTIFY_INFORMATION& information = *reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(cursor);
 
         // A file that was written is reported by the write, one that is renamed into
-        // place by the name it took, and a file that was deleted needs no reload.
-        if (information.Action == FILE_ACTION_ADDED || information.Action == FILE_ACTION_MODIFIED || information.Action == FILE_ACTION_RENAMED_NEW_NAME)
+        // place by the name it took, and a file that was deleted or renamed away is
+        // reported as a removal. A path is in one set at a time: its latest event wins.
+        const bool changed = information.Action == FILE_ACTION_ADDED || information.Action == FILE_ACTION_MODIFIED || information.Action == FILE_ACTION_RENAMED_NEW_NAME;
+        const bool removed = information.Action == FILE_ACTION_REMOVED || information.Action == FILE_ACTION_RENAMED_OLD_NAME;
+
+        if (changed || removed)
         {
             const std::filesystem::path path(std::wstring(information.FileName, information.FileNameLength / sizeof(WCHAR)));
-            const std::u8string name = path.generic_u8string();
+            const std::u8string u8_name = path.generic_u8string();
+            const std::string name(u8_name.begin(), u8_name.end());
 
             std::lock_guard lock(state.mutex);
-            state.changes.emplace(name.begin(), name.end());
+
+            if (changed)
+            {
+                state.removals.erase(name);
+                state.changes.insert(name);
+            }
+            else
+            {
+                state.changes.erase(name);
+                state.removals.insert(name);
+            }
         }
 
         if (information.NextEntryOffset == 0)
@@ -138,6 +154,16 @@ std::vector<std::string> DirectoryWatcher::TakeChanges()
     return changes;
 }
 
+std::vector<std::string> DirectoryWatcher::TakeRemovals()
+{
+    std::lock_guard lock(state->mutex);
+
+    std::vector<std::string> removals(state->removals.begin(), state->removals.end());
+    state->removals.clear();
+
+    return removals;
+}
+
 #else
 
 struct DirectoryWatcher::State
@@ -151,6 +177,11 @@ DirectoryWatcher::DirectoryWatcher(const std::filesystem::path& directory)
 DirectoryWatcher::~DirectoryWatcher() = default;
 
 std::vector<std::string> DirectoryWatcher::TakeChanges()
+{
+    return {};
+}
+
+std::vector<std::string> DirectoryWatcher::TakeRemovals()
 {
     return {};
 }

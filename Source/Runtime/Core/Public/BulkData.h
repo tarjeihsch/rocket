@@ -15,15 +15,27 @@ struct BulkData
     u64 size = 0;
 };
 
+// Where the bytes of one cooked asset come from, counted from the start of its
+// file. A read runs on any thread, and returns whether it filled the destination.
+class IBulkSource
+{
+public:
+    virtual ~IBulkSource() = default;
+
+    virtual bool Read(u64 offset, void* destination, u64 size) const = 0;
+};
+
 // Reads ranges of the bulk section of one cooked asset into memory the caller
 // owns. A read runs on a worker and resumes the caller on the main thread.
 struct BulkReader
 {
-    // The cooked file, which names the asset in the log as well.
+    // The name of the asset in the log.
     const std::string& path;
 
     // Where the bulk section starts in the file.
     u64 section_offset;
+
+    const IBulkSource& source;
 
     Task<void> Read(BulkData range, void* destination) const;
 };

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <vector>
 
+#include <Assertion.h>
+
 #include <Math/MathTypes.h>
 
 #include "Math/MathTypes.h"
@@ -113,6 +115,102 @@ void StatMemory::EndFrame()
     {
         peak = last;
     }
+}
+
+StatTableWriter::StatTableWriter(std::span<const StatColumn> columns)
+    : columns(columns)
+{
+    Clear();
+}
+
+void StatTableWriter::Clear()
+{
+    cells.clear();
+    characters.assign(1, '\0');
+    row_count = 0;
+}
+
+bool StatTableWriter::Expects(bool text) const
+{
+    const size_t column = cells.size() - static_cast<size_t>(row_count) * columns.size();
+    const bool fits = column < columns.size() && (columns[column].type == StatColumnType::Text) == text;
+
+    ensure(fits, "Cell %zu of a stat table row is not a %s", column, text ? "text" : "number");
+
+    return fits;
+}
+
+void StatTableWriter::Text(std::string_view text)
+{
+    if (!Expects(true))
+    {
+        return;
+    }
+
+    cells.push_back({ 0.0, static_cast<u32>(characters.size()) });
+    characters.insert(characters.end(), text.begin(), text.end());
+    characters.push_back('\0');
+}
+
+void StatTableWriter::Number(double number)
+{
+    if (!Expects(false))
+    {
+        return;
+    }
+
+    cells.push_back({ number, 0 });
+}
+
+void StatTableWriter::EndRow()
+{
+    const size_t committed = static_cast<size_t>(row_count) * columns.size();
+    const bool complete = cells.size() == committed + columns.size();
+
+    ensure(complete, "A stat table row has %zu cells, not %zu", cells.size() - committed, columns.size());
+
+    if (!complete)
+    {
+        cells.resize(committed);
+
+        return;
+    }
+
+    ++row_count;
+}
+
+const StatTableWriter::Cell* StatTableWriter::Find(u32 row, u32 column) const
+{
+    if (row >= row_count || column >= columns.size())
+    {
+        return nullptr;
+    }
+
+    return &cells[static_cast<size_t>(row) * columns.size() + column];
+}
+
+void StatTable::EndFrame()
+{
+    writer.Clear();
+
+    if (GetGroup().IsEnabled())
+    {
+        fill(writer);
+    }
+}
+
+double StatTable::GetNumber(u32 row, u32 column) const
+{
+    const StatTableWriter::Cell* cell = writer.Find(row, column);
+
+    return cell != nullptr ? cell->number : 0.0;
+}
+
+const char* StatTable::GetText(u32 row, u32 column) const
+{
+    const StatTableWriter::Cell* cell = writer.Find(row, column);
+
+    return writer.characters.data() + (cell != nullptr ? cell->text : 0);
 }
 
 StatTimeline::StatTimeline(const char* name, StatGroup& group)
@@ -346,6 +444,8 @@ double Stats::GetLast(const StatBase& stat)
             return static_cast<const StatTimeline&>(stat).GetLast().ToMilliseconds();
         case StatType::Memory:
             return static_cast<double>(static_cast<const StatMemory&>(stat).GetLast());
+        case StatType::Table:
+            break;
     }
 
     return 0.0;
@@ -365,6 +465,8 @@ double Stats::GetAverage(const StatBase& stat)
             return static_cast<const StatTimeline&>(stat).GetAverage().ToMilliseconds();
         case StatType::Memory:
             return static_cast<const StatMemory&>(stat).GetAverage();
+        case StatType::Table:
+            break;
     }
 
     return 0.0;
@@ -384,6 +486,8 @@ double Stats::GetPeak(const StatBase& stat)
             return static_cast<const StatTimeline&>(stat).GetPeak().ToMilliseconds();
         case StatType::Memory:
             return static_cast<double>(static_cast<const StatMemory&>(stat).GetPeak());
+        case StatType::Table:
+            break;
     }
 
     return 0.0;
@@ -397,9 +501,16 @@ u32 Stats::GetCalls(const StatBase& stat)
             return static_cast<const StatCycle&>(stat).GetCalls();
         case StatType::Timeline:
             return static_cast<const StatTimeline&>(stat).GetCalls();
+        case StatType::Table:
+            return static_cast<const StatTable&>(stat).GetRowCount();
         default:
             return 0;
     }
+}
+
+const StatTable* Stats::GetTable(const StatBase& stat)
+{
+    return stat.GetType() == StatType::Table ? static_cast<const StatTable*>(&stat) : nullptr;
 }
 
 u32 Stats::GetTimelineTrackCount(const StatBase& stat)

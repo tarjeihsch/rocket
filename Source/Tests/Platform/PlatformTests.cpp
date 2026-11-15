@@ -29,28 +29,23 @@ static void CaptureLog(Log::Level level, const char* message)
     std::fputs(message, level == Log::Level::Info ? stdout : stderr);
 }
 
-// 'MNFT' read as a little-endian u32, as AssetManager mounts it.
-static constexpr u32 ManifestMagic = 0x54464E4Du;
-static constexpr u32 ManifestVersion = 1;
-
 static std::filesystem::path s_asset_dir;
 
-// Cooks the manifest the way ManifestEncoder.py does.
+// Cooks the registry the way Cook_WriteRegistry does.
 static void WriteManifest(std::vector<std::string> paths)
 {
-    std::vector<u8> data;
-    MemoryWriter writer(data);
-
-    u32 magic = ManifestMagic;
-    u32 version = ManifestVersion;
-    u32 count = static_cast<u32>(paths.size());
-    writer << magic << version << count;
+    AssetRegistry registry;
 
     for (std::string& path : paths)
     {
-        AssetId id = HashName(path);
-        writer << id << path;
+        AssetRecord& record = registry.records.emplace_back();
+        record.id = HashName(path);
+        record.path = path;
     }
+
+    std::vector<u8> data;
+    MemoryWriter writer(data);
+    writer << registry;
 
     SaveFile((s_asset_dir / "Assets.manifest").string().c_str(), data);
 }

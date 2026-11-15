@@ -324,8 +324,8 @@ void ShutdownGraphics();
 RHI::GPUSwapchain* GetSwapchain();
 Viewport GetViewport();
 
-const GraphicsPipeline& GetPipeline(const PipelineKey& key);
-const ComputePipeline& GetComputePipeline(std::string_view compute_shader);
+const GraphicsPipeline& GetPipeline(const GraphicsPipelineKey& key);
+const ComputePipeline& GetComputePipeline(u64 compute_shader);
 
 // The textures of loaded bitmaps, under the IDs of their assets. A texture is only
 // found once the GPU has it.

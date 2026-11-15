@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <string_view>
 
 // Command line of the running program, so each module can read its own flags
 // instead of main forwarding them.
@@ -13,4 +14,7 @@ namespace CommandLine
 
     // True when name appears after the program name.
     bool HasArg(const char* name);
+
+    // The argument that follows name, or empty when name is absent or last.
+    std::string_view GetArgValue(const char* name);
 }

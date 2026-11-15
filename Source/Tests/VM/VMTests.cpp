@@ -52,13 +52,9 @@ static CExec s_exec_report("vm_report", ExecReport);
 
 static CVar<float> s_cvar_value("vm_value", 1.0f);
 
-// 'MNFT' read as a little-endian u32, as AssetManager mounts it.
-static constexpr u32 ManifestMagic = 0x54464E4Du;
-static constexpr u32 ManifestVersion = 1;
-
 static std::filesystem::path s_asset_dir;
 
-// Cooks a script the way ScriptEncoder.py does: the asset header, then the path of the
+// Cooks a script the way Cook_WriteScript does: the asset header, then the path of the
 // source and the source. The file is written aside and renamed into place, so a reader
 // never meets it half written.
 static void WriteScript(std::string_view path, std::string_view source)
@@ -83,22 +79,21 @@ static void WriteScript(std::string_view path, std::string_view source)
     std::filesystem::rename(temporary, file);
 }
 
-// Cooks the manifest the way ManifestEncoder.py does.
+// Cooks the registry the way Cook_WriteRegistry does.
 static void WriteManifest(std::vector<std::string> paths)
 {
-    std::vector<u8> data;
-    MemoryWriter writer(data);
-
-    u32 magic = ManifestMagic;
-    u32 version = ManifestVersion;
-    u32 count = static_cast<u32>(paths.size());
-    writer << magic << version << count;
+    AssetRegistry registry;
 
     for (std::string& path : paths)
     {
-        AssetId id = HashName(path);
-        writer << id << path;
+        AssetRecord& record = registry.records.emplace_back();
+        record.id = HashName(path);
+        record.path = path;
     }
+
+    std::vector<u8> data;
+    MemoryWriter writer(data);
+    writer << registry;
 
     SaveFile((s_asset_dir / "Assets.manifest").string().c_str(), data);
 }

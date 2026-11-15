@@ -35,3 +35,16 @@ bool CommandLine::HasArg(const char* name)
 
     return false;
 }
+
+std::string_view CommandLine::GetArgValue(const char* name)
+{
+    for (int index = 1; index + 1 < s_argc; ++index)
+    {
+        if (std::strcmp(s_argv[index], name) == 0)
+        {
+            return s_argv[index + 1];
+        }
+    }
+
+    return {};
+}

@@ -2,7 +2,10 @@
 
 #include <vector>
 #include <Assertion.h>
+#include <CoreTypes.h>
+#include <filesystem>
 #include <fstream>
+#include <span>
 
 inline std::vector<uint8_t> LoadFile(const char* path)
 {
@@ -25,3 +28,12 @@ inline void SaveFile(const char* path, const std::vector<uint8_t>& data)
 
     file.write(reinterpret_cast<const char*>(data.data()), data.size());
 }
+
+enum class SaveResult : u8
+{
+    Failed,
+    Written,
+    Unchanged
+};
+
+SaveResult SaveFileAtomic(const std::filesystem::path& path, std::span<const u8> data);

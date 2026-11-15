@@ -21,3 +21,6 @@ target_link_libraries(ParallelForTest PUBLIC Core)
 
 add_executable(BlockAllocatorTest BlockAllocator.cpp)
 target_link_libraries(BlockAllocatorTest PUBLIC Core)
+
+add_executable(StatsTest Stats.cpp)
+target_link_libraries(StatsTest PUBLIC Core)

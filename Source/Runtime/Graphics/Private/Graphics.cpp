@@ -12,7 +12,6 @@
 #include <vector>
 
 #include <Application.h>
-#include <CommandLine.h>
 #include <Common/RHI.h>
 #include <Jobs/JobResume.h>
 #include <Jobs/JobSystem.h>
@@ -21,7 +20,6 @@
 #include <Math/MathUtils.h>
 #include <Module.h>
 #include <Stats.h>
-#include <Utils/File.h>
 #include <Utils/Thread.h>
 #include <Window.h>
 
@@ -405,6 +403,8 @@ namespace
     }
 
     PipelineCache s_pipeline_cache;
+
+    std::unordered_map<u64, std::unique_ptr<RHI::GPUShader>> s_shaders;
 
     std::unordered_map<u64, Texture2D> s_textures;
     std::unordered_map<u64, Model> s_models;
@@ -905,29 +905,31 @@ namespace
         return texture;
     }
 
-    GraphicsPipeline CreateGraphicsPipeline(const PipelineKey& key)
+    RHI::GPUShaderStageFlag::Bits GetShaderStageFlag(ShaderStage stage)
     {
-        const std::filesystem::path shader_dir = CommandLine::GetProgramPath().parent_path() / SHADER_DIR;
-        const std::vector<u8> vertex_data = LoadFile((shader_dir / key.vertex_shader).string().c_str());
-        const std::vector<u8> fragment_data = LoadFile((shader_dir / key.fragment_shader).string().c_str());
+        switch (stage)
+        {
+            case ShaderStage::Vertex:   return RHI::GPUShaderStageFlag::Vertex;
+            case ShaderStage::Fragment: return RHI::GPUShaderStageFlag::Fragment;
+            case ShaderStage::Compute:  return RHI::GPUShaderStageFlag::Compute;
+        }
 
-        GraphicsPipeline result;
+        return RHI::GPUShaderStageFlag::None;
+    }
 
-        RHI::GPUShaderDesc vertex_shader_desc;
-        vertex_shader_desc.bytecode = vertex_data.data();
-        vertex_shader_desc.bytecode_size = vertex_data.size();
-        vertex_shader_desc.stage_flag = RHI::GPUShaderStageFlag::Vertex;
-        result.vertex_shader.reset(RHI::GetRHI()->CreateShader(vertex_shader_desc));
+    const RHI::GPUShader* FindShader(u64 id)
+    {
+        const auto existing = s_shaders.find(id);
+        ensure(existing != s_shaders.end(), "The shader %016llx is not loaded", id);
 
-        RHI::GPUShaderDesc fragment_shader_desc;
-        fragment_shader_desc.bytecode = fragment_data.data();
-        fragment_shader_desc.bytecode_size = fragment_data.size();
-        fragment_shader_desc.stage_flag = RHI::GPUShaderStageFlag::Fragment;
-        result.fragment_shader.reset(RHI::GetRHI()->CreateShader(fragment_shader_desc));
+        return existing != s_shaders.end() ? existing->second.get() : nullptr;
+    }
 
+    std::unique_ptr<RHI::GPUGraphicsPipeline> BuildGraphicsPipeline(const GraphicsPipelineKey& key, const RHI::GPUShader& vertex_shader, const RHI::GPUShader& fragment_shader)
+    {
         RHI::GPUGraphicsPipelineDesc desc;
-        desc.vertex_shader = result.vertex_shader.get();
-        desc.fragment_shader = result.fragment_shader.get();
+        desc.vertex_shader = &vertex_shader;
+        desc.fragment_shader = &fragment_shader;
         desc.topology = key.line_list ? RHI::GPUPrimitiveTopology::LineList : RHI::GPUPrimitiveTopology::TriangleList;
         desc.polygon_mode = key.line_list || key.wireframe ? RHI::GPUPolygonMode::Line : RHI::GPUPolygonMode::Fill;
         desc.cull_mode = key.cull;
@@ -955,29 +957,40 @@ namespace
             desc.dst_blend_factor_alpha = RHI::GPUBlendFactor::Zero;
         }
 
-        result.pipeline.reset(RHI::GetRHI()->CreateGraphicsPipeline(desc));
-
-        return result;
+        return std::unique_ptr<RHI::GPUGraphicsPipeline>(RHI::GetRHI()->CreateGraphicsPipeline(desc));
     }
 
-    ComputePipeline CreateComputePipeline(std::string_view compute_shader)
+    std::unique_ptr<RHI::GPUComputePipeline> BuildComputePipeline(const RHI::GPUShader& shader)
     {
-        const std::filesystem::path shader_dir = CommandLine::GetProgramPath().parent_path() / SHADER_DIR;
-        const std::vector<u8> compute_data = LoadFile((shader_dir / compute_shader).string().c_str());
-
-        ComputePipeline result;
-
-        RHI::GPUShaderDesc compute_shader_desc;
-        compute_shader_desc.bytecode = compute_data.data();
-        compute_shader_desc.bytecode_size = compute_data.size();
-        compute_shader_desc.stage_flag = RHI::GPUShaderStageFlag::Compute;
-        result.shader.reset(RHI::GetRHI()->CreateShader(compute_shader_desc));
-
         RHI::GPUComputePipelineDesc desc;
-        desc.computeShader = result.shader.get();
-        result.pipeline.reset(RHI::GetRHI()->CreateComputePipeline(desc));
+        desc.computeShader = &shader;
 
-        return result;
+        return std::unique_ptr<RHI::GPUComputePipeline>(RHI::GetRHI()->CreateComputePipeline(desc));
+    }
+
+    GraphicsPipeline CreateGraphicsPipeline(const GraphicsPipelineKey& key)
+    {
+        const RHI::GPUShader* vertex_shader = FindShader(key.vertex_shader);
+        const RHI::GPUShader* fragment_shader = FindShader(key.fragment_shader);
+
+        if (vertex_shader == nullptr || fragment_shader == nullptr)
+        {
+            return {};
+        }
+
+        return { BuildGraphicsPipeline(key, *vertex_shader, *fragment_shader) };
+    }
+
+    ComputePipeline CreateComputePipeline(u64 compute_shader)
+    {
+        const RHI::GPUShader* shader = FindShader(compute_shader);
+
+        if (shader == nullptr)
+        {
+            return {};
+        }
+
+        return { BuildComputePipeline(*shader) };
     }
 
     void ApplyTextureUse(
@@ -2500,7 +2513,7 @@ Viewport GetViewport()
     return { Application::Get().GetMainWindow()->GetFramebufferSize() };
 }
 
-const GraphicsPipeline& GetPipeline(const PipelineKey& key)
+const GraphicsPipeline& GetPipeline(const GraphicsPipelineKey& key)
 {
     const auto existing = s_pipeline_cache.entries.find(key);
     if (existing != s_pipeline_cache.entries.end())
@@ -2511,7 +2524,7 @@ const GraphicsPipeline& GetPipeline(const PipelineKey& key)
     return s_pipeline_cache.entries.emplace(key, CreateGraphicsPipeline(key)).first->second;
 }
 
-const ComputePipeline& GetComputePipeline(std::string_view compute_shader)
+const ComputePipeline& GetComputePipeline(u64 compute_shader)
 {
     const auto existing = s_pipeline_cache.compute_entries.find(compute_shader);
     if (existing != s_pipeline_cache.compute_entries.end())
@@ -2846,6 +2859,7 @@ void ShutdownGraphics()
     s_frame = FrameState();
     s_upload_queue = UploadQueue();
     s_pipeline_cache = PipelineCache();
+    s_shaders.clear();
     s_vertex_pool.Reset();
     s_index_pool.Reset();
 
@@ -2914,6 +2928,140 @@ const Font* FindFont(u64 key)
     const auto existing = s_fonts.find(key);
 
     return existing != s_fonts.end() ? &existing->second : nullptr;
+}
+
+Task<bool> Shader::OnLoaded(u64 id, Shader& shader, const BulkReader& bulk)
+{
+    const ShaderFormat supported = RHI::GetDriver() == RHI::GPUDriver::Direct3D12 ? ShaderFormat::DXIL : ShaderFormat::SPIRV;
+
+    if (shader.format != supported)
+    {
+        Log::Error("[Graphics] %s holds %s, which the active RHI cannot consume\n", bulk.path.c_str(), shader.format == ShaderFormat::SPIRV ? "SPIR-V" : "DXIL");
+        co_return false;
+    }
+
+    RHI::GPUShaderDesc desc;
+    desc.bytecode = shader.bytecode.data();
+    desc.bytecode_size = shader.bytecode.size();
+    desc.stage_flag = GetShaderStageFlag(shader.stage);
+
+    std::unique_ptr<RHI::GPUShader> created(RHI::GetRHI()->CreateShader(desc));
+
+    if (created == nullptr)
+    {
+        Log::Error("[Graphics] Failed to create the shader of %s\n", bulk.path.c_str());
+        co_return false;
+    }
+
+    const auto find_shader = [&](u64 shader_id) -> const RHI::GPUShader*
+    {
+        if (shader_id == id)
+        {
+            return created.get();
+        }
+
+        const auto existing = s_shaders.find(shader_id);
+
+        return existing != s_shaders.end() ? existing->second.get() : nullptr;
+    };
+
+    std::vector<std::pair<GraphicsPipeline*, std::unique_ptr<RHI::GPUGraphicsPipeline>>> graphics_pipelines;
+    std::vector<std::pair<ComputePipeline*, std::unique_ptr<RHI::GPUComputePipeline>>> compute_pipelines;
+
+    for (auto& [key, entry] : s_pipeline_cache.entries)
+    {
+        if (key.vertex_shader != id && key.fragment_shader != id)
+        {
+            continue;
+        }
+
+        const RHI::GPUShader* vertex_shader = find_shader(key.vertex_shader);
+        const RHI::GPUShader* fragment_shader = find_shader(key.fragment_shader);
+
+        if (vertex_shader == nullptr || fragment_shader == nullptr)
+        {
+            continue;
+        }
+
+        std::unique_ptr<RHI::GPUGraphicsPipeline> pipeline = BuildGraphicsPipeline(key, *vertex_shader, *fragment_shader);
+
+        if (pipeline == nullptr)
+        {
+            Log::Error("[Graphics] Failed to build a pipeline with the shader of %s\n", bulk.path.c_str());
+            co_return false;
+        }
+
+        graphics_pipelines.emplace_back(&entry, std::move(pipeline));
+    }
+
+    const auto compute = s_pipeline_cache.compute_entries.find(id);
+
+    if (compute != s_pipeline_cache.compute_entries.end())
+    {
+        std::unique_ptr<RHI::GPUComputePipeline> pipeline = BuildComputePipeline(*created);
+
+        if (pipeline == nullptr)
+        {
+            Log::Error("[Graphics] Failed to build a pipeline with the shader of %s\n", bulk.path.c_str());
+            co_return false;
+        }
+
+        compute_pipelines.emplace_back(&compute->second, std::move(pipeline));
+    }
+
+    for (auto& [entry, pipeline] : graphics_pipelines)
+    {
+        DeferRelease([old = std::move(entry->pipeline)]() {});
+        entry->pipeline = std::move(pipeline);
+    }
+
+    for (auto& [entry, pipeline] : compute_pipelines)
+    {
+        DeferRelease([old = std::move(entry->pipeline)]() {});
+        entry->pipeline = std::move(pipeline);
+    }
+
+    std::unique_ptr<RHI::GPUShader>& slot = s_shaders[id];
+
+    if (slot != nullptr)
+    {
+        DeferRelease([old = std::move(slot)]() {});
+    }
+
+    slot = std::move(created);
+
+    co_return true;
+}
+
+void Shader::OnUnloaded(u64 id)
+{
+    std::erase_if(s_pipeline_cache.entries, [id](auto& entry)
+    {
+        if (entry.first.vertex_shader != id && entry.first.fragment_shader != id)
+        {
+            return false;
+        }
+
+        DeferRelease([old = std::move(entry.second.pipeline)]() {});
+
+        return true;
+    });
+
+    const auto compute = s_pipeline_cache.compute_entries.find(id);
+
+    if (compute != s_pipeline_cache.compute_entries.end())
+    {
+        DeferRelease([old = std::move(compute->second.pipeline)]() {});
+        s_pipeline_cache.compute_entries.erase(compute);
+    }
+
+    const auto shader = s_shaders.find(id);
+
+    if (shader != s_shaders.end())
+    {
+        DeferRelease([old = std::move(shader->second)]() {});
+        s_shaders.erase(shader);
+    }
 }
 
 class GraphicsModule final : public IModule

@@ -25,6 +25,7 @@ public:
     // as paths under the directory with forward slashes. A file that changed more than
     // once is reported once.
     std::vector<std::string> TakeChanges();
+    std::vector<std::string> TakeRemovals();
 
 private:
     std::unique_ptr<State> state;

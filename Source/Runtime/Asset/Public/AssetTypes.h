@@ -2,21 +2,18 @@
 
 #include <coroutine>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include <Archive.h>
 #include <BulkData.h>
 #include <CoreTypes.h>
+#include <Delegate.h>
 #include <Jobs/Task.h>
+#include <Utils/Time.h>
 
-// An asset is named by HashName of its cooked path under Assets/, such as
-// "Models/Cube.model". The cooking tools hash the same path, so a cooked
-// level refers to an asset by the ID the runtime loads it under, and Graphics
-// keeps the GPU half of an asset under that same ID.
-using AssetId = u64;
-
-inline constexpr AssetId InvalidAssetId = 0;
+#include "AssetFormat.h"
 
 // Names an asset without keeping it loaded. It is a plain ID, so it can live in
 // a component and in the level image the component is copied from.
@@ -36,6 +33,7 @@ struct AssetHandle
 struct Mesh;
 struct Bitmap;
 struct Font;
+struct Shader;
 struct Level;
 struct Material;
 struct AudioClip;
@@ -43,12 +41,13 @@ struct AudioClip;
 using MeshHandle     = AssetHandle<Mesh>;
 using BitmapHandle   = AssetHandle<Bitmap>;
 using FontHandle     = AssetHandle<Font>;
+using ShaderHandle   = AssetHandle<Shader>;
 using LevelHandle    = AssetHandle<Level>;
 using MaterialHandle = AssetHandle<Material>;
 using AudioHandle    = AssetHandle<AudioClip>;
 
 // Loads the assets of one cooked type, which the manager keeps by the magic in
-// the header of the file. The Python encoders turn source files into the layout
+// the header of the file. The cook tools turn source files into the layout
 // the C++ type declares, so AssetLoader<T> is the only implementation. Every
 // cooked file starts with the header the manager reads (magic, version, the size
 // of the bulk section and dependencies), the loader reads the payload that
@@ -63,6 +62,11 @@ public:
     // version.
     virtual u32 GetMagic() const = 0;
     virtual u32 GetVersion() const = 0;
+
+    // The name of the type, which the stats and the logs call its assets by, and the
+    // memory a loaded asset of it holds on the CPU.
+    virtual std::string_view GetName() const = 0;
+    virtual u64 GetMemorySize(const void* payload) const = 0;
 
     // Reads the payload and makes the asset usable: the loader keeps the payload,
     // and the type reads its bulk data into what uses it, such as Graphics, under
@@ -86,18 +90,14 @@ enum class AssetState : u8
     Failed
 };
 
-// The manager's record of one asset in the manifest. It lives from mount to
+// The manager's record of one asset in the registry. It lives from mount to
 // shutdown, so AssetRef and AssetFuture can point at it while the asset itself
 // loads, reloads and unloads.
 struct AssetEntry
 {
-    AssetId id = InvalidAssetId;
-
-    // The name the manifest gives the file, which the scripts find it by.
-    std::string name;
-
-    // The cooked file, from the manifest.
-    std::string path;
+    // What the registry says of the asset. Its path names the asset in the log and
+    // is what the scripts find it by.
+    AssetRecord record;
 
     AssetState state = AssetState::Unloaded;
 
@@ -124,6 +124,20 @@ struct AssetEntry
 
     // The callers waiting for the load in progress through LoadAsync.
     std::vector<std::coroutine_handle<>> waiters;
+
+    // How many loads and reloads have succeeded.
+    u32 revision = 0;
+
+    // What the last successful load read from disk, the file size in bytes, and what
+    // the loaded asset holds on the CPU.
+    u64 disk_size = 0;
+    u64 memory_size = 0;
+
+    // How long the last successful load took, from its start to its completion.
+    Timespan load_time;
+
+    // Broadcast with the ID of the asset after every successful reload.
+    MulticastDelegate<void(AssetId)> on_reloaded;
 };
 
 // Pins a loaded asset and gives access to it: UnloadUnused leaves the asset

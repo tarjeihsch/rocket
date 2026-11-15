@@ -204,6 +204,12 @@ uint32_t Stats_GetTimelineTrackCount(void* stat);
 double Stats_GetTimelineLength(void* stat);
 uint32_t Stats_GetTimelineSpanCapacity();
 uint32_t Stats_GetTimelineSpans(void* stat, uint32_t track, float* spans, uint32_t capacity);
+uint32_t Stats_GetTableColumnCount(void* stat);
+const char* Stats_GetTableColumnName(void* stat, uint32_t column);
+uint8_t Stats_GetTableColumnType(void* stat, uint32_t column);
+uint32_t Stats_GetTableRowCount(void* stat);
+double Stats_GetTableNumber(void* stat, uint32_t row, uint32_t column);
+const char* Stats_GetTableText(void* stat, uint32_t row, uint32_t column);
 
 ]]
 )lua";
@@ -322,7 +328,8 @@ static constexpr std::string_view StatsSource = R"lua(
 local ffi = require("ffi")
 local C = ffi.C
 
-StatType = { Cycle = 0, Float = 1, Counter = 2, Timeline = 3, Memory = 4 }
+StatType = { Cycle = 0, Float = 1, Counter = 2, Timeline = 3, Memory = 4, Table = 5 }
+StatColumnType = { Text = 0, Integer = 1, Bytes = 2, Duration = 3 }
 
 local TimelineSpanCapacity = C.Stats_GetTimelineSpanCapacity()
 local timelineBuffer = ffi.new("float[?]", TimelineSpanCapacity * 2)
@@ -413,6 +420,32 @@ function GetStatTimelineSpans(stat, track, spans)
     end
 
     return spans
+end
+
+function GetStatTableColumns(stat)
+    local columns = {}
+
+    for index = 1, C.Stats_GetTableColumnCount(stat) do
+        columns[index] = {
+            name = ffi.string(C.Stats_GetTableColumnName(stat, index - 1)),
+            type = C.Stats_GetTableColumnType(stat, index - 1),
+        }
+    end
+
+    return columns
+end
+
+function GetStatTableRowCount(stat)
+    return C.Stats_GetTableRowCount(stat)
+end
+
+-- The row and the column are counted from 1.
+function GetStatTableCell(stat, row, column)
+    if C.Stats_GetTableColumnType(stat, column - 1) == StatColumnType.Text then
+        return ffi.string(C.Stats_GetTableText(stat, row - 1, column - 1))
+    end
+
+    return C.Stats_GetTableNumber(stat, row - 1, column - 1)
 end
 )lua";
 

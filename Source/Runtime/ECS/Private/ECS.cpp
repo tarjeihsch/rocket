@@ -14,6 +14,7 @@
 #include <TickScheduler.h>
 
 #include "ECSGlobals.h"
+#include "ECSImage.h"
 
 // How many actors and components there are, and what they take, are read once a frame. How
 // many were added and removed is recorded where it happens, by the calls to add and remove:
@@ -28,10 +29,6 @@ DECLARE_COUNTER_STAT(ActorsAdded, "Actors added", ECS);
 DECLARE_COUNTER_STAT(ActorsRemoved, "Actors removed", ECS);
 DECLARE_COUNTER_STAT(ComponentsAdded, "Components added", ECS);
 DECLARE_COUNTER_STAT(ComponentsRemoved, "Components removed", ECS);
-
-// 'WRLD' read as a little-endian u32: the header of the ECS in a level image.
-static constexpr u32 ImageMagic = 0x444C5257u;
-static constexpr u32 ImageVersion = 2;
 
 // The answer of the bridge to a component that is not there.
 static constexpr uint32_t InvalidIndex = 0xFFFFFFFFu;

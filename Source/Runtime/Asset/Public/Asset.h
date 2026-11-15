@@ -1,6 +1,7 @@
 #pragma once
 
 #include <concepts>
+#include <memory>
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
@@ -11,6 +12,8 @@
 #include <Jobs/Task.h>
 #include <Log.h>
 
+#include "AssetFormat.h"
+#include "AssetSource.h"
 #include "AssetTypes.h"
 
 // An asset type with bulk data declares what makes it usable once its payload is
@@ -26,11 +29,17 @@ inline constexpr bool has_asset_on_loaded = requires(T& asset, const BulkReader&
 template<typename T>
 inline constexpr bool has_asset_on_unloaded = requires { T::OnUnloaded(AssetId()); };
 
+// A type whose loaded asset holds more than its own size, such as the bytes of an
+// array, declares how much, so the stats count what the asset costs.
+template<typename T>
+inline constexpr bool has_asset_memory_size = requires(const T& asset) { { T::GetMemorySize(asset) } -> std::convertible_to<u64>; };
+
 // Loads the assets of one type. The type declares the layout the cooked payload
 // has, so no loader is written per type. A trivially copyable type is the
 // payload itself, copied whole after the size it is checked against. Any other
 // type declares an operator<< for Archive, which is how Level and Mesh read
-// their arrays. The type declares its header as AssetMagic and AssetVersion.
+// their arrays. The type declares its header as AssetMagic and AssetVersion, and its
+// name as AssetName.
 template<typename T>
 class AssetLoader final : public IAssetLoader
 {
@@ -43,6 +52,25 @@ public:
     u32 GetVersion() const override
     {
         return T::AssetVersion;
+    }
+
+    std::string_view GetName() const override
+    {
+        return T::AssetName;
+    }
+
+    u64 GetMemorySize(const void* payload) const override
+    {
+        const T& asset = *static_cast<const T*>(payload);
+
+        if constexpr (has_asset_memory_size<T>)
+        {
+            return T::GetMemorySize(asset);
+        }
+        else
+        {
+            return sizeof(T);
+        }
     }
 
     Task<const void*> Load(AssetId id, Archive& archive, const BulkReader& bulk) override
@@ -82,25 +110,7 @@ public:
 private:
     static bool Read(Archive& archive, T& value)
     {
-        if constexpr (std::is_trivially_copyable_v<T>)
-        {
-            // Its size comes first, the way a component set in a level image is
-            // guarded, so a payload cooked against another layout is refused
-            // instead of misread.
-            u64 size = 0;
-            archive << size;
-
-            if (size != sizeof(T))
-            {
-                return false;
-            }
-
-            archive.Serialize(&value, sizeof(T));
-        }
-        else
-        {
-            archive << value;
-        }
+        SerializeAssetPayload(archive, value);
 
         return !archive.IsError();
     }
@@ -239,6 +249,18 @@ public:
     // file fails to load keeps the version it had.
     void Reload(AssetId id);
 
+    // Broadcast with the ID after every successful reload of the asset. The ID has to
+    // be in the manifest.
+    MulticastDelegate<void(AssetId)>& OnReloaded(AssetId id);
+
+    // How many loads and reloads of the asset have succeeded, or 0 for an ID the
+    // manifest does not list.
+    u32 GetRevision(AssetId id);
+
+    // Reads the registry again, adds an entry for every asset it newly lists and updates
+    // the records of the others. An entry is never removed, since refs and futures point at it.
+    void Refresh();
+
     // Finishes the loads in flight and unloads every asset. The coroutines awaiting a
     // load have to have ended before this, and are not resumed.
     void Shutdown();
@@ -247,7 +269,10 @@ private:
     friend class AssetModule;
 
     void RegisterLoader(IAssetLoader& loader);
-    void Mount();
+
+    // Reads the manifest through the source, which every load and reload then
+    // reads its files from, and watches the directory the source names.
+    void Mount(std::unique_ptr<IAssetSource> source);
 
     AssetEntry* FindEntry(AssetId id);
 
@@ -266,6 +291,8 @@ private:
 
     // The registered loaders by the magic of their format.
     std::unordered_map<u32, IAssetLoader*> loaders;
+
+    std::unique_ptr<IAssetSource> asset_source;
 };
 
 // Awaits a LoadAsync. The awaiting coroutine resumes on the main thread, within

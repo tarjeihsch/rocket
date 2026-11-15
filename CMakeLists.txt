@@ -55,6 +55,7 @@ add_subdirectory(Source/Runtime/Asset)
 add_subdirectory(Source/Runtime/Physics)
 add_subdirectory(Source/Runtime/VM)
 add_subdirectory(Source/Runtime/ECS)
+add_subdirectory(Source/Developer/Cook)
 
 enable_testing()
 option(ROCKET_BUILD_RHI_TESTS "Build RHI hardware and shader conformance tests" OFF)
@@ -70,6 +71,7 @@ add_test(NAME FrameAllocator COMMAND FrameAllocatorTest)
 add_test(NAME Task COMMAND TaskTest)
 add_test(NAME ParallelFor COMMAND ParallelForTest)
 add_test(NAME BlockAllocator COMMAND BlockAllocatorTest)
+add_test(NAME Stats COMMAND StatsTest)
 
 add_subdirectory(Source/Tests/Graphics)
 add_test(NAME FrameQueues COMMAND FrameQueuesTest)
@@ -86,6 +88,9 @@ add_test(NAME Platform COMMAND PlatformTest)
 
 add_subdirectory(Source/Tests/UI)
 add_test(NAME UI COMMAND UIScriptTest)
+
+add_subdirectory(Source/Tests/Cook)
+add_test(NAME Cook COMMAND CookTest)
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set_target_properties(glfw PROPERTIES FOLDER "ThirdParty/glfw")
@@ -158,8 +163,19 @@ install(EXPORT RocketTargets
 
 install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/RocketConfig.cmake
+    CMake/RocketCook.cmake
     DESTINATION cmake
 )
+
+install(TARGETS RocketCook
+    RUNTIME DESTINATION bin
+    LIBRARY DESTINATION bin
+    ARCHIVE DESTINATION lib/$<CONFIG>
+)
+install(DIRECTORY Binaries/ThirdParty/ DESTINATION bin/ThirdParty)
+install(FILES Source/Developer/Cook/Public/CookBridge.inl DESTINATION python/rocket)
+install(DIRECTORY Source/Tools/rocket DESTINATION python PATTERN "__pycache__" EXCLUDE)
+install(FILES Source/Tools/requirements.txt DESTINATION python)
 
 foreach(module IN LISTS ROCKET_EXPORT_LIBS)
     install(DIRECTORY Source/Runtime/${module}/Public/
