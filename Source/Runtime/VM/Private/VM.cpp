@@ -316,12 +316,13 @@ end
 
 // The stats of the engine: the groups and the stats in the order they were registered, over the
 // functions of the bridge declared in CoreModule.h. A group and a stat are handles, which a script
-// compares with ==. A stat's values are numbers, and a cycle's times are in milliseconds.
+// compares with ==. A stat's values are numbers, a cycle's times are in milliseconds, and a memory
+// stat's values are bytes.
 static constexpr std::string_view StatsSource = R"lua(
 local ffi = require("ffi")
 local C = ffi.C
 
-StatType = { Cycle = 0, Float = 1, Counter = 2, Timeline = 3 }
+StatType = { Cycle = 0, Float = 1, Counter = 2, Timeline = 3, Memory = 4 }
 
 local TimelineSpanCapacity = C.Stats_GetTimelineSpanCapacity()
 local timelineBuffer = ffi.new("float[?]", TimelineSpanCapacity * 2)

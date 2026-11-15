@@ -24,11 +24,13 @@
 //   DECLARE_FLOAT_STAT(Accumulator, "Accumulator (ms)", Physics);
 //   DECLARE_COUNTER_STAT(Events, "Move Events", Physics);
 //   DECLARE_TIMELINE_STAT(Islands, "Islands", Physics);
+//   DECLARE_MEMORY_STAT(Shapes, "Shapes", Physics);
 //
 //   SCOPE_CYCLE_COUNTER(Step);
 //   SET_FLOAT_STAT(Accumulator, 3.5f);
 //   ADD_COUNTER_STAT(Events, 4);
 //   SCOPE_TIMELINE_COUNTER(Islands, track);
+//   ADD_MEMORY_STAT(Shapes, sizeof(Shape));
 //
 // A group is shared between files with DECLARE_STAT_GROUP_EXTERN. A stat is
 // private to the file that declares it. The variable of a group is declared with
@@ -67,6 +69,7 @@ enum class StatType : u8
     Float,
     Counter,
     Timeline,
+    Memory,
 };
 
 class StatBase
@@ -172,6 +175,34 @@ private:
     i32 last = 0;
     float average = 0.0f;
     i32 peak = 0;
+};
+
+// Bytes held, which carry over from frame to frame. Set takes the amount as a whole, and records
+// only while the group is shown. Add changes it, and records always, so an amount kept by its
+// changes is right whenever the group is turned on.
+class StatMemory final : public StatBase
+{
+public:
+    StatMemory(const char* name, StatGroup& group)
+        : StatBase(name, group, StatType::Memory)
+    {
+    }
+
+    void Set(i64 bytes) { value.store(bytes, std::memory_order_relaxed); }
+    void Add(i64 bytes) { value.fetch_add(bytes, std::memory_order_relaxed); }
+
+    void EndFrame() override;
+
+    i64 GetLast() const { return last; }
+    double GetAverage() const { return average; }
+    i64 GetPeak() const { return peak; }
+
+private:
+    std::atomic<i64> value = 0;
+
+    i64 last = 0;
+    double average = 0.0;
+    i64 peak = 0;
 };
 
 // When the scopes ran over the last kTimelineHistory, on a track per thread. A track
@@ -330,7 +361,7 @@ namespace Stats
     // The values of a stat as numbers, for a reader that does not know its type. A cycle's
     // times are in milliseconds, and a counter's last and peak are whole numbers. Calls is the
     // count of a cycle's last frame, and 0 for the other types. A timeline's times are its
-    // span time in milliseconds, and its calls are its spans.
+    // span time in milliseconds, and its calls are its spans. A memory stat's values are bytes.
     double GetLast(const StatBase& stat);
     double GetAverage(const StatBase& stat);
     double GetPeak(const StatBase& stat);
@@ -360,12 +391,15 @@ namespace Stats
 #define DECLARE_FLOAT_STAT(Name, DisplayName, Group) static StatFloat Stat_##Name(DisplayName, StatGroup_##Group)
 #define DECLARE_COUNTER_STAT(Name, DisplayName, Group) static StatCounter Stat_##Name(DisplayName, StatGroup_##Group)
 #define DECLARE_TIMELINE_STAT(Name, DisplayName, Group) static StatTimeline Stat_##Name(DisplayName, StatGroup_##Group)
+#define DECLARE_MEMORY_STAT(Name, DisplayName, Group) static StatMemory Stat_##Name(DisplayName, StatGroup_##Group)
 
 #define SCOPE_CYCLE_COUNTER(Name) StatCycleScope STATS_CONCAT(StatScope_, __LINE__)(Stat_##Name)
 #define SCOPE_TIMELINE_COUNTER(Name, Track) StatTimelineScope STATS_CONCAT(StatScope_, __LINE__)(Stat_##Name, Track)
 #define SET_TIMELINE_TRACK_COUNT(Name, Count) Stat_##Name.SetTrackCount(Count)
 #define SET_FLOAT_STAT(Name, Value) do { if (Stat_##Name.GetGroup().IsEnabled()) { Stat_##Name.Set(Value); } } while (0)
 #define ADD_COUNTER_STAT(Name, Amount) do { if (Stat_##Name.GetGroup().IsEnabled()) { Stat_##Name.Add(Amount); } } while (0)
+#define SET_MEMORY_STAT(Name, Bytes) do { if (Stat_##Name.GetGroup().IsEnabled()) { Stat_##Name.Set(static_cast<i64>(Bytes)); } } while (0)
+#define ADD_MEMORY_STAT(Name, Bytes) Stat_##Name.Add(static_cast<i64>(Bytes))
 
 #else
 
@@ -376,11 +410,14 @@ namespace Stats
 #define DECLARE_FLOAT_STAT(Name, DisplayName, Group) static_assert(true)
 #define DECLARE_COUNTER_STAT(Name, DisplayName, Group) static_assert(true)
 #define DECLARE_TIMELINE_STAT(Name, DisplayName, Group) static_assert(true)
+#define DECLARE_MEMORY_STAT(Name, DisplayName, Group) static_assert(true)
 
 #define SCOPE_CYCLE_COUNTER(Name) ((void)0)
 #define SCOPE_TIMELINE_COUNTER(Name, Track) ((void)0)
 #define SET_TIMELINE_TRACK_COUNT(Name, Count) ((void)0)
 #define SET_FLOAT_STAT(Name, Value) ((void)0)
 #define ADD_COUNTER_STAT(Name, Amount) ((void)0)
+#define SET_MEMORY_STAT(Name, Bytes) ((void)0)
+#define ADD_MEMORY_STAT(Name, Bytes) ((void)0)
 
 #endif

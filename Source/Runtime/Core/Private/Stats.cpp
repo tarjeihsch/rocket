@@ -103,6 +103,18 @@ void StatCounter::EndFrame()
     }
 }
 
+void StatMemory::EndFrame()
+{
+    last = value.load(std::memory_order_relaxed);
+
+    average += (static_cast<double>(last) - average) * kAverageWeight;
+
+    if (last > peak)
+    {
+        peak = last;
+    }
+}
+
 StatTimeline::StatTimeline(const char* name, StatGroup& group)
     : StatBase(name, group, StatType::Timeline), frame_start(Clock::GetTicks()), frame_end(frame_start)
 {
@@ -332,6 +344,8 @@ double Stats::GetLast(const StatBase& stat)
             return static_cast<const StatCounter&>(stat).GetLast();
         case StatType::Timeline:
             return static_cast<const StatTimeline&>(stat).GetLast().ToMilliseconds();
+        case StatType::Memory:
+            return static_cast<double>(static_cast<const StatMemory&>(stat).GetLast());
     }
 
     return 0.0;
@@ -349,6 +363,8 @@ double Stats::GetAverage(const StatBase& stat)
             return static_cast<const StatCounter&>(stat).GetAverage();
         case StatType::Timeline:
             return static_cast<const StatTimeline&>(stat).GetAverage().ToMilliseconds();
+        case StatType::Memory:
+            return static_cast<const StatMemory&>(stat).GetAverage();
     }
 
     return 0.0;
@@ -366,6 +382,8 @@ double Stats::GetPeak(const StatBase& stat)
             return static_cast<const StatCounter&>(stat).GetPeak();
         case StatType::Timeline:
             return static_cast<const StatTimeline&>(stat).GetPeak().ToMilliseconds();
+        case StatType::Memory:
+            return static_cast<double>(static_cast<const StatMemory&>(stat).GetPeak());
     }
 
     return 0.0;
