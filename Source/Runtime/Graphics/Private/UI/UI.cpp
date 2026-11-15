@@ -397,7 +397,7 @@ void UI::BeginWorldPanel(const char* id, const Matrix4x4f& transform, const UILa
     context.world_roots.push_back({ context.parent_stack[context.parent_stack.Size() - 1].node, transform * Matrix4x4f::Scale(Vector3(1.0f, -1.0f, 1.0f)), 0, 0 });
 }
 
-void UI::BeginScrollView(const char* id, float height)
+float UI::BeginScrollView(const char* id, float height)
 {
     const UIId view_id = GetID(id);
 
@@ -413,6 +413,8 @@ void UI::BeginScrollView(const char* id, float height)
 
     g_ui_context.id_stack.Push(view_id);
     OpenElement(view, view_id);
+
+    return view.scroll;
 }
 
 void UI::EndScrollView()
@@ -1000,7 +1002,8 @@ static void Arrange(UINode& node, const UIRect& clip)
     // last one reaches the end of the content box.
     if (layout.overflow == UIOverflow::Scroll)
     {
-        node.scroll = Math::Clamp(node.scroll, 0.0f, Math::Max(used - content.size.data[main], 0.0f));
+        node.scroll_max = Math::Max(used - content.size.data[main], 0.0f);
+        node.scroll = Math::Clamp(node.scroll, 0.0f, node.scroll_max);
         cursor -= node.scroll;
     }
 
@@ -1108,7 +1111,7 @@ static void TickUINewFrame(float delta_time)
     {
         if (node->layout.overflow == UIOverflow::Scroll)
         {
-            node->scroll -= wheel * g_ui_theme.scroll_speed;
+            node->scroll = Math::Clamp(node->scroll - wheel * g_ui_theme.scroll_speed, 0.0f, node->scroll_max);
             wheel = 0.0f;
         }
 
@@ -1348,14 +1351,21 @@ UI_API void UI_BeginWorldPanel(const char* id, const float* transform, const UIL
     UI::BeginWorldPanel(id, matrix, *layout);
 }
 
-UI_API void UI_BeginScrollView(const char* id, float height)
+UI_API float UI_BeginScrollView(const char* id, float height)
 {
-    UI::BeginScrollView(id, height);
+    return UI::BeginScrollView(id, height);
 }
 
 UI_API float UI_GetViewportHeight()
 {
     return static_cast<float>(GetViewport().extent.y);
+}
+
+UI_API float UI_MeasureText(const char* text)
+{
+    const Font* font = FindFont(g_ui_theme.font);
+
+    return font != nullptr ? MeasureText(*font, text, g_ui_theme.font_size).x : 0.0f;
 }
 
 UI_API void UI_EndScrollView()

@@ -24,11 +24,11 @@
 #include "CookSession.h"
 
 DECLARE_STAT_GROUP(Assets, "Assets");
-DECLARE_FLOAT_STAT(LoadedAssets, "Loaded", Assets);
+DECLARE_COUNTER_STAT(LoadedAssets, "Loaded", Assets);
 DECLARE_MEMORY_STAT(AssetMemory, "Memory", Assets);
 DECLARE_COUNTER_STAT(AssetLoads, "Loads", Assets);
 DECLARE_COUNTER_STAT(AssetReloads, "Reloads", Assets);
-DECLARE_FLOAT_STAT(FailingCooks, "Failing Cooks", Assets);
+DECLARE_COUNTER_STAT(FailingCooks, "Failing Cooks", Assets);
 
 // A cooked file that changed is reloaded once it has been quiet for this long. An
 // encoder writes a file in a burst of changes, and the reload should meet the end of it.
@@ -691,9 +691,9 @@ public:
             }
         }
 
-        SET_FLOAT_STAT(LoadedAssets, static_cast<float>(loaded));
+        ADD_COUNTER_STAT(LoadedAssets, static_cast<i32>(loaded));
         SET_MEMORY_STAT(AssetMemory, memory);
-        SET_FLOAT_STAT(FailingCooks, s_cook_session != nullptr ? static_cast<float>(s_cook_session->GetFailureCount()) : 0.0f);
+        ADD_COUNTER_STAT(FailingCooks, s_cook_session != nullptr ? static_cast<i32>(s_cook_session->GetFailureCount()) : 0);
     }
 
     static void FillTable(StatTableWriter& writer)
@@ -717,7 +717,8 @@ public:
 
         for (const AssetEntry* entry : loaded)
         {
-            writer.Text(entry->record.path);
+            const std::string_view path = entry->record.path;
+            writer.Text(path.substr(0, path.rfind('.')));
             writer.Text(entry->loader->GetName());
             writer.Number(static_cast<double>(entry->disk_size));
             writer.Number(static_cast<double>(entry->memory_size));

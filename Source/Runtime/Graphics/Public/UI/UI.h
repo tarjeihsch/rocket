@@ -54,8 +54,10 @@ namespace UI
     // any other element.
     void BeginWorldPanel(const char* id, const Matrix4x4f& transform, const UILayout& layout);
 
-    // A region height pixels high that the mouse wheel scrolls.
-    void BeginScrollView(const char* id, float height);
+    // A region height pixels high that the mouse wheel scrolls. Returns how far its
+    // content is scrolled, as the last layout left it, so a long list can declare only
+    // the children that show.
+    float BeginScrollView(const char* id, float height);
     void EndScrollView();
 
     // Sizes the next widget's frame (its button, track, field or bar), or the
@@ -123,9 +125,13 @@ extern "C"
     UI_API void UI_BeginPanel(const char* id, const UILayout* layout);
     UI_API void UI_EndPanel();
     UI_API void UI_BeginWorldPanel(const char* id, const float* transform, const UILayout* layout);
-    UI_API void UI_BeginScrollView(const char* id, float height);
+    UI_API float UI_BeginScrollView(const char* id, float height);
     UI_API void UI_EndScrollView();
     UI_API float UI_GetViewportHeight();
+
+    // The width of text set on one line in the font and size of the theme, or 0 while the
+    // font is not loaded.
+    UI_API float UI_MeasureText(const char* text);
     UI_API void UI_SetNextSize(const UISize* width, const UISize* height);
     UI_API void UI_GetDefaultLayout(UILayout* layout);
     UI_API bool UI_Button(const char* label);

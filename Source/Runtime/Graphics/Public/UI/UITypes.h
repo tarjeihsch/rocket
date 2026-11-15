@@ -238,8 +238,10 @@ struct UINode
     // elements under it.
     bool interactive = false;
 
-    // How far a scrolling element has moved its children.
+    // How far a scrolling element has moved its children, and the farthest the last
+    // layout let it, which the wheel stays within.
     float scroll = 0.0f;
+    float scroll_max = 0.0f;
 
     // Computed by the layout: the box of the element, the box its own text is
     // set in, and the part of the screen it may draw to.

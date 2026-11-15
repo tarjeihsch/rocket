@@ -136,9 +136,10 @@ void UI_EndColumn();
 void UI_BeginPanel(const char* id, const UILayout* layout);
 void UI_EndPanel();
 void UI_BeginWorldPanel(const char* id, const float* transform, const UILayout* layout);
-void UI_BeginScrollView(const char* id, float height);
+float UI_BeginScrollView(const char* id, float height);
 void UI_EndScrollView();
 float UI_GetViewportHeight();
+float UI_MeasureText(const char* text);
 void UI_SetNextSize(const UISize* width, const UISize* height);
 void UI_GetDefaultLayout(UILayout* layout);
 bool UI_Button(const char* label);
@@ -446,6 +447,17 @@ function GetStatTableCell(stat, row, column)
     end
 
     return C.Stats_GetTableNumber(stat, row - 1, column - 1)
+end
+
+-- A cell by its row and column counted from 0, for a reader that draws many cells: a text
+-- cell is the C string of the table, valid until the stats end the frame, so reading it
+-- makes no Lua string.
+function GetStatTableText(stat, row, column)
+    return C.Stats_GetTableText(stat, row, column)
+end
+
+function GetStatTableNumber(stat, row, column)
+    return C.Stats_GetTableNumber(stat, row, column)
 end
 )lua";
 
@@ -890,7 +902,7 @@ function BeginWorldPanel(id, transform, fields)
 end
 
 function BeginScrollView(id, height)
-    C.UI_BeginScrollView(id, height)
+    return C.UI_BeginScrollView(id, height)
 end
 
 function EndScrollView()
