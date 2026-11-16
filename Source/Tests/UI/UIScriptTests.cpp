@@ -388,10 +388,10 @@ int main(int argc, char** argv)
     Log::SetSink(CaptureLog);
 
     // The UI comes up before the VM, which runs the Lua of the UI when it starts.
-    Module::Register(GetCoreModule());
-    Module::Register(GetAssetModule());
-    Module::Register(GetUIModule());
-    Module::Register(GetVMModule());
+    Module::Register(Module::GetModule("CoreModule"));
+    Module::Register(Module::GetModule("AssetModule"));
+    Module::Register(Module::GetModule("UIModule"));
+    Module::Register(Module::GetModule("VMModule"));
 
     CheckLayout();
     CheckNextSize();
@@ -399,10 +399,10 @@ int main(int argc, char** argv)
     CheckWorldPanel();
     CheckTheme();
 
-    Module::Unregister(GetVMModule());
-    Module::Unregister(GetUIModule());
-    Module::Unregister(GetAssetModule());
-    Module::Unregister(GetCoreModule());
+    Module::Unregister(Module::GetModule("VMModule"));
+    Module::Unregister(Module::GetModule("UIModule"));
+    Module::Unregister(Module::GetModule("AssetModule"));
+    Module::Unregister(Module::GetModule("CoreModule"));
 
     assert(g_log.find("[Ensure]") == std::string::npos);
 

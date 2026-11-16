@@ -185,13 +185,13 @@ static void EnableEscapeCodes()
 }
 #endif
 
+// The window system: starts GLFW, pumps its message queue at the start of each
+// frame, and stops GLFW at shutdown. Registered before any module that creates a
+// window.
 class PlatformModule final : public IModule
 {
 public:
-    std::string_view GetName() const override
-    {
-        return "PlatformModule";
-    }
+    using IModule::IModule;
 
     void Init() override
     {
@@ -215,8 +215,4 @@ public:
     }
 };
 
-IModule* GetPlatformModule()
-{
-    static PlatformModule module;
-    return &module;
-}
+DECLARE_MODULE(PlatformModule);

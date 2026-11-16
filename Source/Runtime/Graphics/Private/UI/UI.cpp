@@ -1590,13 +1590,11 @@ UI_API void UI_PopID()
 }
 }
 
+// Begins and ends the frames of the UI around the Simulation stage.
 class UIModule final : public IModule
 {
 public:
-    std::string_view GetName() const override
-    {
-        return "UIModule";
-    }
+    using IModule::IModule;
 
     void Init() override
     {
@@ -1611,8 +1609,4 @@ public:
     }
 };
 
-IModule* GetUIModule()
-{
-    static UIModule module;
-    return &module;
-}
+DECLARE_MODULE(UIModule);

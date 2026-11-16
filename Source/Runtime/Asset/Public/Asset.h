@@ -335,8 +335,6 @@ struct AssetFuture
     }
 };
 
-class IModule* GetAssetModule();
-
 // Marks a function of the C bridge as exported from the executable, so that the FFI of
 // a script finds it by name in ffi.C.
 #ifndef ASSET_API

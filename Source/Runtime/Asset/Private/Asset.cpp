@@ -671,6 +671,8 @@ static void TickCompilerSession(float delta_time)
 class AssetModule final : public IModule
 {
 public:
+    using IModule::IModule;
+
 #if STATS_ENABLED
     static void TickStats(float delta_time)
     {
@@ -730,11 +732,6 @@ public:
         }
     }
 #endif
-
-    std::string_view GetName() const override
-    {
-        return "AssetModule";
-    }
 
     void Init() override
     {
@@ -797,11 +794,7 @@ static constexpr StatColumn AssetColumns[] =
 
 DECLARE_TABLE_STAT(AssetTable, "Loaded Assets", Assets, AssetColumns, AssetModule::FillTable);
 
-IModule* GetAssetModule()
-{
-    static AssetModule module;
-    return &module;
-}
+DECLARE_MODULE(AssetModule);
 
 // The pins the scripts hold, by the ID of the asset and how many of them.
 static std::unordered_map<AssetId, u32> s_retained;

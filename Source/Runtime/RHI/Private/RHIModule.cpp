@@ -1,16 +1,13 @@
-#include <RHIModule.h>
-
 #include <Common/RHI.h>
 #include <Module.h>
 #include <format>
 
+// The GPU driver the frames are rendered with. Registered after the platform, and
+// before any module that creates GPU resources.
 class RHIModule final : public IModule
 {
 public:
-    std::string_view GetName() const override
-    {
-        return "RHIModule";
-    }
+    using IModule::IModule;
 
     void Init() override
     {
@@ -35,8 +32,4 @@ public:
     }
 };
 
-IModule* GetRHIModule()
-{
-    static RHIModule module;
-    return &module;
-}
+DECLARE_MODULE(RHIModule);

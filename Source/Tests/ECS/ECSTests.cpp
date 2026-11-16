@@ -466,7 +466,7 @@ static const StatBase& FindECSStat(const char* name)
 static void CheckStats()
 {
     ECS::Clear();
-    GetECSModule()->Init();
+    Module::GetModule("ECSModule")->Init();
 
     const StatBase& actors = FindECSStat("Actors");
     const StatBase& capacity = FindECSStat("Actor capacity");
@@ -522,7 +522,7 @@ static void CheckStats()
     Stats::EndFrame();
 
     ECS::Clear();
-    GetECSModule()->Shutdown();
+    Module::GetModule("ECSModule")->Shutdown();
 }
 #endif
 

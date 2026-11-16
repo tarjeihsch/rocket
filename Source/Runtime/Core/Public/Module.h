@@ -5,18 +5,41 @@
 
 #include <string_view>
 
+class IModule;
+
+namespace Module
+{
+    // Adds the module to the table of the ones there are. Each module does it as the
+    // program starts, so it is found by name before anything registers it.
+    void Attach(IModule* module);
+}
+
 // A module owns one slice of the engine for the life of the process. It
 // bootstraps what it owns in Init, gives it back in Shutdown, and registers the
 // work it wants run in TickScheduler. It is never ticked itself, so boot order
 // and frame order stay separate lists.
+//
+// There is one of each module, declared with DECLARE_MODULE, and it is named after
+// its class. Registering it is what starts it.
 class IModule
 {
 public:
+    explicit IModule(std::string_view name)
+        : name(name)
+    {
+        Module::Attach(this);
+    }
+
     virtual ~IModule() = default;
 
-    // Names the module. The name identifies it, so the same module is only
-    // registered once.
-    virtual std::string_view GetName() const = 0;
+    IModule(const IModule&) = delete;
+    IModule& operator=(const IModule&) = delete;
+
+    // The name identifies the module, so the same module is only registered once.
+    std::string_view GetName() const
+    {
+        return name;
+    }
 
     virtual void Init() {}
     virtual void Shutdown() {}
@@ -27,10 +50,23 @@ public:
     {
         return HashName(GetName());
     }
+
+private:
+    std::string_view name;
 };
+
+// Declares the one instance of a module, which attaches itself as the program starts
+// under the name of its class. It belongs in the module's source file, never in a
+// header, where each file that includes it would declare one more. A module that is
+// only found by name is linked from a static library only when the library is linked
+// in whole.
+#define DECLARE_MODULE(Type) static Type Module_##Type(#Type)
 
 namespace Module
 {
+    // The module of the name. It must be attached.
+    IModule* GetModule(std::string_view name);
+
     // Registering is the boot: the module initializes as it registers, so the
     // order of these calls is the order the modules come up.
     void Register(IModule* module);

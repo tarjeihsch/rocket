@@ -273,7 +273,7 @@ static void TestStats()
 static void TestStatsPerFrame()
 {
     JobSystem& jobs = JobSystem::Get();
-    GetCoreModule()->Init();
+    Module::GetModule("CoreModule")->Init();
 
     const StatBase& pending = FindJobStat("Pending");
     const StatBase& live_tasks = FindJobStat("Live Tasks");
@@ -297,7 +297,7 @@ static void TestStatsPerFrame()
     assert(CVarBase::SetFromLine("stats_Jobs false"));
     Stats::EndFrame();
 
-    GetCoreModule()->Shutdown();
+    Module::GetModule("CoreModule")->Shutdown();
 }
 #endif
 

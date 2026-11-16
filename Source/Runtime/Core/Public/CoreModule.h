@@ -6,10 +6,6 @@
 
 #include <cstring>
 
-// The job system that runs the engine's asynchronous work, and the tick that runs the
-// jobs of its main lane. Registered before any module that schedules work.
-class IModule* GetCoreModule();
-
 // Marks a function of the C bridge as exported from the executable, so that the FFI of
 // a script finds it by name in ffi.C.
 #ifndef CORE_API

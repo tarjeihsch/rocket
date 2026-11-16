@@ -69,5 +69,3 @@ namespace Physics
     bool IsAwake(RigidbodyHandle body);
     void SetAwake(RigidbodyHandle body, bool awake);
 }
-
-class IModule* GetPhysicsModule();

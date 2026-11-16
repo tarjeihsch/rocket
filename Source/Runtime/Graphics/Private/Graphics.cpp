@@ -3300,10 +3300,7 @@ void Shader::OnUnloaded(u64 id)
 class GraphicsModule final : public IModule
 {
 public:
-    std::string_view GetName() const override
-    {
-        return "GraphicsModule";
-    }
+    using IModule::IModule;
 
     void Init() override
     {
@@ -3419,11 +3416,7 @@ public:
     }
 };
 
-IModule* GetGraphicsModule()
-{
-    static GraphicsModule module;
-    return &module;
-}
+DECLARE_MODULE(GraphicsModule);
 
 // The C bridge of the graphics module, declared in Graphics.h. Requests are taken at the
 // end of the next frame.

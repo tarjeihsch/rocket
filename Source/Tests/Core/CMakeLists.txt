@@ -7,6 +7,9 @@ target_link_libraries(DelegateTest PUBLIC Core)
 add_executable(JobSystemTest JobSystem.cpp)
 target_link_libraries(JobSystemTest PUBLIC Core)
 
+# Whole, so the modules the test finds by name are linked.
+set_property(TARGET JobSystemTest PROPERTY LINK_LIBRARY_OVERRIDE "WHOLE_ARCHIVE,Core")
+
 add_executable(JobCounterTest JobCounter.cpp)
 target_link_libraries(JobCounterTest PUBLIC Core)
 

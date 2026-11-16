@@ -636,9 +636,9 @@ int main(int argc, char** argv)
 
     Log::SetSink(CaptureLog);
 
-    Module::Register(GetCoreModule());
-    Module::Register(GetAssetModule());
-    Module::Register(GetVMModule());
+    Module::Register(Module::GetModule("CoreModule"));
+    Module::Register(Module::GetModule("AssetModule"));
+    Module::Register(Module::GetModule("VMModule"));
 
     CheckRunString();
     CheckCall();
@@ -656,11 +656,11 @@ int main(int argc, char** argv)
     CheckPreUpdate();
 
     g_reports.clear();
-    Module::Unregister(GetVMModule());
+    Module::Unregister(Module::GetModule("VMModule"));
     CheckShutdown();
 
-    Module::Unregister(GetAssetModule());
-    Module::Unregister(GetCoreModule());
+    Module::Unregister(Module::GetModule("AssetModule"));
+    Module::Unregister(Module::GetModule("CoreModule"));
 
     assert(g_log.find("[Ensure]") == std::string::npos);
 

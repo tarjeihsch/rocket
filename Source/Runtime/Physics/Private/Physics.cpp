@@ -601,10 +601,7 @@ static void TickPhysics(float delta_time)
 class PhysicsModule final : public IModule
 {
 public:
-    std::string_view GetName() const override
-    {
-        return "PhysicsModule";
-    }
+    using IModule::IModule;
 
     void Init() override
     {
@@ -625,8 +622,4 @@ public:
     }
 };
 
-IModule* GetPhysicsModule()
-{
-    static PhysicsModule s_physics_module;
-    return &s_physics_module;
-}
+DECLARE_MODULE(PhysicsModule);

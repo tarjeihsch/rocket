@@ -353,8 +353,6 @@ const Font* FindFont(u64 key);
 u64 GetIndexPoolAddress();
 u64 GetVertexPoolAddress();
 
-class IModule* GetGraphicsModule();
-
 // Marks a function of the C bridge as exported from the executable, so that the FFI of
 // a script or the editor finds it by name.
 #ifndef GRAPHICS_API

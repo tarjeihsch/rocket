@@ -16,6 +16,42 @@ struct ModuleEntry
 // TODO: Use an unordered map, hash key set to IModule::GetHashCode()
 static std::vector<ModuleEntry> s_modules;
 
+// The modules there are, registered or not. A function-local static, so a module
+// attached during static initialization does not depend on this list being
+// constructed first.
+static std::vector<IModule*>& AttachedModules()
+{
+    static std::vector<IModule*> modules;
+
+    return modules;
+}
+
+void Module::Attach(IModule* module)
+{
+    // The name is what a module is found by, so two modules cannot answer to it.
+    for (const IModule* attached : AttachedModules())
+    {
+        ensure(attached->GetName() != module->GetName());
+    }
+
+    AttachedModules().push_back(module);
+}
+
+IModule* Module::GetModule(std::string_view name)
+{
+    for (IModule* module : AttachedModules())
+    {
+        if (module->GetName() == name)
+        {
+            return module;
+        }
+    }
+
+    ensure(false, "No module is named %.*s", static_cast<int>(name.size()), name.data());
+
+    return nullptr;
+}
+
 static ModuleEntry* FindModule(u64 hash)
 {
     for (ModuleEntry& entry : s_modules)

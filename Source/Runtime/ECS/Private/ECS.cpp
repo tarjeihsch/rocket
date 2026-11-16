@@ -494,13 +494,12 @@ static void TickECSStats(float delta_time)
 }
 #endif
 
+// Registers the level asset, and clears the ECS as it shuts down. It runs after the asset
+// module, which its levels are loaded by.
 class ECSModule final : public IModule
 {
 public:
-    std::string_view GetName() const override
-    {
-        return "ECSModule";
-    }
+    using IModule::IModule;
 
     void Init() override
     {
@@ -522,11 +521,7 @@ public:
     }
 };
 
-IModule* GetECSModule()
-{
-    static ECSModule s_ecs_module;
-    return &s_ecs_module;
-}
+DECLARE_MODULE(ECSModule);
 
 Schema ECS::BuildSchema()
 {

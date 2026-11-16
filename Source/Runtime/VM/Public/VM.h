@@ -79,9 +79,6 @@ namespace VM
     void RegisterModule(std::string_view name, std::string_view source);
 }
 
-// Initializes the VM, and shuts it down.
-class IModule* GetVMModule();
-
 // The C bridge: what a script calls in the engine. The FFI trusts what it is told, so
 // each function here is declared to it as well, in VM.cpp, and a change to one is a
 // change to the other. A function of the bridge does not call back into Lua.

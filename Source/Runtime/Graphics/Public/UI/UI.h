@@ -98,9 +98,6 @@ namespace UI
     void PopID();
 }
 
-// Begins and ends the frames of the UI around the Simulation stage.
-class IModule* GetUIModule();
-
 // Marks a function of the C bridge as exported from the executable, so that the FFI of
 // a script finds it by name in ffi.C.
 #ifndef UI_API

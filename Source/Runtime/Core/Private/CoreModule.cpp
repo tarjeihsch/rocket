@@ -29,13 +29,12 @@ static void TickMainThread(float delta_time)
     }
 }
 
+// The job system that runs the engine's asynchronous work, and the tick that runs the
+// jobs of its main lane. Registered before any module that schedules work.
 class CoreModule final : public IModule
 {
 public:
-    std::string_view GetName() const override
-    {
-        return "CoreModule";
-    }
+    using IModule::IModule;
 
     void Init() override
     {
@@ -55,8 +54,4 @@ public:
     }
 };
 
-IModule* GetCoreModule()
-{
-    static CoreModule module;
-    return &module;
-}
+DECLARE_MODULE(CoreModule);

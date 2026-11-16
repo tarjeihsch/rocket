@@ -14,12 +14,8 @@
 
 #include "Application.h"
 
-// The window system: starts GLFW, pumps its message queue at the start of each
-// frame, and stops GLFW at shutdown. Registered before any module that creates a
-// window.
-//
-// It also gives the scripts the input, which reads the input of the frame as Input.hpp
-// does, with the same names, as globals:
+// The platform module gives the scripts the input, which reads the input of the frame as
+// Input.hpp does, with the same names, as globals:
 //
 //     if IsKeyPressed(Key.Space) then ... end
 //     if IsKeyDown(Key.S, Modifier.Ctrl) then ... end
@@ -32,7 +28,6 @@
 // others, and left out or nil they are ignored. The cursor is returned as two numbers.
 // Key, Button, Modifier and Context hold the values of the enums by their names, and
 // modifiers are combined with bit.bor. The VM sets the input up when it starts.
-class IModule* GetPlatformModule();
 
 // Marks a function of the C bridge as exported from the executable, so that the FFI of
 // a script finds it by name in ffi.C.

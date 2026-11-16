@@ -1685,13 +1685,11 @@ static void CallLevelFunction(const char* name, std::string_view level)
     }
 }
 
+// Initializes the VM, and shuts it down.
 class VMModule final : public IModule
 {
 public:
-    std::string_view GetName() const override
-    {
-        return "VMModule";
-    }
+    using IModule::IModule;
 
     void Init() override
     {
@@ -1725,8 +1723,4 @@ public:
     }
 };
 
-IModule* GetVMModule()
-{
-    static VMModule s_vm_module;
-    return &s_vm_module;
-}
+DECLARE_MODULE(VMModule);
