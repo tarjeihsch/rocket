@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from enum import Enum, IntEnum, auto
+from enum import Enum, IntEnum, IntFlag, auto
 from pathlib import Path, PurePosixPath
 
 
@@ -82,6 +82,11 @@ class BitmapFormat(IntEnum):
     RGBA8 = 0
     BC5 = 1
     BC7 = 2
+
+
+class BitmapFlags(IntFlag):
+    NONE = 0
+    CPU_READABLE = 1 << 0
 
 
 class ColorSpace(IntEnum):

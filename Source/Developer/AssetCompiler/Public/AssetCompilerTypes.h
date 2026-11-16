@@ -18,6 +18,7 @@ typedef struct AssetCompilerBitmap
     uint32_t mip_count;
     const uint8_t* texels;
     uint64_t texel_size;
+    uint32_t flags;
 } AssetCompilerBitmap;
 
 typedef struct AssetCompilerMaterialMap

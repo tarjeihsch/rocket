@@ -119,9 +119,9 @@ def quaternion_from_euler(euler: Sequence[float]) -> tuple[float, ...]:
     return tuple(quaternion)
 
 
-def write_bitmap(path: Path, width: int, height: int, format: int, mip_count: int, texels: bytes, links: Links) -> SaveResult:
+def write_bitmap(path: Path, width: int, height: int, format: int, mip_count: int, texels: bytes, flags: int, links: Links) -> SaveResult:
     buffer = _bytes(texels)
-    native = ffi.new("AssetCompilerBitmap *", (width, height, format, mip_count, buffer, len(texels)))
+    native = ffi.new("AssetCompilerBitmap *", (width, height, format, mip_count, buffer, len(texels), flags))
 
     return _save(lib.AssetCompiler_WriteBitmap, path, links, native)
 

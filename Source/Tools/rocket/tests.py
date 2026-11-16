@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import struct
 import tempfile
@@ -8,10 +9,11 @@ from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
 import numpy as np
+from PIL import Image
 
 from . import native
 from .pipeline import AssetCompiler, CompilationContext, Driver, Rules, explain, load_rules
-from .types import TARGETS, AssetKind, CacheKey, CompilationError, CompilationTask, Output, Reason, Status
+from .types import TARGETS, AssetKind, BitmapFlags, BitmapFormat, CacheKey, CompilationError, CompilationTask, Output, Reason, Status
 from .utils import encode_colors, generate_tangents, parse_json, read_glb
 
 
@@ -137,6 +139,49 @@ class DriverTests(unittest.TestCase):
 
         self.assertFalse(self.cook()[0])
         self.assertTrue((self.output / "Alpha.script").exists())
+
+
+class _TextureContext:
+    def __init__(self, settings: TextureSettings) -> None:
+        self._settings = settings
+        self.written: list[tuple] = []
+
+    def settings(self, defaults: TextureSettings) -> TextureSettings:
+        return self._settings
+
+    def read(self, path: Path) -> bytes:
+        output = io.BytesIO()
+        Image.new("RGBA", (3, 2), (10, 20, 30, 255)).save(output, "PNG")
+        return output.getvalue()
+
+    def begin(self, output: Output) -> _TextureContext:
+        return self
+
+    def write(self, writer, *arguments) -> None:
+        self.written.append(arguments)
+
+
+class TextureTests(unittest.TestCase):
+    def compile(self, settings: TextureSettings) -> tuple:
+        from .compilers import TextureCompilationTool
+
+        context = _TextureContext(settings)
+        TextureCompilationTool().compile(CompilationTask(Path("A.png"), PurePosixPath("A.png"), "A"), context)
+        self.assertEqual(len(context.written), 1)
+        return context.written[0]
+
+    def test_cpu_readable_reaches_the_writer(self) -> None:
+        from .compilers import TextureSettings
+
+        width, height, format, mip_count, texels, flags = self.compile(TextureSettings(compression="none", mips=False, bleed=False, cpu_readable=True))
+
+        self.assertEqual((width, height, format, mip_count, len(texels)), (3, 2, BitmapFormat.RGBA8, 1, 24))
+        self.assertEqual(flags, BitmapFlags.CPU_READABLE)
+
+    def test_bitmaps_are_not_cpu_readable_by_default(self) -> None:
+        from .compilers import TextureSettings
+
+        self.assertEqual(self.compile(TextureSettings(compression="none", mips=False, bleed=False))[-1], BitmapFlags.NONE)
 
 
 class FormatTests(unittest.TestCase):

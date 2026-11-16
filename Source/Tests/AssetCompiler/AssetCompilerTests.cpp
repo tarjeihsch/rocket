@@ -60,6 +60,14 @@ static void TestWriters()
     const std::vector<u8> bulk = ReadAsset("Bitmap.bitmap", header, read_bitmap);
     assert(header.dependencies == std::vector<AssetId>{ 11 } && header.streamed_dependencies == (std::vector<AssetId>{ 22, 33 }));
     assert(read_bitmap.width == 1 && read_bitmap.texels.size == sizeof(texels) && bulk == std::vector<u8>(texels, texels + 4));
+    assert(read_bitmap.flags == BitmapFlags::None && read_bitmap.cpu_texels.empty());
+
+    const AssetCompilerBitmap readable = { 1, 1, static_cast<uint32_t>(BitmapFormat::RGBA8), 1, texels, sizeof(texels), static_cast<uint32_t>(BitmapFlags::CpuReadable) };
+    assert(AssetCompiler_WriteBitmap(PathOf("Readable.bitmap").c_str(), &readable, nullptr) == 1);
+
+    Bitmap read_readable;
+    ReadAsset("Readable.bitmap", header, read_readable);
+    assert(HasBitmapFlags(read_readable.flags, BitmapFlags::CpuReadable) && read_readable.cpu_texels.empty());
 
     AssetCompilerMaterial material = {};
     material.metallic = 0.5f;
@@ -129,6 +137,17 @@ static void TestValidation()
 
     const AssetCompilerBitmap bitmap = { 1, 1, 3, 1, nullptr, 0 };
     assert(AssetCompiler_WriteBitmap(path.c_str(), &bitmap, nullptr) == 0 && *AssetCompiler_GetLastError() != '\0');
+
+    const uint8_t texels[8] = {};
+    const uint32_t rgba8 = static_cast<uint32_t>(BitmapFormat::RGBA8);
+    const AssetCompilerBitmap unknown_flags = { 1, 1, rgba8, 1, texels, 4, 1u << 7 };
+    assert(AssetCompiler_WriteBitmap(path.c_str(), &unknown_flags, nullptr) == 0);
+
+    const AssetCompilerBitmap short_texels = { 2, 1, rgba8, 1, texels, 4, 0 };
+    assert(AssetCompiler_WriteBitmap(path.c_str(), &short_texels, nullptr) == 0);
+
+    const AssetCompilerBitmap no_mips = { 1, 1, rgba8, 0, texels, 4, 0 };
+    assert(AssetCompiler_WriteBitmap(path.c_str(), &no_mips, nullptr) == 0);
 
     AssetCompilerMaterial material = {};
     material.maps[0].uv_set = 2;
@@ -205,10 +224,40 @@ static void TestSchema()
     assert(AssetCompiler_ReadSchema(PathOf("Missing.schema").c_str(), &max_actors) == nullptr);
 }
 
+static void TestBitmapMips()
+{
+    Bitmap rgba8;
+    rgba8.width = 4;
+    rgba8.height = 2;
+    rgba8.format = BitmapFormat::RGBA8;
+    rgba8.mip_count = 3;
+    assert(GetBitmapMipSize(rgba8, 0) == 32 && GetBitmapMipSize(rgba8, 1) == 8 && GetBitmapMipSize(rgba8, 2) == 4);
+    assert(GetBitmapMipOffset(rgba8, 0) == 0 && GetBitmapMipOffset(rgba8, 2) == 40 && GetBitmapMipOffset(rgba8, 3) == 44);
+
+    Bitmap bc7;
+    bc7.width = 5;
+    bc7.height = 3;
+    bc7.format = BitmapFormat::BC7;
+    bc7.mip_count = 3;
+    assert(GetBitmapMipSize(bc7, 0) == 32 && GetBitmapMipSize(bc7, 1) == 16 && GetBitmapMipSize(bc7, 2) == 16);
+    assert(GetBitmapMipOffset(bc7, 3) == 64);
+
+    assert(GetBitmapMipTexels(rgba8, 1).empty());
+
+    rgba8.cpu_texels.resize(44);
+    rgba8.cpu_texels[40] = 7;
+    const std::span<const u8> smallest = GetBitmapMipTexels(rgba8, 2);
+    assert(smallest.size() == 4 && smallest[0] == 7 && GetBitmapMipTexels(rgba8, 3).empty());
+
+    rgba8.cpu_texels.resize(43);
+    assert(GetBitmapMipTexels(rgba8, 2).empty());
+}
+
 int main()
 {
     std::filesystem::remove_all(Directory);
 
+    TestBitmapMips();
     TestWriters();
     TestValidation();
     TestRegistry();

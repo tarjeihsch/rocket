@@ -168,13 +168,26 @@ extern "C"
             return Fail(std::format("a bitmap of format {} cannot have {} bytes of texels", bitmap->format, bitmap->texel_size));
         }
 
+        if ((bitmap->flags & ~AllBitmapFlags) != 0)
+        {
+            return Fail(std::format("a bitmap cannot have the flags {:#x}", bitmap->flags & ~AllBitmapFlags));
+        }
+
         Bitmap asset;
-        std::memset(&asset, 0, sizeof(asset));
         asset.width = bitmap->width;
         asset.height = bitmap->height;
         asset.format = static_cast<BitmapFormat>(bitmap->format);
         asset.mip_count = bitmap->mip_count;
+        asset.flags = static_cast<BitmapFlags>(bitmap->flags);
         asset.texels = { 0, bitmap->texel_size };
+
+        // The runtime finds each mip by this layout, in the texture upload and in cpu_texels.
+        const u64 expected = GetBitmapMipOffset(asset, asset.mip_count);
+
+        if (asset.mip_count == 0 || bitmap->texel_size != expected)
+        {
+            return Fail(std::format("a {}x{} bitmap of format {} with {} mips has {} bytes of texels, not {}", asset.width, asset.height, bitmap->format, asset.mip_count, expected, bitmap->texel_size));
+        }
 
         return Save(path, asset, links, { bitmap->texels, bitmap->texel_size });
     }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -294,28 +295,57 @@ enum class BitmapFormat : u32
     BC7 = 2
 };
 
-// A cooked bitmap is this struct as laid out in memory, so it loads with one copy,
-// and its texels follow in the bulk section. AssetCompiler_WriteBitmap writes the same layout.
+// How a loaded bitmap is kept, set per asset when it is cooked. Mirrored by
+// BitmapFlags in the assets module of the rocket package.
+enum class BitmapFlags : u32
+{
+    None = 0,
+
+    // The texels stay in cpu_texels once the texture is uploaded, as cooked.
+    CpuReadable = 1u << 0
+};
+
+inline constexpr u32 AllBitmapFlags = static_cast<u32>(BitmapFlags::CpuReadable);
+
+inline bool HasBitmapFlags(BitmapFlags flags, BitmapFlags wanted)
+{
+    return (static_cast<u32>(flags) & static_cast<u32>(wanted)) == static_cast<u32>(wanted);
+}
+
+// A cooked bitmap, whose texels follow in the bulk section. AssetCompiler_WriteBitmap
+// writes the same fields.
 struct Bitmap
 {
     // 'BMAP' read as a little-endian u32: the header of a cooked bitmap.
     static constexpr u32 AssetMagic = 0x50414D42u;
-    static constexpr u32 AssetVersion = 4;
+    static constexpr u32 AssetVersion = 5;
     static constexpr std::string_view AssetName = "Bitmap";
 
-    u32 width;
+    u32 width = 0;
 
-    u32 height;
+    u32 height = 0;
 
-    BitmapFormat format;
+    BitmapFormat format = BitmapFormat::RGBA8;
 
-    u32 mip_count;
+    u32 mip_count = 0;
 
-    // The texels of every mip, largest first, which load straight into the upload
-    // ring. A mip is half the size of the one before it, down to 1x1, and a block
+    BitmapFlags flags = BitmapFlags::None;
+
+    // The texels of every mip, largest first, which load into the upload ring. A
+    // mip is half the size of the one before it, down to 1x1, and a block
     // compressed mip is stored as whole 4x4 blocks. The bitmap has no color space:
     // the material that samples it says how its texels are read.
     BulkData texels;
+
+    // The texels laid out as texels describes, kept for a CpuReadable bitmap and
+    // empty for any other. Filled on load, not cooked.
+    std::vector<u8> cpu_texels;
+
+    friend Archive& operator<<(Archive& archive, Bitmap& bitmap)
+    {
+        archive << bitmap.width << bitmap.height << bitmap.format << bitmap.mip_count << bitmap.flags << bitmap.texels.offset << bitmap.texels.size;
+        return archive;
+    }
 
     // The texture of a loaded bitmap, which lives in Graphics under the ID of
     // the asset.
@@ -324,11 +354,47 @@ struct Bitmap
 
     static u64 GetMemorySize(const Bitmap& bitmap)
     {
-        return sizeof(Bitmap) + bitmap.texels.size;
+        return sizeof(Bitmap) + bitmap.texels.size + bitmap.cpu_texels.size();
     }
 };
 
-static_assert(sizeof(Bitmap) == 32);
+// How many bytes the mip of the bitmap takes: four a texel for RGBA8, and 16 a
+// whole 4x4 block for BC5 and BC7.
+inline u64 GetBitmapMipSize(const Bitmap& bitmap, u32 mip)
+{
+    const u64 width = (std::max)(bitmap.width >> mip, 1u);
+    const u64 height = (std::max)(bitmap.height >> mip, 1u);
+
+    return bitmap.format == BitmapFormat::RGBA8 ? width * height * 4 : ((width + 3) / 4) * ((height + 3) / 4) * 16;
+}
+
+// Where the mip starts in the texels of the bitmap, after every larger mip.
+inline u64 GetBitmapMipOffset(const Bitmap& bitmap, u32 mip)
+{
+    u64 offset = 0;
+
+    for (u32 larger = 0; larger < mip; ++larger)
+    {
+        offset += GetBitmapMipSize(bitmap, larger);
+    }
+
+    return offset;
+}
+
+// The bytes of one mip of a CpuReadable bitmap, or an empty span for a bitmap
+// that keeps no texels or has no such mip.
+inline std::span<const u8> GetBitmapMipTexels(const Bitmap& bitmap, u32 mip)
+{
+    if (mip >= bitmap.mip_count || bitmap.cpu_texels.empty())
+    {
+        return {};
+    }
+
+    const u64 offset = GetBitmapMipOffset(bitmap, mip);
+    const u64 size = GetBitmapMipSize(bitmap, mip);
+
+    return offset + size <= bitmap.cpu_texels.size() ? std::span<const u8>(bitmap.cpu_texels).subspan(offset, size) : std::span<const u8>();
+}
 
 // How a material map's texels are read: sRGB color is decoded to linear by the
 // sampler, and linear data such as normals is read as stored. Mirrored by

@@ -2558,18 +2558,14 @@ static Task<bool> EndTextureUpload(u64 key, const Bitmap& bitmap, TextureUpload 
     RHI::GPUCommandList* command_list = co_await RecordUpload{ *upload };
     command_list->Barrier(RHI::GPUTextureBarrier{ image, RHI::GPUTextureLayout::Undefined, RHI::GPUTextureLayout::TransferDst });
 
-    u64 offset = upload->offset;
-
+    // A block compressed mip is stored as whole 4x4 blocks of 16 bytes, which keeps
+    // every mip as aligned in the ring as the blocks need.
     for (u32 mip = 0; mip < bitmap.mip_count; ++mip)
     {
         const u32 width = Math::Max(bitmap.width >> mip, 1u);
         const u32 height = Math::Max(bitmap.height >> mip, 1u);
 
-        command_list->CopyBufferToTexture(s_upload_queue.ring_buffer.get(), offset, image, width, height, mip, 0);
-
-        // A block compressed mip is stored as whole 4x4 blocks of 16 bytes, which
-        // keeps every mip as aligned in the ring as the blocks need.
-        offset += bitmap.format == BitmapFormat::RGBA8 ? static_cast<u64>(width) * height * 4 : static_cast<u64>((width + 3) / 4) * ((height + 3) / 4) * 16;
+        command_list->CopyBufferToTexture(s_upload_queue.ring_buffer.get(), upload->offset + GetBitmapMipOffset(bitmap, mip), image, width, height, mip, 0);
     }
 
     // The transfer queue releases the texture to the graphics queue, which
@@ -2876,9 +2872,20 @@ const Model* FindModel(u64 key)
 
 Task<bool> Bitmap::OnLoaded(u64 id, Bitmap& bitmap, const BulkReader& bulk)
 {
-    // The texels are read from the file straight into the ring.
+    // The texels are read from the file straight into the ring, or, for a bitmap
+    // the CPU reads too, into the bitmap and copied from there.
     TextureUpload texture_upload = co_await BeginTextureUpload(bitmap);
-    co_await bulk.Read(bitmap.texels, texture_upload.texels);
+
+    if (HasBitmapFlags(bitmap.flags, BitmapFlags::CpuReadable))
+    {
+        bitmap.cpu_texels.resize(bitmap.texels.size);
+        co_await bulk.Read(bitmap.texels, bitmap.cpu_texels.data());
+        memcpy(texture_upload.texels, bitmap.cpu_texels.data(), bitmap.cpu_texels.size());
+    }
+    else
+    {
+        co_await bulk.Read(bitmap.texels, texture_upload.texels);
+    }
 
     const bool loaded = co_await EndTextureUpload(id, bitmap, std::move(texture_upload));
 

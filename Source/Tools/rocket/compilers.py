@@ -10,7 +10,7 @@ import numpy as np
 
 from . import native
 from .pipeline import AssetBuilder, AssetCompiler, CompilationContext
-from .types import (MAP_SLOTS, AssetKind, BitmapFormat, ColorSpace, CompilationTask, ComponentSchema, FieldSchema, Material, MaterialMap, Output,
+from .types import (MAP_SLOTS, AssetKind, BitmapFlags, BitmapFormat, ColorSpace, CompilationTask, ComponentSchema, FieldSchema, Material, MaterialMap, Output,
                     ShaderFormat, ShaderStage, SourceLocation, error)
 from .utils import ExternalTool, Glb, Node, SourceDocument, bleed, compress, encode_colors, find_tool, generate_tangents, load_rgba, parse_json, read_font_layout, read_glb, read_glb_json
 
@@ -110,6 +110,7 @@ class TextureSettings:
     compression: str = "bc7"
     mips: bool = True
     bleed: bool = True
+    cpu_readable: bool = False
 
 
 _COMPRESSIONS = {"bc5": BitmapFormat.BC5, "bc7": BitmapFormat.BC7}
@@ -136,14 +137,15 @@ class TextureCompilationTool(AssetCompiler):
 
         image = load_rgba(context.read(task.source))
         builder = context.begin(self.outputs(task)[0])
+        flags = BitmapFlags.CPU_READABLE if settings.cpu_readable else BitmapFlags.NONE
 
         if settings.compression == "none":
-            builder.write(native.write_bitmap, image.width, image.height, BitmapFormat.RGBA8, 1, image.tobytes())
+            builder.write(native.write_bitmap, image.width, image.height, BitmapFormat.RGBA8, 1, image.tobytes(), flags)
             return
 
         format = _COMPRESSIONS[settings.compression]
         dds = compress(context, bleed(image) if settings.bleed else image, format, settings.mips)
-        builder.write(native.write_bitmap, dds.width, dds.height, format, dds.mip_count, dds.data)
+        builder.write(native.write_bitmap, dds.width, dds.height, format, dds.mip_count, dds.data, flags)
 
 
 class FontCompilationTool(AssetCompiler):
@@ -162,7 +164,7 @@ class FontCompilationTool(AssetCompiler):
             image = load_rgba((directory / "atlas.png").read_bytes())
             metrics, layout = read_font_layout((directory / "atlas.json").read_bytes())
 
-        context.begin(atlas_output).write(native.write_bitmap, image.width, image.height, BitmapFormat.RGBA8, 1, image.tobytes())
+        context.begin(atlas_output).write(native.write_bitmap, image.width, image.height, BitmapFormat.RGBA8, 1, image.tobytes(), BitmapFlags.NONE)
 
         empty = (0.0, (0.0,) * 4, (0.0,) * 4)
         glyphs = [(code, *layout.get(code, empty)) for code in native.font_glyph_range()]
@@ -263,7 +265,7 @@ class MeshCompilationTool(AssetCompiler):
         for index, path in plan.images.items():
             format = BitmapFormat.BC5 if index in plan.normal_only else BitmapFormat.BC7
             dds = compress(context, load_rgba(glb.image(index)), format)
-            context.begin(Output(path, AssetKind.BITMAP)).write(native.write_bitmap, dds.width, dds.height, format, dds.mip_count, dds.data)
+            context.begin(Output(path, AssetKind.BITMAP)).write(native.write_bitmap, dds.width, dds.height, format, dds.mip_count, dds.data, BitmapFlags.NONE)
 
         for index, path in plan.materials.items():
             builder = context.begin(Output(path, AssetKind.MATERIAL))
