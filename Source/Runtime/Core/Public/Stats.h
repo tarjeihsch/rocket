@@ -41,8 +41,8 @@
 // column of BodyColumns each, with Text or Number, and ends the row with EndRow.
 //
 // An image array stat names textures of the render graph, which the graphics module
-// reads back at the end of each frame while the group is shown, and turns into
-// thumbnails an overlay draws: GBufferImages is a list of StatImage.
+// draws into thumbnails at the end of each frame while the group is shown, for an
+// overlay to show: GBufferImages is a list of StatImage.
 //
 // A group is shared between files with DECLARE_STAT_GROUP_EXTERN. A stat is
 // private to the file that declares it. The variable of a group is declared with
@@ -377,13 +377,12 @@ private:
 
 // How a thumbnail shows the texels of its image. Color takes them as a linear color,
 // and shows red, green and blue. The others show data as it is: Signed maps -1 to 1
-// onto black to white, per channel, Depth stretches red between its least and most
-// in the image, as grey, and Red shows red as grey.
+// onto black to white, per channel, and Red shows red as grey. Matches
+// StatThumbnail.hlsl.
 enum class StatImageView : u8
 {
     Color,
     Signed,
-    Depth,
     Red
 };
 
@@ -395,13 +394,18 @@ struct StatImage
     const char* texture;
 
     StatImageView view;
+
+    // The name of a texture whose red is 0 where nothing was drawn, as a reversed depth
+    // buffer, or none. The thumbnail shows a checkerboard there, as the image holds
+    // whatever an earlier frame left.
+    const char* mask = nullptr;
 };
 
 class StatImageArray final : public StatBase
 {
 public:
-    // The texture a thumbnail is shown with, under the key FindTexture takes, which is 0
-    // until its first read-back arrives, and its size.
+    // The texture a thumbnail is shown with, under the key FindTexture takes, and its
+    // size. All are 0 until the graphics module has drawn it.
     struct Thumbnail
     {
         u64 texture = 0;

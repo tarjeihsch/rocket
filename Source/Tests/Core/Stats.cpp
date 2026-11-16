@@ -108,7 +108,7 @@ static void TestTable()
 static constexpr StatImage TargetImages[] =
 {
     { "Normal", "GBufferNormal", StatImageView::Signed },
-    { "Depth", "SceneDepth", StatImageView::Depth },
+    { "AO", "Ao", StatImageView::Red, "SceneDepth" },
 };
 
 DECLARE_IMAGE_ARRAY_STAT(Targets, "Targets", Test, TargetImages);
@@ -120,8 +120,10 @@ static void TestImageArray()
     assert(Stats::GetImageArray(Stat_Items) == nullptr);
     assert(Stats::GetTable(Stat_Targets) == nullptr);
     assert(Stat_Targets.GetImages().size() == 2);
-    assert(std::string_view(Stat_Targets.GetImages()[1].texture) == "SceneDepth");
-    assert(Stat_Targets.GetImages()[1].view == StatImageView::Depth);
+    assert(std::string_view(Stat_Targets.GetImages()[1].texture) == "Ao");
+    assert(Stat_Targets.GetImages()[1].view == StatImageView::Red);
+    assert(std::string_view(Stat_Targets.GetImages()[1].mask) == "SceneDepth");
+    assert(Stat_Targets.GetImages()[0].mask == nullptr);
 
     // An image array has no values, and its calls are its images.
     assert(Stats::GetLast(Stat_Targets) == 0.0);

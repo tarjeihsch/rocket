@@ -466,8 +466,8 @@ function GetStatTableNumber(stat, row, column)
     return C.Stats_GetTableNumber(stat, row, column)
 end
 
--- The images of an image array, as { name, texture, width, height }, which Image takes. The
--- texture is 0 until its first thumbnail arrives, and the size is 0 while the group is hidden.
+-- The images of an image array, as { name, texture, width, height }, which Image takes. A
+-- thumbnail not drawn yet, or whose group is hidden, has a texture and size of 0.
 -- Fills images when one is given, and reuses the tables it holds, so a caller can keep one.
 function GetStatImages(stat, images)
     images = images or {}

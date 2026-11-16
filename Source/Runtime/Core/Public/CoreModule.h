@@ -304,8 +304,8 @@ extern "C"
     }
 
     // The images of an image array stat: their names, the textures of their thumbnails, which
-    // UI_Image takes and are 0 until the first arrives, and the sizes of the thumbnails, which
-    // are 0 while the group is hidden. All are 0 or empty for another type.
+    // UI_Image takes, and the sizes of the thumbnails. A thumbnail not drawn yet, or whose
+    // group is hidden, is 0. All are 0 or empty for another type.
     CORE_API inline uint32_t Stats_GetImageCount(void* stat)
     {
         const StatImageArray* images = Stats::GetImageArray(*static_cast<StatBase*>(stat));
