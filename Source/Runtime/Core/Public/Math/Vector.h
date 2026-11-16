@@ -302,7 +302,7 @@ namespace Math
             return data[index];
         }
 
-        static Vector<T, 3> Forward() { return Vector<T, 3>(T(0), T(0), T(-1)); }
+        static Vector<T, 3> Forward() { return Vector<T, 3>(T(0), T(0), T(1)); }
         static Vector<T, 3> Up() { return Vector<T, 3>(T(0), T(1), T(0)); }
         static Vector<T, 3> Right() { return Vector<T, 3>(T(1), T(0), T(0)); }
         static Vector<T, 3> OneVector() { return Vector<T, 3>(T(1), T(1), T(1)); }
