@@ -26,7 +26,7 @@ struct lua_State;
 using VMValue = std::variant<bool, double, std::string_view>;
 
 /**
- * A cooked script: the Lua source Cook_WriteScript wraps in an asset. The VM compiles
+ * A cooked script: the Lua source AssetCompiler_WriteScript wraps in an asset. The VM compiles
  * it every time it runs it, and the asset stays as it was cooked.
  */
 struct Script

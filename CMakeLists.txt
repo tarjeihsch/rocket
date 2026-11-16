@@ -55,7 +55,7 @@ add_subdirectory(Source/Runtime/Asset)
 add_subdirectory(Source/Runtime/Physics)
 add_subdirectory(Source/Runtime/VM)
 add_subdirectory(Source/Runtime/ECS)
-add_subdirectory(Source/Developer/Cook)
+add_subdirectory(Source/Developer/AssetCompiler)
 
 enable_testing()
 option(ROCKET_BUILD_RHI_TESTS "Build RHI hardware and shader conformance tests" OFF)
@@ -89,8 +89,8 @@ add_test(NAME Platform COMMAND PlatformTest)
 add_subdirectory(Source/Tests/UI)
 add_test(NAME UI COMMAND UIScriptTest)
 
-add_subdirectory(Source/Tests/Cook)
-add_test(NAME Cook COMMAND CookTest)
+add_subdirectory(Source/Tests/AssetCompiler)
+add_test(NAME AssetCompiler COMMAND AssetCompilerTest)
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set_target_properties(glfw PROPERTIES FOLDER "ThirdParty/glfw")
@@ -163,17 +163,17 @@ install(EXPORT RocketTargets
 
 install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/RocketConfig.cmake
-    CMake/RocketCook.cmake
+    CMake/RocketAssetCompiler.cmake
     DESTINATION cmake
 )
 
-install(TARGETS RocketCook
+install(TARGETS RocketAssetCompiler
     RUNTIME DESTINATION bin
     LIBRARY DESTINATION bin
     ARCHIVE DESTINATION lib/$<CONFIG>
 )
 install(DIRECTORY Binaries/ThirdParty/ DESTINATION bin/ThirdParty)
-install(FILES Source/Developer/Cook/Public/CookBridge.inl DESTINATION python/rocket)
+install(FILES Source/Developer/AssetCompiler/Public/AssetCompiler.h Source/Developer/AssetCompiler/Public/AssetCompilerTypes.h DESTINATION python/rocket)
 install(DIRECTORY Source/Tools/rocket DESTINATION python PATTERN "__pycache__" EXCLUDE)
 install(FILES Source/Tools/requirements.txt DESTINATION python)
 

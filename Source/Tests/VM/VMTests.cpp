@@ -54,7 +54,7 @@ static CVar<float> s_cvar_value("vm_value", 1.0f);
 
 static std::filesystem::path s_asset_dir;
 
-// Cooks a script the way Cook_WriteScript does: the asset header, then the path of the
+// Writes a script the way AssetCompiler_WriteScript does: the asset header, then the path of the
 // source and the source. The file is written aside and renamed into place, so a reader
 // never meets it half written.
 static void WriteScript(std::string_view path, std::string_view source)
@@ -79,7 +79,7 @@ static void WriteScript(std::string_view path, std::string_view source)
     std::filesystem::rename(temporary, file);
 }
 
-// Cooks the registry the way Cook_WriteRegistry does.
+// Writes the registry the way AssetCompiler_WriteRegistry does.
 static void WriteManifest(std::vector<std::string> paths)
 {
     AssetRegistry registry;

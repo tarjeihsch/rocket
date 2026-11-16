@@ -33,7 +33,7 @@ static void CaptureLog(Log::Level level, const char* message)
 
 static std::filesystem::path s_asset_dir;
 
-// Cooks the registry the way Cook_WriteRegistry does.
+// Writes the registry the way AssetCompiler_WriteRegistry does.
 static void WriteManifest(std::vector<std::string> paths)
 {
     AssetRegistry registry;

@@ -12,8 +12,7 @@
 
 #include <CVar.h>
 #include <ECS.h>
-#include <ECSImage.h>
-#include <ECSSchema.h>
+#include <ECSUtils.h>
 #include <Module.h>
 #include <Stats.h>
 #include <TickScheduler.h>

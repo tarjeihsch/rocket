@@ -37,3 +37,6 @@ enum class SaveResult : u8
 };
 
 SaveResult SaveFileAtomic(const std::filesystem::path& path, std::span<const u8> data);
+
+// Reads the whole file, and returns false instead of failing when it cannot.
+bool TryLoadFile(const std::filesystem::path& path, std::vector<u8>& data);

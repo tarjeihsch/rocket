@@ -17,6 +17,7 @@
 !/Config/**
 !/Source/**
 !/Plugins/**
+!/CMake/**
 
 # Do not ignore README.md, CMakeLists.txt or CMakePresets.json
 !README.md

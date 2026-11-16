@@ -10,21 +10,28 @@
 static constexpr u32 RenameAttempts = 20;
 static constexpr std::chrono::milliseconds RenameRetryDelay(50);
 
-static bool HasContents(const std::filesystem::path& path, std::span<const u8> data)
+bool TryLoadFile(const std::filesystem::path& path, std::vector<u8>& data)
 {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
 
-    if (!file || static_cast<u64>(file.tellg()) != data.size())
+    if (!file)
     {
         return false;
     }
 
+    data.resize(static_cast<size_t>(file.tellg()));
     file.seekg(0, std::ios::beg);
+    file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
 
-    std::vector<u8> existing(data.size());
-    file.read(reinterpret_cast<char*>(existing.data()), static_cast<std::streamsize>(existing.size()));
+    return static_cast<bool>(file);
+}
 
-    return file && std::ranges::equal(existing, data);
+static bool HasContents(const std::filesystem::path& path, std::span<const u8> data)
+{
+    std::error_code error;
+    std::vector<u8> existing;
+
+    return std::filesystem::file_size(path, error) == data.size() && !error && TryLoadFile(path, existing) && std::ranges::equal(existing, data);
 }
 
 SaveResult SaveFileAtomic(const std::filesystem::path& path, std::span<const u8> data)

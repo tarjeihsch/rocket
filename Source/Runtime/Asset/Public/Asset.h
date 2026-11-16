@@ -12,8 +12,6 @@
 #include <Jobs/Task.h>
 #include <Log.h>
 
-#include "AssetFormat.h"
-#include "AssetSource.h"
 #include "AssetTypes.h"
 
 // An asset type with bulk data declares what makes it usable once its payload is

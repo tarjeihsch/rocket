@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -63,6 +64,11 @@ namespace ECS
     // reads one in their place. A load clears first, and calls OnCreate of what it read once
     // all of it is in. It fails on an image of other components, or of other limits.
     void Serialize(Archive& archive);
+
+    // The components that have a ComponentName, as the level compiler reads them, and that
+    // description written to a file.
+    Schema BuildSchema();
+    bool SaveSchema(const std::filesystem::path& path);
 
     // Broadcast with the name of a level once it is spawned, and with the name of the level it
     // replaces, before the replacement spawns.

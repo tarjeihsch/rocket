@@ -13,7 +13,6 @@ struct ProcessDesc
     std::filesystem::path executable;
     std::vector<std::string> arguments;
     std::vector<std::pair<std::string, std::string>> environment;
-    std::string channel_variable;
 };
 
 class Process
@@ -28,10 +27,12 @@ public:
     bool IsRunning() const;
     i32 GetExitCode() const;
 
+    // Appends what the process wrote to its stdout and stderr since the last call, without
+    // waiting for more.
     void ReadOutput(std::string& output);
-    void ReadChannel(std::vector<u8>& bytes);
+
+    struct State;
 
 private:
-    struct State;
     std::unique_ptr<State> state;
 };

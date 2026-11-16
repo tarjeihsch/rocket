@@ -1,8 +1,10 @@
 #pragma once
 
 #include <coroutine>
+#include <filesystem>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -13,7 +15,133 @@
 #include <Jobs/Task.h>
 #include <Utils/Time.h>
 
-#include "AssetFormat.h"
+
+// An asset is named by HashName of its cooked path under Assets/, such as
+// "Models/Cube.model". The cooking tools hash the same path, so a cooked
+// level refers to an asset by the ID the runtime loads it under, and Graphics
+// keeps the GPU half of an asset under that same ID.
+using AssetId = u64;
+
+inline constexpr AssetId InvalidAssetId = 0;
+
+struct AssetHeader
+{
+    u32 magic = 0;
+    u32 version = 0;
+    u64 bulk_size = 0;
+    std::vector<AssetId> dependencies;
+    std::vector<AssetId> streamed_dependencies;
+
+    friend Archive& operator<<(Archive& archive, AssetHeader& header)
+    {
+        archive << header.magic << header.version << header.bulk_size << header.dependencies << header.streamed_dependencies;
+        return archive;
+    }
+};
+
+struct AssetRecord
+{
+    AssetId id = InvalidAssetId;
+    u32 type = 0;
+    u64 size = 0;
+    u64 content_hash = 0;
+    std::string path;
+    std::vector<AssetId> dependencies;
+    std::vector<AssetId> streamed_dependencies;
+
+    friend Archive& operator<<(Archive& archive, AssetRecord& record)
+    {
+        archive << record.id << record.type << record.size << record.content_hash << record.path << record.dependencies << record.streamed_dependencies;
+        return archive;
+    }
+};
+
+struct AssetRegistry
+{
+    static constexpr u32 Magic = 0x54464E4Du;
+    static constexpr u32 Version = 2;
+
+    std::vector<AssetRecord> records;
+
+    friend Archive& operator<<(Archive& archive, AssetRegistry& registry)
+    {
+        u32 magic = Magic;
+        u32 version = Version;
+        archive << magic << version;
+
+        if (archive.IsLoading() && (magic != Magic || version != Version))
+        {
+            archive.SetError();
+            return archive;
+        }
+
+        archive << registry.records;
+        return archive;
+    }
+};
+
+// The payload of a cooked asset, which follows its header. A trivially copyable type is
+// the payload itself, after the size it is checked against. Its size comes first, the way
+// a component set in a level image is guarded, so a payload cooked against another layout
+// is refused instead of misread. Any other type declares an operator<< for Archive.
+template<typename T>
+void SerializeAssetPayload(Archive& archive, T& asset)
+{
+    if constexpr (std::is_trivially_copyable_v<T>)
+    {
+        u64 size = sizeof(T);
+        archive << size;
+
+        if (size != sizeof(T))
+        {
+            archive.SetError();
+            return;
+        }
+
+        archive.Serialize(&asset, sizeof(T));
+    }
+    else
+    {
+        archive << asset;
+    }
+}
+
+// Where the cooked files of the manifest come from: the loose folder a build cooks
+// into, or a package of them. The manager reads every asset through one, and the
+// bulk reads of its loads go to the same one.
+class IAssetSource
+{
+public:
+    virtual ~IAssetSource() = default;
+
+    virtual bool ReadRegistry(AssetRegistry& registry) = 0;
+
+    // Both are called from any thread. The size is what the file is now, which a file
+    // cooked again changes before the registry is read again, and 0 for a file that is
+    // missing. Read returns whether it filled the destination.
+    virtual u64 GetSize(const AssetRecord& record) = 0;
+    virtual bool Read(const AssetRecord& record, u64 offset, void* destination, u64 size) = 0;
+
+    // The directory whose changes mean a cooked file changed, or an empty path for a
+    // source whose files never do.
+    virtual std::filesystem::path GetWatchDirectory() const = 0;
+};
+
+// The cooked folder as a build leaves it: Assets.manifest and the files it lists,
+// by their paths under the root.
+class LooseAssetSource final : public IAssetSource
+{
+public:
+    explicit LooseAssetSource(std::filesystem::path root);
+
+    bool ReadRegistry(AssetRegistry& registry) override;
+    u64 GetSize(const AssetRecord& record) override;
+    bool Read(const AssetRecord& record, u64 offset, void* destination, u64 size) override;
+    std::filesystem::path GetWatchDirectory() const override;
+
+private:
+    std::filesystem::path root;
+};
 
 // Names an asset without keeping it loaded. It is a plain ID, so it can live in
 // a component and in the level image the component is copied from.
@@ -47,7 +175,7 @@ using MaterialHandle = AssetHandle<Material>;
 using AudioHandle    = AssetHandle<AudioClip>;
 
 // Loads the assets of one cooked type, which the manager keeps by the magic in
-// the header of the file. The cook tools turn source files into the layout
+// the header of the file. The asset compiler turns source files into the layout
 // the C++ type declares, so AssetLoader<T> is the only implementation. Every
 // cooked file starts with the header the manager reads (magic, version, the size
 // of the bulk section and dependencies), the loader reads the payload that

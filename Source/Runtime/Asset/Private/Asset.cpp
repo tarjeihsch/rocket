@@ -21,14 +21,14 @@
 #include <Stats.h>
 #include <TickScheduler.h>
 
-#include "CookSession.h"
+#include "AssetUtils.h"
 
 DECLARE_STAT_GROUP(Assets, "Assets");
 DECLARE_COUNTER_STAT(LoadedAssets, "Loaded", Assets);
 DECLARE_MEMORY_STAT(AssetMemory, "Memory", Assets);
 DECLARE_COUNTER_STAT(AssetLoads, "Loads", Assets);
 DECLARE_COUNTER_STAT(AssetReloads, "Reloads", Assets);
-DECLARE_COUNTER_STAT(FailingCooks, "Failing Cooks", Assets);
+DECLARE_COUNTER_STAT(FailedCompilations, "Failed Compilations", Assets);
 
 // A cooked file that changed is reloaded once it has been quiet for this long. An
 // encoder writes a file in a burst of changes, and the reload should meet the end of it.
@@ -37,10 +37,10 @@ static constexpr Timespan HotReloadDelay(TICK_MS * 100);
 // Reloads the assets whose cooked files change while the game runs.
 static CVar<bool> CVarHotReload("asset_hot_reload", true);
 
-// Starts the cook tool beside the game, which recooks the assets that change while it runs.
+// Runs the asset compiler beside the game, which recompiles the assets that change while it runs.
 static CVar<bool> CVarAssetWatch("asset_watch", true);
 
-static std::unique_ptr<CookSession> s_cook_session;
+static std::unique_ptr<AssetCompilerSession> s_compiler_session;
 
 static constexpr AssetId ManifestId = HashName("Assets.manifest");
 
@@ -320,7 +320,7 @@ void AssetManager::Mount(std::unique_ptr<IAssetSource> source)
         return;
     }
 
-    // Cook_WriteRegistry refuses two paths with the same ID, so every record has
+    // AssetCompiler_WriteRegistry refuses two paths with the same ID, so every record has
     // an entry of its own.
     for (AssetRecord& record : registry.records)
     {
@@ -474,7 +474,7 @@ void AssetManager::StartLoad(AssetEntry& entry)
 void AssetManager::Flush(AssetEntry& entry)
 {
     // The steps of a load are jobs, so this thread runs jobs while it waits for the
-    // load to finish. Cook_WriteRegistry refuses dependency cycles, which would leave
+    // load to finish. AssetCompiler_WriteRegistry refuses dependency cycles, which would leave
     // loads waiting on each other instead.
     JobSystem::Get().HelpUntil([](const void* context)
     {
@@ -585,7 +585,7 @@ IAssetLoader* AssetManager::ReadHeader(Archive& archive, std::vector<AssetEntry*
     }
 
     // A dependency is pinned before it starts loading, so UnloadUnused cannot
-    // free it while this asset still waits on the others. Cook_WriteRegistry
+    // free it while this asset still waits on the others. AssetCompiler_WriteRegistry
     // refuses a dependency that was not cooked, so the manifest lists each one.
     for (AssetId dependency_id : header.dependencies)
     {
@@ -663,9 +663,9 @@ static void TickHotReload(float delta_time)
     s_changes.clear();
 }
 
-static void TickCookSession(float delta_time)
+static void TickCompilerSession(float delta_time)
 {
-    s_cook_session->Tick();
+    s_compiler_session->Tick();
 }
 
 class AssetModule final : public IModule
@@ -693,7 +693,7 @@ public:
 
         ADD_COUNTER_STAT(LoadedAssets, static_cast<i32>(loaded));
         SET_MEMORY_STAT(AssetMemory, memory);
-        ADD_COUNTER_STAT(FailingCooks, s_cook_session != nullptr ? static_cast<i32>(s_cook_session->GetFailureCount()) : 0);
+        ADD_COUNTER_STAT(FailedCompilations, s_compiler_session != nullptr ? static_cast<i32>(s_compiler_session->GetFailureCount()) : 0);
     }
 
     static void FillTable(StatTableWriter& writer)
@@ -749,12 +749,12 @@ public:
 
         if (CVarAssetWatch.Get())
         {
-            s_cook_session = CookSession::Start(CommandLine::GetProgramPath().parent_path() / "CookSession.txt");
+            s_compiler_session = AssetCompilerSession::Start(CommandLine::GetProgramPath().parent_path() / "AssetCompilerSession.txt");
         }
 
-        if (s_cook_session != nullptr)
+        if (s_compiler_session != nullptr)
         {
-            TickScheduler::Register(TickScheduler::Stage::PreSimulation, 11, "AssetCookSession", TickCookSession);
+            TickScheduler::Register(TickScheduler::Stage::PreSimulation, 11, "AssetCompilerSession", TickCompilerSession);
         }
 
         // After the coroutines of the loads have been pumped, so a reload does not
@@ -768,14 +768,14 @@ public:
 
     void Shutdown() override
     {
-        TickScheduler::Unregister("AssetCookSession");
+        TickScheduler::Unregister("AssetCompilerSession");
         TickScheduler::Unregister("AssetHotReload");
 
 #if STATS_ENABLED
         TickScheduler::Unregister("AssetStats");
 #endif
 
-        s_cook_session.reset();
+        s_compiler_session.reset();
 
         AssetManager::Get().Shutdown();
     }

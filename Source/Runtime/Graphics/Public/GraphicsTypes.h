@@ -295,7 +295,7 @@ enum class BitmapFormat : u32
 };
 
 // A cooked bitmap is this struct as laid out in memory, so it loads with one copy,
-// and its texels follow in the bulk section. Cook_WriteBitmap writes the same layout.
+// and its texels follow in the bulk section. AssetCompiler_WriteBitmap writes the same layout.
 struct Bitmap
 {
     // 'BMAP' read as a little-endian u32: the header of a cooked bitmap.
@@ -364,7 +364,7 @@ struct MaterialMap
 };
 
 // A glTF metallic-roughness material. A cooked material is this struct as laid
-// out in memory, so it loads with one copy. Cook_WriteMaterial writes the same
+// out in memory, so it loads with one copy. AssetCompiler_WriteMaterial writes the same
 // layout.
 struct Material
 {
@@ -582,7 +582,7 @@ struct Mesh
     u32 index_count;
     BulkData geometry;
 
-    // The layout Cook_WriteMesh writes: the bounds, the vertex and index counts and
+    // The layout AssetCompiler_WriteMesh writes: the bounds, the vertex and index counts and
     // the range of the geometry, then the submeshes and the material slots as
     // arrays of Submesh and MaterialSlot.
     friend Archive& operator<<(Archive& archive, Mesh& mesh)
@@ -711,7 +711,7 @@ inline constexpr u32 FontFirstGlyph = 32;
 inline constexpr u32 FontGlyphCount = 95;
 
 // A cooked font is this struct as laid out in memory, so it loads with one copy.
-// Cook_WriteFont writes the same layout.
+// AssetCompiler_WriteFont writes the same layout.
 struct Font
 {
     // 'FONT' read as a little-endian u32: the header of a cooked font.

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <span>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -158,7 +159,7 @@ template<typename T>
 inline ComponentSet<T> g_components;
 
 /**
- * A cooked level: the image of the ECS that Cook_WriteLevel writes. Loading it keeps the
+ * A cooked level: the image of the ECS that AssetCompiler_WriteLevel writes. Loading it keeps the
  * image; ECS::SpawnLevel copies the image into the components with ECS::Serialize, which
  * makes the level the current one.
  */
@@ -180,5 +181,75 @@ struct Level
     static u64 GetMemorySize(const Level& level)
     {
         return sizeof(Level) + level.image.size();
+    }
+};
+
+namespace ECS
+{
+    // 'WRLD' read as a little-endian u32: the header of the ECS in a level image.
+    inline constexpr u32 ImageMagic = 0x444C5257u;
+    inline constexpr u32 ImageVersion = 2;
+
+    struct ImageComponent
+    {
+        u64 hash = 0;
+        u32 stride = 0;
+        std::span<const ActorID> actors;
+        std::span<const std::byte> data;
+    };
+}
+
+struct FieldSchema
+{
+    std::string name;
+    std::string type;
+    u32 offset = 0;
+    std::vector<std::string> enumerators;
+
+    friend Archive& operator<<(Archive& archive, FieldSchema& field)
+    {
+        archive << field.name << field.type << field.offset << field.enumerators;
+        return archive;
+    }
+};
+
+struct ComponentSchema
+{
+    std::string name;
+    u64 hash = 0;
+    u32 stride = 0;
+    u32 capacity = 0;
+    std::vector<u8> initial;
+    std::vector<FieldSchema> fields;
+
+    friend Archive& operator<<(Archive& archive, ComponentSchema& component)
+    {
+        archive << component.name << component.hash << component.stride << component.capacity << component.initial << component.fields;
+        return archive;
+    }
+};
+
+struct Schema
+{
+    static constexpr u32 Magic = 0x4D484353u;
+    static constexpr u32 Version = 1;
+
+    u32 max_actors = 0;
+    std::vector<ComponentSchema> components;
+
+    friend Archive& operator<<(Archive& archive, Schema& schema)
+    {
+        u32 magic = Magic;
+        u32 version = Version;
+        archive << magic << version;
+
+        if (magic != Magic || version != Version)
+        {
+            archive.SetError();
+            return archive;
+        }
+
+        archive << schema.max_actors << schema.components;
+        return archive;
     }
 };
