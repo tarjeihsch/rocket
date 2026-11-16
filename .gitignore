@@ -20,6 +20,8 @@
 !/CMake/**
 
 # Do not ignore README.md, CMakeLists.txt or CMakePresets.json
+!AGENTS.md
+!CLAUDE.md
 !README.md
 !CMakeLists.txt
 !CMakePresets.json
