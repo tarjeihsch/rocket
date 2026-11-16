@@ -257,16 +257,20 @@ namespace
 
     struct FrameState
     {
+        // The main window, or nullptr when the frames are rendered without one.
         OSWindow* window = nullptr;
         DelegateHandle resize_handle;
         DelegateHandle vsync_handle;
+
+        // The size of the back buffers without a window, which Graphics_SetBackBufferSize sets.
+        Vector2i headless_size = Vector2i(1280, 720);
 
         RHI::GPUSwapchain* swapchain = nullptr;
         RHI::GPUCommandList* command_list = nullptr;
         RenderGraph* graph = nullptr;
 
-        // The back buffers no longer match the surface: the window was resized, or
-        // the swapchain reported that it is out of date.
+        // The back buffers no longer match the surface: the window was resized, the
+        // swapchain reported that it is out of date, or the size without a window changed.
         bool swapchain_stale = false;
         bool active = false;
     };
@@ -2272,19 +2276,58 @@ static Texture2D* CreateThumbnailTexture(u64 key, u32 width, u32 height)
     return &entry;
 }
 
+// The size the frames are drawn at: the window's, or without one, the size
+// Graphics_SetBackBufferSize gave.
+static Vector2i GetTargetSize()
+{
+    return s_frame.window != nullptr ? s_frame.window->GetFramebufferSize() : s_frame.headless_size;
+}
+
+// The swapchain of the window, or without one, a swapchain of images of its own, which
+// the frames are drawn into and read back from all the same.
+static RHI::GPUSwapchain* CreateSwapchain()
+{
+    const Vector2i extent = GetTargetSize();
+
+    RHI::GPUSwapchainDesc swapchain_desc;
+    swapchain_desc.backbuffer_count = RHI::CONCURRENT_FRAME_COUNT;
+    swapchain_desc.backbuffer_format = BackBufferFormat;
+    swapchain_desc.backbuffer_width = static_cast<u32>(extent.x);
+    swapchain_desc.backbuffer_height = static_cast<u32>(extent.y);
+
+    if (s_frame.window != nullptr)
+    {
+        swapchain_desc.present_mode = GetPresentMode(s_frame.window->GetVSyncMode());
+        swapchain_desc.window_platform.hwnd = static_cast<HWND>(s_frame.window->GetNativeWindowHandle());
+    }
+
+    return RHI::GetRHI()->CreateSwapchain(swapchain_desc);
+}
+
 bool BeginFrame()
 {
     if (s_frame.swapchain_stale)
     {
-        // A minimized window has no surface to draw to. The swapchain stays stale
-        // until the window is restored, and the frame is skipped meanwhile.
-        const Vector2i framebuffer_size = s_frame.window->GetFramebufferSize();
-        if (framebuffer_size.x == 0 || framebuffer_size.y == 0)
+        // A minimized window, or a size of zero without one, has nothing to draw to. The
+        // swapchain stays stale until it has, and the frame is skipped meanwhile.
+        const Vector2i size = GetTargetSize();
+        if (size.x == 0 || size.y == 0)
         {
             return false;
         }
 
-        s_frame.swapchain->ResizeBackBuffers();
+        if (s_frame.window != nullptr)
+        {
+            s_frame.swapchain->ResizeBackBuffers();
+        }
+        else
+        {
+            // Without a window the swapchain has no surface to follow, so one of the new
+            // size takes its place.
+            delete s_frame.swapchain;
+            s_frame.swapchain = CreateSwapchain();
+        }
+
         s_frame.swapchain_stale = false;
     }
 
@@ -2735,7 +2778,7 @@ RHI::GPUSwapchain* GetSwapchain()
 
 Viewport GetViewport()
 {
-    return { Application::Get().GetMainWindow()->GetFramebufferSize() };
+    return { GetTargetSize() };
 }
 
 const GraphicsPipeline& GetPipeline(const GraphicsPipelineKey& key)
@@ -3304,31 +3347,26 @@ public:
 
     void Init() override
     {
-        OSWindow* window = Application::Get().GetMainWindow();
-        const Vector2i extent = window->GetFramebufferSize();
+        // Without a main window the frames are rendered all the same, into back buffers of
+        // their own, and a host such as the editor reads them back.
+        s_frame.window = Application::Get().GetMainWindow();
 
-        RHI::GPUSwapchainDesc swapchain_desc;
-        swapchain_desc.backbuffer_count = RHI::CONCURRENT_FRAME_COUNT;
-        swapchain_desc.backbuffer_format = BackBufferFormat;
-        swapchain_desc.backbuffer_width = static_cast<u32>(extent.x);
-        swapchain_desc.backbuffer_height = static_cast<u32>(extent.y);
-        swapchain_desc.present_mode = GetPresentMode(window->GetVSyncMode());
-        swapchain_desc.window_platform.hwnd = static_cast<HWND>(window->GetNativeWindowHandle());
-
-        s_frame.window = window;
-        s_frame.resize_handle = window->on_window_resize_multicast.Add([](Vector2i size)
+        if (s_frame.window != nullptr)
         {
-            s_frame.swapchain_stale = true;
-        });
+            s_frame.resize_handle = s_frame.window->on_window_resize_multicast.Add([](Vector2i size)
+            {
+                s_frame.swapchain_stale = true;
+            });
 
-        // The swapchain is rebuilt with the new mode at the start of the next frame.
-        s_frame.vsync_handle = window->on_vsync_changed_multicast.Add([](EVSyncMode mode)
-        {
-            s_frame.swapchain->SetPresentMode(GetPresentMode(mode));
-            s_frame.swapchain_stale = true;
-        });
+            // The swapchain is rebuilt with the new mode at the start of the next frame.
+            s_frame.vsync_handle = s_frame.window->on_vsync_changed_multicast.Add([](EVSyncMode mode)
+            {
+                s_frame.swapchain->SetPresentMode(GetPresentMode(mode));
+                s_frame.swapchain_stale = true;
+            });
+        }
 
-        s_frame.swapchain = RHI::GetRHI()->CreateSwapchain(swapchain_desc);
+        s_frame.swapchain = CreateSwapchain();
         s_frame.command_list = RHI::GetRHI()->CreateCommandList({ RHI::GPUQueueFlag::Graphics });
         s_frame.graph = new RenderGraph(s_frame.command_list);
 
@@ -3422,6 +3460,17 @@ DECLARE_MODULE(GraphicsModule);
 // end of the next frame.
 extern "C"
 {
+GRAPHICS_API void Graphics_SetBackBufferSize(uint32_t width, uint32_t height)
+{
+    s_frame.headless_size = Vector2i(static_cast<i32>(width), static_cast<i32>(height));
+
+    // A swapchain without a window is made again at the new size at the next frame.
+    if (s_frame.swapchain != nullptr && s_frame.window == nullptr)
+    {
+        s_frame.swapchain_stale = true;
+    }
+}
+
 GRAPHICS_API void Graphics_RequestBackBufferReadback()
 {
     s_readback.requested_texture.clear();

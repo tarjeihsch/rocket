@@ -27,6 +27,16 @@ if(TARGET RHI)
     target_link_libraries(RHIBackendTest PRIVATE Rocket::RHI)
     add_test(NAME RHIBackend COMMAND RHIBackendTest)
 
+    # Graphics without a window, as the editor runs it, which renders through Vulkan.
+    if(ROCKET_ENABLE_VULKAN)
+        add_executable(RHIHeadlessTest Headless.cpp)
+        target_link_libraries(RHIHeadlessTest PRIVATE Rocket::Graphics Rocket::Platform)
+
+        # Whole, so the modules the test finds by name are linked.
+        set_property(TARGET RHIHeadlessTest PROPERTY LINK_LIBRARY_OVERRIDE "WHOLE_ARCHIVE,Core,Platform,RHI,Graphics")
+        add_test(NAME VulkanHeadless COMMAND RHIHeadlessTest)
+    endif()
+
     add_executable(RHIComputeTest Compute.cpp)
     target_link_libraries(RHIComputeTest PRIVATE Rocket::RHI)
     add_executable(RHIUserBufferTest UserBuffer.cpp)

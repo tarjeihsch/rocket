@@ -165,9 +165,14 @@ PLATFORM_API float Input_GetButtonHoldTime(uint32_t button, uint32_t context)
 }
 }
 
+// Without a main window, as when the frames are rendered for the editor, there is nothing
+// to close.
 PLATFORM_API void Window_CloseMainWindow()
 {
-    Application::Get().GetMainWindow()->RequestClose();
+    if (OSWindow* window = Application::Get().GetMainWindow())
+    {
+        window->RequestClose();
+    }
 }
 
 #if RK_PLATFORM_WINDOWS

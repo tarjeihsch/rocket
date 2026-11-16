@@ -383,4 +383,9 @@ extern "C"
     // Copies the newest finished read-back into the destination of size bytes, a row every
     // stride bytes, or gives false when none has finished or it does not fit.
     GRAPHICS_API bool Graphics_CopyLatestReadback(void* destination, uint64_t stride, uint64_t size);
+
+    // Sizes the back buffers the frames are drawn into when there is no main window, which
+    // is 1280 by 720 until it is set. It may be called before the module starts, and takes
+    // effect at the next frame. With a window, the back buffers follow the window.
+    GRAPHICS_API void Graphics_SetBackBufferSize(uint32_t width, uint32_t height);
 }

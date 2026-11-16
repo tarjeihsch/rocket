@@ -458,11 +458,15 @@ namespace RHI
 
         for (uint32_t index = 0; index < image_count; index++)
         {
-            textures[index]->texture = nullptr;
-            textures[index]->allocation = nullptr;
+            // Without a surface the images are the swapchain's own, and go with their textures.
+            if (surface != nullptr)
+            {
+                textures[index]->texture = nullptr;
+                textures[index]->allocation = nullptr;
 
-            RHI::vkDestroySemaphore(g_logical_device, image_available_semaphores[index], nullptr);
-            RHI::vkDestroySemaphore(g_logical_device, render_finished_semaphores[index], nullptr);
+                RHI::vkDestroySemaphore(g_logical_device, image_available_semaphores[index], nullptr);
+                RHI::vkDestroySemaphore(g_logical_device, render_finished_semaphores[index], nullptr);
+            }
 
             delete textures[index];
         }
@@ -484,11 +488,20 @@ namespace RHI
     bool VulkanGPUSwapchain::AcquireNextBackBuffer()
     {
         VkResult wait_result = RHI::vkWaitForFences(g_logical_device, 1, &g_in_flight_fence[CURRENT_FRAME], VK_TRUE, UINT64_MAX);
-        VkResult result = RHI::vkAcquireNextImageKHR(g_logical_device, swapchain, UINT64_MAX, image_available_semaphores[CURRENT_FRAME], VK_NULL_HANDLE, &current_image_index);
 
-        if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+        if (surface == nullptr)
         {
-            return false;
+            // Without a surface, the image of the frame slot is free once its fence is.
+            current_image_index = CURRENT_FRAME % image_count;
+        }
+        else
+        {
+            VkResult result = RHI::vkAcquireNextImageKHR(g_logical_device, swapchain, UINT64_MAX, image_available_semaphores[CURRENT_FRAME], VK_NULL_HANDLE, &current_image_index);
+
+            if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+            {
+                return false;
+            }
         }
 
         RHI::vkResetFences(g_logical_device, 1, &g_in_flight_fence[CURRENT_FRAME]);
@@ -513,11 +526,22 @@ namespace RHI
 
     void VulkanGPUSwapchain::SetPresentMode(GPUPresentMode mode)
     {
-        present_mode = ResolvePresentMode(surface, mode);
+        // Without a surface nothing is presented, so there is no mode to follow.
+        if (surface != nullptr)
+        {
+            present_mode = ResolvePresentMode(surface, mode);
+        }
     }
 
     bool VulkanGPUSwapchain::PresentBackBuffer()
     {
+        if (surface == nullptr)
+        {
+            // Without a surface nothing is presented, and the frame only moves on.
+            SetFrameCounter(GetFrameCounter() + 1);
+            return true;
+        }
+
         VkPresentInfoKHR present_info = {};
         present_info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         present_info.waitSemaphoreCount = 1;
@@ -535,6 +559,13 @@ namespace RHI
 
     void VulkanGPUSwapchain::ResizeBackBuffers()
     {
+        // Without a surface there is no size to follow, so one of another size is created
+        // in its place.
+        if (surface == nullptr)
+        {
+            return;
+        }
+
         RHI::vkDeviceWaitIdle(g_logical_device);
 
         for (uint32_t index = 0; index < image_count; ++index)
@@ -1228,18 +1259,28 @@ namespace RHI
         command_buffer_submit_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
         command_buffer_submit_info.commandBuffer = static_cast<VulkanGPUCommandList*>(command_list)->command_buffer_data[CURRENT_FRAME];
 
-        VkSemaphoreSubmitInfo wait_semaphore_info = {};
-        wait_semaphore_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-        wait_semaphore_info.semaphore = ((VulkanGPUSwapchain*)swapchain)->image_available_semaphores[CURRENT_FRAME];
-        wait_semaphore_info.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        const VulkanGPUSwapchain* vulkan_swapchain = static_cast<const VulkanGPUSwapchain*>(swapchain);
+
+        // Without a surface no image is acquired or presented, so there is no semaphore to
+        // wait on or to signal.
+        const bool presents = vulkan_swapchain->surface != nullptr;
 
         VkSemaphoreSubmitInfo signal_semaphore_info = {};
-        signal_semaphore_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-        signal_semaphore_info.semaphore = ((VulkanGPUSwapchain*)swapchain)->render_finished_semaphores[((VulkanGPUSwapchain*)swapchain)->current_image_index];
-        signal_semaphore_info.stageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT;
 
-        // The frame waits for its back buffer and for every fence IRHI::Wait added.
-        g_graphics_queue_waits.push_back(wait_semaphore_info);
+        if (presents)
+        {
+            VkSemaphoreSubmitInfo wait_semaphore_info = {};
+            wait_semaphore_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+            wait_semaphore_info.semaphore = vulkan_swapchain->image_available_semaphores[CURRENT_FRAME];
+            wait_semaphore_info.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+
+            signal_semaphore_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+            signal_semaphore_info.semaphore = vulkan_swapchain->render_finished_semaphores[vulkan_swapchain->current_image_index];
+            signal_semaphore_info.stageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT;
+
+            // The frame waits for its back buffer and for every fence IRHI::Wait added.
+            g_graphics_queue_waits.push_back(wait_semaphore_info);
+        }
 
         VkSubmitInfo2 submit_info = {};
         submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
@@ -1247,7 +1288,7 @@ namespace RHI
         submit_info.pCommandBufferInfos = &command_buffer_submit_info;
         submit_info.waitSemaphoreInfoCount = static_cast<uint32_t>(g_graphics_queue_waits.size());
         submit_info.pWaitSemaphoreInfos = g_graphics_queue_waits.data();
-        submit_info.signalSemaphoreInfoCount = 1;
+        submit_info.signalSemaphoreInfoCount = presents ? 1 : 0;
         submit_info.pSignalSemaphoreInfos = &signal_semaphore_info;
 
         VkResult result = RHI::vkQueueSubmit2(g_graphics_queue, 1, &submit_info, g_in_flight_fence[CURRENT_FRAME]);
@@ -1761,6 +1802,31 @@ namespace RHI
     GPUSwapchain *VulkanRHI::CreateSwapchain(const GPUSwapchainDesc &swapchain_desc)
     {
         VulkanGPUSwapchain* swapchain = new VulkanGPUSwapchain();
+
+#if defined(_WIN32)
+        const bool has_window = swapchain_desc.window_platform.hwnd != nullptr;
+#elif defined(__linux__)
+        const bool has_window = swapchain_desc.window_platform.window != 0;
+#endif
+
+        if (!has_window)
+        {
+            // Without a window there is no surface, and the swapchain renders into images of
+            // its own, one for each frame in flight, which read back as a surface's do.
+            swapchain->image_count = swapchain_desc.backbuffer_count;
+            swapchain->extent = { swapchain_desc.backbuffer_width, swapchain_desc.backbuffer_height };
+
+            for (uint32_t index = 0; index < swapchain->image_count; ++index)
+            {
+                swapchain->textures[index] = static_cast<VulkanGPUTexture*>(CreateTexture(GPUTextureDesc::Texture2D(
+                    swapchain_desc.backbuffer_format,
+                    swapchain_desc.backbuffer_width,
+                    swapchain_desc.backbuffer_height,
+                    GPUTextureFlag::RenderTarget | GPUTextureFlag::TransferSrc)));
+            }
+
+            return swapchain;
+        }
 
 #if defined(_WIN32)
         CreateSurfaceWin32(g_instance, &swapchain->surface, swapchain_desc.window_platform.hwnd, GetModuleHandle(nullptr));

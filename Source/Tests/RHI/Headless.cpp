@@ -1,0 +1,92 @@
+#undef NDEBUG
+
+#include <Graphics.h>
+#include <Module.h>
+
+#include <cassert>
+#include <cstdio>
+#include <vector>
+
+namespace
+{
+    // How many frames a read-back may take to arrive, which is CONCURRENT_FRAME_COUNT,
+    // with room for a swapchain made again at another size.
+    constexpr u32 MaxFrames = 16;
+
+    // Draws frames that clear the back buffer to red, until the read-back of one of the size
+    // arrives, and checks its pixels. The frames have no window to present to.
+    void CheckFrames(u32 width, u32 height)
+    {
+        Graphics_SetBackBufferSize(width, height);
+
+        u32 read_width = 0;
+        u32 read_height = 0;
+        u32 format = 0;
+        u64 frame = 0;
+
+        for (u32 index = 0; index < MaxFrames && (read_width != width || read_height != height); ++index)
+        {
+            assert(BeginFrame());
+
+            RenderGraph& graph = RenderGraph::Get();
+            const Vector2i size = GetSwapchain()->GetBackBufferSize();
+            const TextureHandle back_buffer = graph.ImportTexture("BackBuffer", GetSwapchain()->GetBackBufferTexture(), RHI::GPUTextureLayout::Undefined, RHI::GPUTextureLayout::Present);
+
+            RenderPassDesc desc;
+            desc.info.name = "Clear";
+            desc.color_attachments[0] = { back_buffer, RHI::GPULoadOp::Clear, RHI::GPUStoreOp::Store, RHI::GPUClearValue::Color(1.0f, 0.0f, 0.0f, 1.0f) };
+            desc.color_attachment_count = 1;
+            desc.width = static_cast<u32>(size.x);
+            desc.height = static_cast<u32>(size.y);
+            graph.AddRenderPass(desc, [](RenderPassContext&) {});
+
+            Graphics_RequestBackBufferReadback();
+            assert(EndFrame());
+
+            if (!Graphics_GetLatestReadbackInfo(&read_width, &read_height, &format, &frame))
+            {
+                read_width = 0;
+                read_height = 0;
+            }
+        }
+
+        assert(read_width == width && read_height == height);
+        assert(format == static_cast<u32>(BackBufferFormat));
+
+        // The back buffer is BGRA, so red is its third byte.
+        std::vector<u8> pixels(width * height * 4);
+        assert(Graphics_CopyLatestReadback(pixels.data(), width * 4, pixels.size()));
+
+        for (u32 pixel = 0; pixel < width * height; ++pixel)
+        {
+            assert(pixels[pixel * 4 + 0] == 0);
+            assert(pixels[pixel * 4 + 1] == 0);
+            assert(pixels[pixel * 4 + 2] == 255);
+            assert(pixels[pixel * 4 + 3] == 255);
+        }
+    }
+}
+
+// Starts the modules the editor starts, without a window, so Graphics renders into back
+// buffers of its own, and reads two sizes of them back.
+int main()
+{
+    Module::Register(Module::GetModule("CoreModule"));
+    Module::Register(Module::GetModule("PlatformModule"));
+    Module::Register(Module::GetModule("RHIModule"));
+
+    // Set before the module starts, as the editor does, which sizes the first swapchain.
+    Graphics_SetBackBufferSize(64, 32);
+    Module::Register(Module::GetModule("GraphicsModule"));
+
+    CheckFrames(64, 32);
+    CheckFrames(16, 8);
+
+    Module::Unregister(Module::GetModule("GraphicsModule"));
+    Module::Unregister(Module::GetModule("RHIModule"));
+    Module::Unregister(Module::GetModule("PlatformModule"));
+    Module::Unregister(Module::GetModule("CoreModule"));
+
+    std::printf("Headless frames passed\n");
+    return 0;
+}
