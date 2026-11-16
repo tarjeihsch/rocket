@@ -303,6 +303,39 @@ extern "C"
         return table != nullptr ? table->GetText(row, column) : "";
     }
 
+    // The images of an image array stat: their names, the textures of their thumbnails, which
+    // UI_Image takes and are 0 until the first arrives, and the sizes of the thumbnails, which
+    // are 0 while the group is hidden. All are 0 or empty for another type.
+    CORE_API inline uint32_t Stats_GetImageCount(void* stat)
+    {
+        const StatImageArray* images = Stats::GetImageArray(*static_cast<StatBase*>(stat));
+
+        return images != nullptr ? static_cast<uint32_t>(images->GetImages().size()) : 0;
+    }
+
+    CORE_API inline const char* Stats_GetImageName(void* stat, uint32_t index)
+    {
+        const StatImageArray* images = Stats::GetImageArray(*static_cast<StatBase*>(stat));
+
+        return images != nullptr && index < images->GetImages().size() ? images->GetImages()[index].name : "";
+    }
+
+    CORE_API inline uint64_t Stats_GetImageTexture(void* stat, uint32_t index)
+    {
+        const StatImageArray* images = Stats::GetImageArray(*static_cast<StatBase*>(stat));
+
+        return images != nullptr && index < images->GetImages().size() ? images->GetThumbnail(index).texture : 0;
+    }
+
+    CORE_API inline void Stats_GetImageSize(void* stat, uint32_t index, uint32_t* width, uint32_t* height)
+    {
+        const StatImageArray* images = Stats::GetImageArray(*static_cast<StatBase*>(stat));
+        const bool found = images != nullptr && index < images->GetImages().size();
+
+        *width = found ? images->GetThumbnail(index).width : 0;
+        *height = found ? images->GetThumbnail(index).height : 0;
+    }
+
     CORE_API inline void Math_TRSEuler(const float* location, const float* euler, const float* scale, float* result)
     {
         const Math::Matrix<float, 4, 4> matrix = Math::TRSEuler(

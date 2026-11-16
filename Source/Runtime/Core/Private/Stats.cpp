@@ -199,6 +199,14 @@ void StatTable::EndFrame()
     }
 }
 
+void StatImageArray::EndFrame()
+{
+    if (!GetGroup().IsEnabled())
+    {
+        std::fill(thumbnails.begin(), thumbnails.end(), Thumbnail());
+    }
+}
+
 double StatTable::GetNumber(u32 row, u32 column) const
 {
     const StatTableWriter::Cell* cell = writer.Find(row, column);
@@ -445,6 +453,7 @@ double Stats::GetLast(const StatBase& stat)
         case StatType::Memory:
             return static_cast<double>(static_cast<const StatMemory&>(stat).GetLast());
         case StatType::Table:
+        case StatType::ImageArray:
             break;
     }
 
@@ -466,6 +475,7 @@ double Stats::GetAverage(const StatBase& stat)
         case StatType::Memory:
             return static_cast<const StatMemory&>(stat).GetAverage();
         case StatType::Table:
+        case StatType::ImageArray:
             break;
     }
 
@@ -487,6 +497,7 @@ double Stats::GetPeak(const StatBase& stat)
         case StatType::Memory:
             return static_cast<double>(static_cast<const StatMemory&>(stat).GetPeak());
         case StatType::Table:
+        case StatType::ImageArray:
             break;
     }
 
@@ -503,6 +514,8 @@ u32 Stats::GetCalls(const StatBase& stat)
             return static_cast<const StatTimeline&>(stat).GetCalls();
         case StatType::Table:
             return static_cast<const StatTable&>(stat).GetRowCount();
+        case StatType::ImageArray:
+            return static_cast<u32>(static_cast<const StatImageArray&>(stat).GetImages().size());
         default:
             return 0;
     }
@@ -511,6 +524,11 @@ u32 Stats::GetCalls(const StatBase& stat)
 const StatTable* Stats::GetTable(const StatBase& stat)
 {
     return stat.GetType() == StatType::Table ? static_cast<const StatTable*>(&stat) : nullptr;
+}
+
+const StatImageArray* Stats::GetImageArray(const StatBase& stat)
+{
+    return stat.GetType() == StatType::ImageArray ? static_cast<const StatImageArray*>(&stat) : nullptr;
 }
 
 u32 Stats::GetTimelineTrackCount(const StatBase& stat)

@@ -138,6 +138,7 @@ void UI_EndPanel();
 void UI_BeginWorldPanel(const char* id, const float* transform, const UILayout* layout);
 float UI_BeginScrollView(const char* id, float height);
 void UI_EndScrollView();
+float UI_GetViewportWidth();
 float UI_GetViewportHeight();
 float UI_MeasureText(const char* text);
 void UI_SetNextSize(const UISize* width, const UISize* height);
@@ -211,6 +212,10 @@ uint8_t Stats_GetTableColumnType(void* stat, uint32_t column);
 uint32_t Stats_GetTableRowCount(void* stat);
 double Stats_GetTableNumber(void* stat, uint32_t row, uint32_t column);
 const char* Stats_GetTableText(void* stat, uint32_t row, uint32_t column);
+uint32_t Stats_GetImageCount(void* stat);
+const char* Stats_GetImageName(void* stat, uint32_t index);
+uint64_t Stats_GetImageTexture(void* stat, uint32_t index);
+void Stats_GetImageSize(void* stat, uint32_t index, uint32_t* width, uint32_t* height);
 
 ]]
 )lua";
@@ -329,11 +334,12 @@ static constexpr std::string_view StatsSource = R"lua(
 local ffi = require("ffi")
 local C = ffi.C
 
-StatType = { Cycle = 0, Float = 1, Counter = 2, Timeline = 3, Memory = 4, Table = 5 }
+StatType = { Cycle = 0, Float = 1, Counter = 2, Timeline = 3, Memory = 4, Table = 5, ImageArray = 6 }
 StatColumnType = { Text = 0, Integer = 1, Bytes = 2, Duration = 3 }
 
 local TimelineSpanCapacity = C.Stats_GetTimelineSpanCapacity()
 local timelineBuffer = ffi.new("float[?]", TimelineSpanCapacity * 2)
+local imageSize = ffi.new("uint32_t[2]")
 
 function GetStatGroups()
     local groups = {}
@@ -458,6 +464,35 @@ end
 
 function GetStatTableNumber(stat, row, column)
     return C.Stats_GetTableNumber(stat, row, column)
+end
+
+-- The images of an image array, as { name, texture, width, height }, which Image takes. The
+-- texture is 0 until its first thumbnail arrives, and the size is 0 while the group is hidden.
+-- Fills images when one is given, and reuses the tables it holds, so a caller can keep one.
+function GetStatImages(stat, images)
+    images = images or {}
+
+    local count = C.Stats_GetImageCount(stat)
+
+    for index = 1, count do
+        local image = images[index]
+
+        if image == nil then
+            image = { name = ffi.string(C.Stats_GetImageName(stat, index - 1)) }
+            images[index] = image
+        end
+
+        C.Stats_GetImageSize(stat, index - 1, imageSize, imageSize + 1)
+        image.texture = C.Stats_GetImageTexture(stat, index - 1)
+        image.width = imageSize[0]
+        image.height = imageSize[1]
+    end
+
+    for index = #images, count + 1, -1 do
+        images[index] = nil
+    end
+
+    return images
 end
 )lua";
 
@@ -1097,6 +1132,10 @@ function Timeline(label, spans, length)
 end
 
 -- The height of the viewport, in pixels.
+function GetViewportWidth()
+    return C.UI_GetViewportWidth()
+end
+
 function GetViewportHeight()
     return C.UI_GetViewportHeight()
 end

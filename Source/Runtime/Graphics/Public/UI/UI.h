@@ -127,6 +127,7 @@ extern "C"
     UI_API void UI_BeginWorldPanel(const char* id, const float* transform, const UILayout* layout);
     UI_API float UI_BeginScrollView(const char* id, float height);
     UI_API void UI_EndScrollView();
+    UI_API float UI_GetViewportWidth();
     UI_API float UI_GetViewportHeight();
 
     // The width of text set on one line in the font and size of the theme, or 0 while the

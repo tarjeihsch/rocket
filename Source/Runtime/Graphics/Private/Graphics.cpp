@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <array>
 #include <Assertion.h>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -328,8 +331,8 @@ namespace
         return entry->second.get();
     }
 
-    // The copy a frame requested, in the read-back buffer of its slot.
-    struct ReadbackSlot
+    // A copy a frame requested, in a read-back buffer of its slot.
+    struct ReadbackCopy
     {
         std::unique_ptr<RHI::GPUBuffer> buffer;
         u64 buffer_size = 0;
@@ -337,7 +340,18 @@ namespace
         RHI::GPUTextureCopyFootprint footprint;
         TextureReadback readback;
 
+        // The image of a stat the copy is made into a thumbnail for, or none for the copy
+        // that GetLatestReadback gives.
+        StatImageArray* stat = nullptr;
+        u32 image = 0;
+
         bool pending = false;
+    };
+
+    struct ReadbackSlot
+    {
+        // Kept with their buffers from frame to frame, and only added to.
+        std::vector<ReadbackCopy> copies;
     };
 
     struct ReadbackState
@@ -359,36 +373,395 @@ namespace
 
     ReadbackState s_readback;
 
-    // Takes the copy out of the current frame slot, whose GPU work has finished,
-    // packing its rows tightly.
+    // Whether the frame copies a texture for GetLatestReadback already, which it does once.
+    bool IsReadingBackLatest()
+    {
+        for (const ReadbackCopy& copy : s_readback.slots[RHI::GetCurrentFrame()].copies)
+        {
+            if (copy.pending && copy.stat == nullptr)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // The longest side of a thumbnail, in pixels.
+    constexpr u32 ThumbnailSize = 320;
+
+    // A thumbnail made from a read-back, in RGBA8 with its rows tightly packed, which the
+    // frame copies into its texture from the staging buffer of its slot.
+    struct ThumbnailUpload
+    {
+        u64 key = 0;
+        StatImageArray* stat = nullptr;
+        u32 image = 0;
+
+        u32 width = 0;
+        u32 height = 0;
+        std::vector<u8> pixels;
+
+        RHI::GPUTextureCopyFootprint footprint;
+        u64 offset = 0;
+    };
+
+    struct ThumbnailState
+    {
+        // The thumbnails made as the frame began. Their pixels are kept from frame to frame,
+        // past the count, to be written again.
+        std::vector<ThumbnailUpload> uploads;
+        u32 upload_count = 0;
+
+        // The texels a thumbnail samples, before its view turns them into pixels.
+        std::vector<std::array<float, 4>> texels;
+
+        // One per frame in flight, as the GPU has finished the copies of a frame when its
+        // slot comes round again.
+        std::array<std::unique_ptr<RHI::GPUBuffer>, RHI::CONCURRENT_FRAME_COUNT> staging;
+        std::array<u64, RHI::CONCURRENT_FRAME_COUNT> staging_size = {};
+
+        // The size of each thumbnail texture in FindTexture, under its key.
+        std::unordered_map<u64, std::pair<u32, u32>> textures;
+
+        // The images already reported as not to be read back, so the log has them once.
+        std::unordered_set<u64> reported;
+    };
+
+    ThumbnailState s_thumbnails;
+
+    u64 GetThumbnailKey(const StatImageArray& stat, u32 image)
+    {
+        return HashName(stat.GetImages()[image].name, HashName(stat.GetName(), HashName("StatImage")));
+    }
+
+    // The size of the thumbnail of an image, which keeps its aspect.
+    std::pair<u32, u32> GetThumbnailSize(u32 width, u32 height)
+    {
+        const u32 longest = Math::Max(width, height);
+
+        if (longest <= ThumbnailSize)
+        {
+            return { width, height };
+        }
+
+        return {
+            Math::Max(1u, static_cast<u32>(static_cast<u64>(width) * ThumbnailSize / longest)),
+            Math::Max(1u, static_cast<u32>(static_cast<u64>(height) * ThumbnailSize / longest))
+        };
+    }
+
+    RHI::GPUTextureDesc GetThumbnailDesc(u32 width, u32 height)
+    {
+        return RHI::GPUTextureDesc::Texture2D(
+            RHI::GPUFormat::RGBA8_UNORM,
+            width,
+            height,
+            RHI::GPUTextureFlag::TransferDst | RHI::GPUTextureFlag::SRV | RHI::GPUTextureFlag::SRGBView);
+    }
+
+    // The formats ReadTexel decodes.
+    bool CanMakeThumbnail(RHI::GPUFormat format)
+    {
+        switch (format)
+        {
+            case RHI::GPUFormat::RGBA8_UNORM:
+            case RHI::GPUFormat::RGBA8_SRGB:
+            case RHI::GPUFormat::BGRA8_UNORM:
+            case RHI::GPUFormat::BGRA8_SRGB:
+            case RHI::GPUFormat::R16_FLOAT:
+            case RHI::GPUFormat::RG16_FLOAT:
+            case RHI::GPUFormat::RGBA16_FLOAT:
+            case RHI::GPUFormat::R11G11B10_FLOAT:
+            case RHI::GPUFormat::R32_FLOAT:
+            case RHI::GPUFormat::RG32_FLOAT:
+            case RHI::GPUFormat::RGB32_FLOAT:
+            case RHI::GPUFormat::RGBA32_FLOAT:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    float HalfToFloat(u16 half)
+    {
+        const u32 exponent = (half >> 10) & 0x1f;
+        const u32 mantissa = half & 0x3ff;
+
+        float value = 0.0f;
+
+        if (exponent == 0)
+        {
+            value = std::ldexp(static_cast<float>(mantissa), -24);
+        }
+        else if (exponent == 31)
+        {
+            value = mantissa == 0 ? INFINITY : NAN;
+        }
+        else
+        {
+            value = std::ldexp(static_cast<float>(mantissa | 0x400), static_cast<int>(exponent) - 25);
+        }
+
+        return (half & 0x8000) != 0 ? -value : value;
+    }
+
+    // An unsigned float of a packed format, with a 5 bit exponent.
+    float PackedFloatToFloat(u32 bits, u32 mantissa_bits)
+    {
+        const u32 exponent = bits >> mantissa_bits;
+        const u32 mantissa = bits & ((1u << mantissa_bits) - 1);
+        const int shift = static_cast<int>(mantissa_bits);
+
+        if (exponent == 0)
+        {
+            return std::ldexp(static_cast<float>(mantissa), -14 - shift);
+        }
+
+        if (exponent == 31)
+        {
+            return mantissa == 0 ? INFINITY : NAN;
+        }
+
+        return std::ldexp(static_cast<float>(mantissa | (1u << mantissa_bits)), static_cast<int>(exponent) - 15 - shift);
+    }
+
+    float SRGBToLinear(float value)
+    {
+        return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
+    }
+
+    float LinearToSRGB(float value)
+    {
+        return value <= 0.0031308f ? value * 12.92f : 1.055f * std::pow(value, 1.0f / 2.4f) - 0.055f;
+    }
+
+    // Clamps to 0 to 1, which also takes NaN to 0.
+    u8 ToUnorm8(float value)
+    {
+        const float clamped = value > 0.0f ? Math::Min(value, 1.0f) : 0.0f;
+
+        return static_cast<u8>(clamped * 255.0f + 0.5f);
+    }
+
+    // A texel as a shader samples it, with an sRGB format decoded to linear. A channel the
+    // format lacks is 0, and alpha 1.
+    std::array<float, 4> ReadTexel(const u8* texel, RHI::GPUFormat format)
+    {
+        std::array<float, 4> value = { 0.0f, 0.0f, 0.0f, 1.0f };
+
+        switch (format)
+        {
+            case RHI::GPUFormat::RGBA8_UNORM:
+            case RHI::GPUFormat::RGBA8_SRGB:
+            case RHI::GPUFormat::BGRA8_UNORM:
+            case RHI::GPUFormat::BGRA8_SRGB:
+            {
+                for (u32 channel = 0; channel < 4; ++channel)
+                {
+                    value[channel] = texel[channel] / 255.0f;
+                }
+
+                if (format == RHI::GPUFormat::BGRA8_UNORM || format == RHI::GPUFormat::BGRA8_SRGB)
+                {
+                    std::swap(value[0], value[2]);
+                }
+
+                if (format == RHI::GPUFormat::RGBA8_SRGB || format == RHI::GPUFormat::BGRA8_SRGB)
+                {
+                    for (u32 channel = 0; channel < 3; ++channel)
+                    {
+                        value[channel] = SRGBToLinear(value[channel]);
+                    }
+                }
+
+                break;
+            }
+            case RHI::GPUFormat::R16_FLOAT:
+            case RHI::GPUFormat::RG16_FLOAT:
+            case RHI::GPUFormat::RGBA16_FLOAT:
+            {
+                const u32 channels = format == RHI::GPUFormat::R16_FLOAT ? 1 : format == RHI::GPUFormat::RG16_FLOAT ? 2 : 4;
+
+                for (u32 channel = 0; channel < channels; ++channel)
+                {
+                    u16 half = 0;
+                    std::memcpy(&half, texel + channel * sizeof(u16), sizeof(u16));
+
+                    value[channel] = HalfToFloat(half);
+                }
+
+                break;
+            }
+            case RHI::GPUFormat::R11G11B10_FLOAT:
+            {
+                u32 packed = 0;
+                std::memcpy(&packed, texel, sizeof(u32));
+
+                value[0] = PackedFloatToFloat(packed & 0x7ff, 6);
+                value[1] = PackedFloatToFloat((packed >> 11) & 0x7ff, 6);
+                value[2] = PackedFloatToFloat(packed >> 22, 5);
+
+                break;
+            }
+            case RHI::GPUFormat::R32_FLOAT:
+            case RHI::GPUFormat::RG32_FLOAT:
+            case RHI::GPUFormat::RGB32_FLOAT:
+            case RHI::GPUFormat::RGBA32_FLOAT:
+            {
+                const u32 channels = RHI::GetFormatBytesPerPixel(format) / sizeof(float);
+
+                std::memcpy(value.data(), texel, channels * sizeof(float));
+
+                break;
+            }
+            default:
+                break;
+        }
+
+        return value;
+    }
+
+    // Makes the thumbnail of the copy of a stat image. Each pixel averages four texels of the
+    // box it covers, which is cheaper than all of them and still smooths the edges.
+    void MakeThumbnail(const ReadbackCopy& copy, const u8* source)
+    {
+        const TextureReadback& readback = copy.readback;
+        const StatImageView view = copy.stat->GetImages()[copy.image].view;
+        const auto [width, height] = GetThumbnailSize(readback.width, readback.height);
+        const u32 texel_size = RHI::GetFormatBytesPerPixel(readback.format);
+
+        if (s_thumbnails.upload_count == s_thumbnails.uploads.size())
+        {
+            s_thumbnails.uploads.emplace_back();
+        }
+
+        ThumbnailUpload& upload = s_thumbnails.uploads[s_thumbnails.upload_count++];
+        upload.key = GetThumbnailKey(*copy.stat, copy.image);
+        upload.stat = copy.stat;
+        upload.image = copy.image;
+        upload.width = width;
+        upload.height = height;
+        upload.pixels.resize(static_cast<size_t>(width) * height * 4);
+
+        std::vector<std::array<float, 4>>& texels = s_thumbnails.texels;
+        texels.resize(static_cast<size_t>(width) * height);
+
+        for (u32 y = 0; y < height; ++y)
+        {
+            for (u32 x = 0; x < width; ++x)
+            {
+                std::array<float, 4> sum = {};
+
+                for (u32 sample = 0; sample < 4; ++sample)
+                {
+                    const float sample_x = (static_cast<float>(x) + 0.25f + 0.5f * static_cast<float>(sample & 1)) * readback.width / width;
+                    const float sample_y = (static_cast<float>(y) + 0.25f + 0.5f * static_cast<float>(sample >> 1)) * readback.height / height;
+                    const u32 texel_x = Math::Min(static_cast<u32>(sample_x), readback.width - 1);
+                    const u32 texel_y = Math::Min(static_cast<u32>(sample_y), readback.height - 1);
+
+                    const std::array<float, 4> texel = ReadTexel(source + texel_y * copy.footprint.row_pitch + texel_x * texel_size, readback.format);
+
+                    for (u32 channel = 0; channel < 4; ++channel)
+                    {
+                        sum[channel] += texel[channel] * 0.25f;
+                    }
+                }
+
+                texels[static_cast<size_t>(y) * width + x] = sum;
+            }
+        }
+
+        // The range of red that Depth stretches, over the finite values.
+        float least = INFINITY;
+        float most = -INFINITY;
+
+        if (view == StatImageView::Depth)
+        {
+            for (const std::array<float, 4>& texel : texels)
+            {
+                if (std::isfinite(texel[0]))
+                {
+                    least = Math::Min(least, texel[0]);
+                    most = Math::Max(most, texel[0]);
+                }
+            }
+        }
+
+        const float range = most > least ? most - least : 1.0f;
+
+        for (size_t index = 0; index < texels.size(); ++index)
+        {
+            const std::array<float, 4>& texel = texels[index];
+            u8* pixel = upload.pixels.data() + index * 4;
+
+            switch (view)
+            {
+                case StatImageView::Color:
+                    for (u32 channel = 0; channel < 3; ++channel)
+                    {
+                        pixel[channel] = ToUnorm8(LinearToSRGB(Math::Max(texel[channel], 0.0f)));
+                    }
+                    break;
+                case StatImageView::Signed:
+                    for (u32 channel = 0; channel < 3; ++channel)
+                    {
+                        pixel[channel] = ToUnorm8(texel[channel] * 0.5f + 0.5f);
+                    }
+                    break;
+                case StatImageView::Depth:
+                    pixel[0] = pixel[1] = pixel[2] = ToUnorm8((texel[0] - least) / range);
+                    break;
+                case StatImageView::Red:
+                    pixel[0] = pixel[1] = pixel[2] = ToUnorm8(texel[0]);
+                    break;
+            }
+
+            pixel[3] = 255;
+        }
+    }
+
+    // Takes the copies out of the current frame slot, whose GPU work has finished. The copy
+    // GetLatestReadback gives is packed tightly, and the copy of a stat image is made into its
+    // thumbnail.
     void RetireReadback()
     {
-        ReadbackSlot& slot = s_readback.slots[RHI::GetCurrentFrame()];
+        s_thumbnails.upload_count = 0;
 
-        if (!slot.pending)
+        for (ReadbackCopy& copy : s_readback.slots[RHI::GetCurrentFrame()].copies)
         {
-            return;
+            if (!copy.pending)
+            {
+                continue;
+            }
+
+            const u8* source = static_cast<const u8*>(copy.buffer->Lock());
+
+            if (copy.stat != nullptr)
+            {
+                MakeThumbnail(copy, source);
+            }
+            else
+            {
+                const RHI::GPUTextureCopyFootprint& footprint = copy.footprint;
+                s_readback.pixels.resize(footprint.row_size * footprint.row_count);
+
+                for (u32 row = 0; row < footprint.row_count; ++row)
+                {
+                    std::memcpy(
+                        s_readback.pixels.data() + row * footprint.row_size,
+                        source + row * footprint.row_pitch,
+                        footprint.row_size);
+                }
+
+                s_readback.latest = copy.readback;
+                s_readback.latest.pixels = s_readback.pixels;
+                s_readback.has_latest = true;
+            }
+
+            copy.buffer->Unlock();
+            copy.pending = false;
         }
-
-        const RHI::GPUTextureCopyFootprint& footprint = slot.footprint;
-        s_readback.pixels.resize(footprint.row_size * footprint.row_count);
-
-        const u8* source = static_cast<const u8*>(slot.buffer->Lock());
-
-        for (u32 row = 0; row < footprint.row_count; ++row)
-        {
-            std::memcpy(
-                s_readback.pixels.data() + row * footprint.row_size,
-                source + row * footprint.row_pitch,
-                footprint.row_size);
-        }
-
-        slot.buffer->Unlock();
-        slot.pending = false;
-
-        s_readback.latest = slot.readback;
-        s_readback.latest.pixels = s_readback.pixels;
-        s_readback.has_latest = true;
     }
 
     // The memory a pool holds, in megabytes, which is 0 for a pool not created yet.
@@ -2176,6 +2549,135 @@ RHI::GPUBuffer* RenderGraph::ResolveBuffer(BufferHandle buffer) const
     return GetBufferData(resource);
 }
 
+static bool RegisterTexture2D(Texture2D* texture);
+static void UnregisterTexture2D(Texture2D* texture);
+
+// Replaces the thumbnail texture under the key with one of the size, which FindTexture
+// finds from now on. The texture it replaces goes once no frame in flight draws it.
+static Texture2D* CreateThumbnailTexture(u64 key, u32 width, u32 height)
+{
+    const auto existing = s_textures.find(key);
+
+    if (existing != s_textures.end())
+    {
+        DeferRelease([texture = std::move(existing->second)]() mutable
+        {
+            UnregisterTexture2D(&texture);
+        });
+
+        s_textures.erase(existing);
+    }
+
+    RHI::GPUTextureDesc desc = GetThumbnailDesc(width, height);
+    desc.pool = s_memory_pools.textures.get();
+
+    Texture2D texture;
+    texture.image.reset(RHI::GetRHI()->CreateTexture(desc));
+    texture.image->SetDebugName("Thumbnail");
+    texture.sampler.reset(RHI::GetRHI()->CreateSampler(RHI::GPUSamplerDesc::LinearClamp()));
+
+    Texture2D& entry = s_textures.emplace(key, std::move(texture)).first->second;
+
+    if (!RegisterTexture2D(&entry))
+    {
+        Log::Printf("[Graphics] No descriptor is free for a stat thumbnail\n");
+        s_textures.erase(key);
+
+        return nullptr;
+    }
+
+    return &entry;
+}
+
+// Copies the thumbnails made as the frame began into their textures, before the passes
+// of the frame, and gives their stats the textures. The pixels go through the staging
+// buffer of the frame's slot, laid out as the RHI copies them.
+static void AddThumbnailUploads()
+{
+    if (s_thumbnails.upload_count == 0)
+    {
+        return;
+    }
+
+    const u32 frame_slot = RHI::GetCurrentFrame();
+    u64 size = 0;
+
+    for (u32 index = 0; index < s_thumbnails.upload_count; ++index)
+    {
+        ThumbnailUpload& upload = s_thumbnails.uploads[index];
+        upload.footprint = RHI::GetRHI()->GetTextureCopyFootprint(GetThumbnailDesc(upload.width, upload.height), 0, 0);
+
+        const u64 alignment = upload.footprint.offset_alignment;
+        upload.offset = (size + alignment - 1) / alignment * alignment;
+        size = upload.offset + upload.footprint.size;
+    }
+
+    std::unique_ptr<RHI::GPUBuffer>& staging = s_thumbnails.staging[frame_slot];
+
+    // The GPU finished with the buffer of the slot when BeginFrame acquired it.
+    if (s_thumbnails.staging_size[frame_slot] < size)
+    {
+        staging.reset(RHI::GetRHI()->CreateBuffer(RHI::GPUBufferDesc::UploadBuffer(size)));
+        staging->SetDebugName("Thumbnails");
+        s_thumbnails.staging_size[frame_slot] = size;
+    }
+
+    u8* destination = static_cast<u8*>(staging->Lock());
+
+    for (u32 index = 0; index < s_thumbnails.upload_count; ++index)
+    {
+        const ThumbnailUpload& upload = s_thumbnails.uploads[index];
+        const u64 row_size = static_cast<u64>(upload.width) * 4;
+
+        for (u32 row = 0; row < upload.height; ++row)
+        {
+            std::memcpy(destination + upload.offset + row * upload.footprint.row_pitch, upload.pixels.data() + row * row_size, row_size);
+        }
+    }
+
+    staging->Unlock();
+
+    RenderGraph& graph = *s_frame.graph;
+
+    for (u32 index = 0; index < s_thumbnails.upload_count; ++index)
+    {
+        const ThumbnailUpload& upload = s_thumbnails.uploads[index];
+
+        const auto [entry, inserted] = s_thumbnails.textures.try_emplace(upload.key);
+        const bool fresh = inserted || entry->second != std::pair(upload.width, upload.height);
+
+        Texture2D* texture = fresh ? CreateThumbnailTexture(upload.key, upload.width, upload.height) : &s_textures.at(upload.key);
+
+        if (texture == nullptr)
+        {
+            s_thumbnails.textures.erase(entry);
+            continue;
+        }
+
+        entry->second = { upload.width, upload.height };
+
+        // A new texture has nothing to keep, and the copy writes all of it.
+        const TextureHandle handle = graph.ImportTexture(
+            "Thumbnail" + std::to_string(index),
+            *texture,
+            fresh ? RHI::GPUTextureLayout::Undefined : RHI::GPUTextureLayout::ShaderReadOnly,
+            RHI::GPUTextureLayout::ShaderReadOnly);
+
+        const TextureUse texture_use{ handle, RHI::GPUTextureLayout::TransferDst, ResourceUsage::Write };
+
+        PassDesc pass_desc;
+        pass_desc.info = { "Thumbnail", true };
+        pass_desc.textures = { &texture_use, 1 };
+
+        graph.AddCopyPass(pass_desc, [buffer = staging.get(), offset = upload.offset, image = texture->image.get(), width = upload.width, height = upload.height](CopyPassContext& context)
+        {
+            context.GetCommandList()->CopyBufferToTexture(buffer, offset, image, width, height, 0, 0);
+        });
+
+        upload.stat->SetThumbnail(upload.image, { upload.key, upload.width, upload.height });
+    }
+}
+
 bool BeginFrame()
 {
     if (s_frame.swapchain_stale)
@@ -2236,8 +2738,12 @@ bool BeginFrame()
     s_frame.graph->Reset();
     s_frame.active = true;
 
+    AddThumbnailUploads();
+
     return true;
 }
+
+static void AddStatImageReadbacks(RenderGraphState& state);
 
 // Adds the read-back the C bridge asked for after the passes of the frame.
 static void AddRequestedReadback(RenderGraphState& state)
@@ -2249,7 +2755,7 @@ static void AddRequestedReadback(RenderGraphState& state)
 
     s_readback.requested = false;
 
-    if (s_readback.slots[RHI::GetCurrentFrame()].pending)
+    if (IsReadingBackLatest())
     {
         Log::Printf("[Graphics] The frame reads back a texture already\n");
         return;
@@ -2349,6 +2855,7 @@ bool EndFrame()
     }
 
     AddRequestedReadback(*s_frame.graph->state);
+    AddStatImageReadbacks(*s_frame.graph->state);
     s_frame.graph->Execute();
 
 
@@ -2389,37 +2896,53 @@ bool EndFrame()
     return presented;
 }
 
-void RequestReadback(TextureHandle texture, const RHI::GPUTextureDesc& desc)
+// Copies the first mip of the texture, whose image the caller resolved, into a read-back
+// buffer of the frame's slot after the passes added before it, for the image of the stat,
+// or for GetLatestReadback without one.
+static void AddReadbackCopy(TextureHandle texture, RHI::GPUTexture* image, const RHI::GPUTextureDesc& desc, StatImageArray* stat, u32 stat_image)
 {
-    ensure(s_frame.active);
-    ensure(desc.flags & RHI::GPUTextureFlag::TransferSrc);
+    std::vector<ReadbackCopy>& copies = s_readback.slots[RHI::GetCurrentFrame()].copies;
 
-    ReadbackSlot& slot = s_readback.slots[RHI::GetCurrentFrame()];
+    // BeginFrame took every copy of the slot, so the copies this frame added are the only
+    // ones pending.
+    u32 index = 0;
 
-    // The slot holds one copy, so a frame requests one.
-    ensure(!slot.pending);
-
-    slot.footprint = RHI::GetRHI()->GetTextureCopyFootprint(desc, 0, 0);
-
-    // The GPU finished with the buffer of the slot when BeginFrame acquired it.
-    if (slot.buffer_size < slot.footprint.size)
+    while (index < copies.size() && copies[index].pending)
     {
-        slot.buffer.reset(RHI::GetRHI()->CreateBuffer(RHI::GPUBufferDesc::ReadbackBuffer(slot.footprint.size)));
-        slot.buffer->SetDebugName("Readback");
-        slot.buffer_size = slot.footprint.size;
+        ++index;
     }
 
-    slot.readback.width = desc.width;
-    slot.readback.height = desc.height;
-    slot.readback.format = desc.format;
-    slot.readback.frame = RHI::GetFrameCounter();
-    slot.pending = true;
+    if (index == copies.size())
+    {
+        copies.emplace_back();
+    }
+
+    ReadbackCopy& copy = copies[index];
+    copy.footprint = RHI::GetRHI()->GetTextureCopyFootprint(desc, 0, 0);
+
+    // The GPU finished with the buffer of the slot when BeginFrame acquired it.
+    if (copy.buffer_size < copy.footprint.size)
+    {
+        copy.buffer.reset(RHI::GetRHI()->CreateBuffer(RHI::GPUBufferDesc::ReadbackBuffer(copy.footprint.size)));
+        copy.buffer->SetDebugName("Readback");
+        copy.buffer_size = copy.footprint.size;
+    }
+
+    copy.readback.width = desc.width;
+    copy.readback.height = desc.height;
+    copy.readback.format = desc.format;
+    copy.readback.frame = RHI::GetFrameCounter();
+    copy.stat = stat;
+    copy.image = stat_image;
+    copy.pending = true;
 
     RenderGraph& graph = *s_frame.graph;
 
+    // The graph takes a buffer imported under a name it has as the same one, so each copy
+    // has its own.
     const BufferHandle buffer = graph.ImportBuffer(
-        "Readback",
-        slot.buffer.get(),
+        "Readback" + std::to_string(index),
+        copy.buffer.get(),
         RHI::GPUAccessType::TransferDst,
         RHI::GPUAccessType::TransferDst);
 
@@ -2431,13 +2954,74 @@ void RequestReadback(TextureHandle texture, const RHI::GPUTextureDesc& desc)
     pass_desc.textures = { &texture_use, 1 };
     pass_desc.buffers = { &buffer_use, 1 };
 
-    // Imported back buffers are raw images, which the pass context does not resolve.
-    RHI::GPUTexture* image = GetTextureImage(graph.state->textures[texture.index]);
-
     graph.AddCopyPass(pass_desc, [image, buffer, width = desc.width, height = desc.height](CopyPassContext& context)
     {
         context.GetCommandList()->CopyTextureToBuffer(image, width, height, 0, 0, context.GetBuffer(buffer), 0);
     });
+}
+
+void RequestReadback(TextureHandle texture, const RHI::GPUTextureDesc& desc)
+{
+    ensure(s_frame.active);
+    ensure(desc.flags & RHI::GPUTextureFlag::TransferSrc);
+
+    // GetLatestReadback gives one copy, so a frame requests one.
+    ensure(!IsReadingBackLatest());
+
+    // Imported back buffers are raw images, which the pass context does not resolve.
+    RHI::GPUTexture* image = GetTextureImage(s_frame.graph->state->textures[texture.index]);
+
+    AddReadbackCopy(texture, image, desc, nullptr, 0);
+}
+
+// Reads back the images of the image array stats shown, which the frame created, after
+// every pass. A thumbnail that has not arrived yet takes its size from its image already, so
+// an overlay can make room for it.
+static void AddStatImageReadbacks(RenderGraphState& state)
+{
+    for (StatBase* stat : Stats::GetStats())
+    {
+        if (stat->GetType() != StatType::ImageArray || !stat->GetGroup().IsEnabled())
+        {
+            continue;
+        }
+
+        StatImageArray& images = static_cast<StatImageArray&>(*stat);
+
+        for (u32 index = 0; index < images.GetImages().size(); ++index)
+        {
+            const StatImage& image = images.GetImages()[index];
+            const TextureResource* texture = state.FindTexture(image.texture);
+
+            // A frame may leave a texture out, as when the pass that draws it is off.
+            if (texture == nullptr || !texture->owned_texture)
+            {
+                continue;
+            }
+
+            const RHI::GPUTextureDesc& desc = texture->desc;
+
+            if (!CanMakeThumbnail(desc.format) || desc.sample_count != 1 || !(desc.flags & RHI::GPUTextureFlag::TransferSrc))
+            {
+                if (s_thumbnails.reported.insert(GetThumbnailKey(images, index)).second)
+                {
+                    Log::Printf("[Graphics] The stat image %s cannot be read back from the texture %s\n", image.name, image.texture);
+                }
+
+                continue;
+            }
+
+            AddReadbackCopy(texture->handle, GetTextureImage(*texture), desc, &images, index);
+
+            StatImageArray::Thumbnail thumbnail = images.GetThumbnail(index);
+
+            if (thumbnail.texture == 0)
+            {
+                std::tie(thumbnail.width, thumbnail.height) = GetThumbnailSize(desc.width, desc.height);
+                images.SetThumbnail(index, thumbnail);
+            }
+        }
+    }
 }
 
 bool GetLatestReadback(TextureReadback& readback)
@@ -2844,6 +3428,7 @@ void ShutdownGraphics()
     s_upload_queue.ring_buffer->Unlock();
 
     s_readback = ReadbackState();
+    s_thumbnails = ThumbnailState();
     s_acceleration_structures = AccelerationStructures();
     s_models.clear();
     s_textures.clear();
