@@ -32,5 +32,5 @@ namespace TickScheduler
     void Unregister(const char* name);
 
     // Runs every stage in the order the stages are declared above.
-    void Run(float delta_time);
+    CORE_API void Run(float delta_time);
 }

@@ -328,9 +328,30 @@ ECS_API uint32_t ECS_GetActorCount()
     return ECS::GetActorCount();
 }
 
+ECS_API uint32_t ECS_GetActors(uint32_t* actors, uint32_t capacity)
+{
+    uint32_t written = 0;
+
+    for (u32 word = 0; word < std::size(g_ecs_actors) && written < capacity; ++word)
+    {
+        // Each set bit is a live actor, and clearing the lowest one moves to the next.
+        for (u64 bits = g_ecs_actors[word]; bits != 0 && written < capacity; bits &= bits - 1)
+        {
+            actors[written++] = word * 64 + std::countr_zero(bits);
+        }
+    }
+
+    return written;
+}
+
 ECS_API bool ECS_SpawnLevel(uint64_t level)
 {
     return ECS::SpawnLevel(level);
+}
+
+ECS_API const char* ECS_GetCurrentLevel()
+{
+    return ECS::CurrentLevel.c_str();
 }
 
 ECS_API uint32_t ECS_FindComponent(const char* name)

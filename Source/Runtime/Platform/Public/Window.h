@@ -95,7 +95,7 @@ public:
     RNativeWindowHandle GetNativeWindowHandle() const;
 
     bool IsValid() const;
-    bool ShouldClose() const;
+    PLATFORM_API bool ShouldClose() const;
     void RequestClose();
     bool ShouldResize() const;
     void RequestResize();

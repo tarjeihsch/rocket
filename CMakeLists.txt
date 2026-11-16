@@ -114,34 +114,6 @@ if(ROCKET_ENABLE_D3D12)
     list(APPEND ROCKET_EXPORT_LIBS D3D12RHI)
 endif()
 
-# One DLL that holds the modules, for a host such as the editor that loads the engine and
-# calls its C bridges. The modules stay static libraries. The ones with C bridges are
-# linked in whole, so that the bridges nothing in the DLL calls are kept and exported, and
-# the others come in as they are depended on. LuaJIT is linked in too, and its ffi.C
-# searches the module it is in, so the scripts still find the bridges.
-option(ROCKET_BUILD_SHARED "Build Rocket as one DLL that exports the C bridges of its modules" OFF)
-if(ROCKET_BUILD_SHARED)
-    if(CMAKE_VERSION VERSION_LESS 3.24)
-        message(FATAL_ERROR "ROCKET_BUILD_SHARED needs CMake 3.24 to link the modules in whole")
-    endif()
-
-    # A library needs a source of its own, and the modules hold all of the code.
-    set(ROCKET_SHARED_SOURCE ${CMAKE_CURRENT_BINARY_DIR}/Generated/RocketShared.cpp)
-    file(WRITE ${ROCKET_SHARED_SOURCE} "// The modules of Rocket.dll are linked in whole from their static libraries.\n")
-
-    add_library(Rocket SHARED ${ROCKET_SHARED_SOURCE})
-    add_library(Rocket::Rocket ALIAS Rocket)
-    set(ROCKET_BRIDGE_LIBS Core Platform Graphics Asset VM ECS)
-    target_link_libraries(Rocket PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,${ROCKET_BRIDGE_LIBS}>")
-
-    install(TARGETS Rocket
-        EXPORT RocketTargets
-        ARCHIVE DESTINATION lib/$<CONFIG>
-        LIBRARY DESTINATION lib/$<CONFIG>
-        RUNTIME DESTINATION bin
-    )
-endif()
-
 configure_package_config_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/CMake/RocketConfig.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/RocketConfig.cmake

@@ -1,5 +1,6 @@
 #include <CoreModule.h>
 
+#include <CommandLine.h>
 #include <Jobs/JobSystem.h>
 #include <Module.h>
 #include <Stats.h>
@@ -55,3 +56,67 @@ public:
 };
 
 DECLARE_MODULE(CoreModule);
+
+// The module of the name, or nullptr, as a host names one that may not be there.
+static IModule* FindModule(const char* name)
+{
+    for (IModule* module : Module::GetAll())
+    {
+        if (module->GetName() == name)
+        {
+            return module;
+        }
+    }
+
+    return nullptr;
+}
+
+// The C bridge of the host, declared in CoreModule.h.
+extern "C"
+{
+CORE_API bool Module_Register(const char* name)
+{
+    IModule* module = FindModule(name);
+
+    if (module != nullptr && !Module::IsRegistered(module))
+    {
+        Module::Register(module);
+    }
+
+    return module != nullptr;
+}
+
+CORE_API void Module_Unregister(const char* name)
+{
+    if (IModule* module = FindModule(name))
+    {
+        Module::Unregister(module);
+    }
+}
+
+CORE_API bool Module_IsRegistered(const char* name)
+{
+    return Module::IsRegistered(name);
+}
+
+CORE_API uint32_t Module_GetCount()
+{
+    return static_cast<uint32_t>(Module::GetAll().size());
+}
+
+// The names are the string literals DECLARE_MODULE makes of the class names.
+CORE_API const char* Module_GetName(uint32_t index)
+{
+    return index < Module::GetAll().size() ? Module::GetAll()[index]->GetName().data() : nullptr;
+}
+
+CORE_API void TickScheduler_Run(float delta_time)
+{
+    TickScheduler::Run(delta_time);
+}
+
+CORE_API void CommandLine_Init(int argc, const char* const* argv)
+{
+    CommandLine::Init(argc, argv);
+}
+}

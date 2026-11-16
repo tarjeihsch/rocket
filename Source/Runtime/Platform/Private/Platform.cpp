@@ -53,7 +53,7 @@ static Input::Context ToContext(uint32_t context)
 // of the enum is answered as one that is up.
 extern "C"
 {
-INPUT_API void Input_GetAxis2D(float* axis)
+PLATFORM_API void Input_GetAxis2D(float* axis)
 {
     const Vector2 position = Input::GetAxis2D();
 
@@ -61,7 +61,7 @@ INPUT_API void Input_GetAxis2D(float* axis)
     axis[1] = position.y;
 }
 
-INPUT_API void Input_GetAxis2DDelta(float* axis, uint32_t context)
+PLATFORM_API void Input_GetAxis2DDelta(float* axis, uint32_t context)
 {
     const Vector2 delta = Input::GetAxis2DDelta(ToContext(context));
 
@@ -69,89 +69,89 @@ INPUT_API void Input_GetAxis2DDelta(float* axis, uint32_t context)
     axis[1] = delta.y;
 }
 
-INPUT_API float Input_GetMouseWheelDelta(uint32_t context)
+PLATFORM_API float Input_GetMouseWheelDelta(uint32_t context)
 {
     return Input::GetMouseWheelDelta(ToContext(context));
 }
 
 // The text is good until the input of the frame is retired, and a script copies it.
-INPUT_API const char* Input_GetTextInput(uint32_t context)
+PLATFORM_API const char* Input_GetTextInput(uint32_t context)
 {
     return Input::GetTextInput(ToContext(context));
 }
 
-INPUT_API uint32_t Input_GetModifiers(uint32_t context)
+PLATFORM_API uint32_t Input_GetModifiers(uint32_t context)
 {
     return static_cast<uint32_t>(Input::GetModifiers(ToContext(context)));
 }
 
-INPUT_API bool Input_IsModifierDown(uint32_t modifiers, uint32_t context)
+PLATFORM_API bool Input_IsModifierDown(uint32_t modifiers, uint32_t context)
 {
     return Input::IsModifierDown(static_cast<Input::ModifierKey>(modifiers), ToContext(context));
 }
 
-INPUT_API bool Input_IsKeyDown(uint32_t key, uint32_t context)
+PLATFORM_API bool Input_IsKeyDown(uint32_t key, uint32_t context)
 {
     return IsKey(key) && Input::IsKeyDown(static_cast<Key>(key), ToContext(context));
 }
 
-INPUT_API bool Input_IsButtonDown(uint32_t button, uint32_t context)
+PLATFORM_API bool Input_IsButtonDown(uint32_t button, uint32_t context)
 {
     return IsButton(button) && Input::IsButtonDown(static_cast<Button>(button), ToContext(context));
 }
 
-INPUT_API bool Input_IsKeyPressed(uint32_t key, uint32_t context)
+PLATFORM_API bool Input_IsKeyPressed(uint32_t key, uint32_t context)
 {
     return IsKey(key) && Input::IsKeyPressed(static_cast<Key>(key), ToContext(context));
 }
 
-INPUT_API bool Input_IsButtonPressed(uint32_t button, uint32_t context)
+PLATFORM_API bool Input_IsButtonPressed(uint32_t button, uint32_t context)
 {
     return IsButton(button) && Input::IsButtonPressed(static_cast<Button>(button), ToContext(context));
 }
 
-INPUT_API bool Input_IsKeyReleased(uint32_t key, uint32_t context)
+PLATFORM_API bool Input_IsKeyReleased(uint32_t key, uint32_t context)
 {
     return IsKey(key) && Input::IsKeyReleased(static_cast<Key>(key), ToContext(context));
 }
 
-INPUT_API bool Input_IsButtonReleased(uint32_t button, uint32_t context)
+PLATFORM_API bool Input_IsButtonReleased(uint32_t button, uint32_t context)
 {
     return IsButton(button) && Input::IsButtonReleased(static_cast<Button>(button), ToContext(context));
 }
 
 // A key with the modifiers held, and only those.
-INPUT_API bool Input_IsKeyDownWith(uint32_t key, uint32_t modifiers, uint32_t context)
+PLATFORM_API bool Input_IsKeyDownWith(uint32_t key, uint32_t modifiers, uint32_t context)
 {
     return IsKey(key) && Input::IsKeyDown(static_cast<Key>(key), static_cast<Input::ModifierKey>(modifiers), ToContext(context));
 }
 
-INPUT_API bool Input_IsKeyPressedWith(uint32_t key, uint32_t modifiers, uint32_t context)
+PLATFORM_API bool Input_IsKeyPressedWith(uint32_t key, uint32_t modifiers, uint32_t context)
 {
     return IsKey(key) && Input::IsKeyPressed(static_cast<Key>(key), static_cast<Input::ModifierKey>(modifiers), ToContext(context));
 }
 
-INPUT_API bool Input_IsKeyReleasedWith(uint32_t key, uint32_t modifiers, uint32_t context)
+PLATFORM_API bool Input_IsKeyReleasedWith(uint32_t key, uint32_t modifiers, uint32_t context)
 {
     return IsKey(key) && Input::IsKeyReleased(static_cast<Key>(key), static_cast<Input::ModifierKey>(modifiers), ToContext(context));
 }
 
-INPUT_API bool Input_IsKeyHeldFor(uint32_t key, float seconds, uint32_t context)
+PLATFORM_API bool Input_IsKeyHeldFor(uint32_t key, float seconds, uint32_t context)
 {
     return IsKey(key) && Input::IsKeyHeldFor(static_cast<Key>(key), seconds, ToContext(context));
 }
 
-INPUT_API float Input_GetKeyHoldTime(uint32_t key, uint32_t context)
+PLATFORM_API float Input_GetKeyHoldTime(uint32_t key, uint32_t context)
 {
     return IsKey(key) ? Input::GetKeyHoldTime(static_cast<Key>(key), ToContext(context)) : 0.0f;
 }
 
-INPUT_API bool Input_IsButtonHeldFor(uint32_t button, float seconds, uint32_t context)
+PLATFORM_API bool Input_IsButtonHeldFor(uint32_t button, float seconds, uint32_t context)
 {
     return IsButton(button) && Input::IsButtonHeldFor(static_cast<Button>(button), seconds, ToContext(context));
 }
 
-INPUT_API void Input_Capture(uint32_t context, uint32_t device)
+PLATFORM_API void Input_Capture(uint32_t context, uint32_t device)
 {
     if (context <= static_cast<uint32_t>(Input::Context::Game) && device <= static_cast<uint32_t>(Input::Device::Keyboard))
     {
@@ -159,13 +159,13 @@ INPUT_API void Input_Capture(uint32_t context, uint32_t device)
     }
 }
 
-INPUT_API float Input_GetButtonHoldTime(uint32_t button, uint32_t context)
+PLATFORM_API float Input_GetButtonHoldTime(uint32_t button, uint32_t context)
 {
     return IsButton(button) ? Input::GetButtonHoldTime(static_cast<Button>(button), ToContext(context)) : 0.0f;
 }
 }
 
-INPUT_API void Window_CloseMainWindow()
+PLATFORM_API void Window_CloseMainWindow()
 {
     Application::Get().GetMainWindow()->RequestClose();
 }

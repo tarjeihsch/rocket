@@ -1,33 +1,32 @@
 #include <CommandLine.h>
 
-#include <cstring>
 #include <filesystem>
+#include <string>
+#include <vector>
 
-static int s_argc = 0;
-static char** s_argv = nullptr;
+static std::vector<std::string> s_arguments;
 
-void CommandLine::Init(int argc, char** argv)
+void CommandLine::Init(int argc, const char* const* argv)
 {
-    s_argc = argc;
-    s_argv = argv;
+    s_arguments.assign(argv, argv + argc);
 }
 
 std::filesystem::path CommandLine::GetProgramPath()
 {
-    if (s_argc <= 0 || s_argv == nullptr)
+    if (s_arguments.empty())
     {
         return {};
     }
 
-    return std::filesystem::absolute(s_argv[0]);
+    return std::filesystem::absolute(s_arguments[0]);
 }
 
 bool CommandLine::HasArg(const char* name)
 {
     // The first argument is the program name, not a flag.
-    for (int index = 1; index < s_argc; ++index)
+    for (size_t index = 1; index < s_arguments.size(); ++index)
     {
-        if (std::strcmp(s_argv[index], name) == 0)
+        if (s_arguments[index] == name)
         {
             return true;
         }
@@ -38,11 +37,11 @@ bool CommandLine::HasArg(const char* name)
 
 std::string_view CommandLine::GetArgValue(const char* name)
 {
-    for (int index = 1; index + 1 < s_argc; ++index)
+    for (size_t index = 1; index + 1 < s_arguments.size(); ++index)
     {
-        if (std::strcmp(s_argv[index], name) == 0)
+        if (s_arguments[index] == name)
         {
-            return s_argv[index + 1];
+            return s_arguments[index + 1];
         }
     }
 

@@ -3,6 +3,7 @@
 #include <CoreTypes.h>
 #include <Hash.h>
 
+#include <span>
 #include <string_view>
 
 class IModule;
@@ -11,7 +12,7 @@ namespace Module
 {
     // Adds the module to the table of the ones there are. Each module does it as the
     // program starts, so it is found by name before anything registers it.
-    void Attach(IModule* module);
+    CORE_API void Attach(IModule* module);
 }
 
 // A module owns one slice of the engine for the life of the process. It
@@ -65,15 +66,18 @@ private:
 namespace Module
 {
     // The module of the name. It must be attached.
-    IModule* GetModule(std::string_view name);
+    CORE_API IModule* GetModule(std::string_view name);
+
+    // Every attached module, registered or not, in the order they attached.
+    std::span<IModule* const> GetAll();
 
     // Registering is the boot: the module initializes as it registers, so the
     // order of these calls is the order the modules come up.
-    void Register(IModule* module);
+    CORE_API void Register(IModule* module);
 
     // Hands the module back. Callers unwind in reverse registration order, so a
     // module still resolves what a module registered after it owns.
-    void Unregister(IModule* module);
+    CORE_API void Unregister(IModule* module);
 
     bool IsRegistered(IModule* module);
     bool IsRegistered(std::string_view module_name);

@@ -6,15 +6,31 @@
 
 #include <cstring>
 
-// Marks a function of the C bridge as exported from the executable, so that the FFI of
-// a script finds it by name in ffi.C.
-#ifndef CORE_API
-#if defined(_WIN32)
-#define CORE_API __declspec(dllexport)
-#else
-#define CORE_API __attribute__((visibility("default")))
-#endif
-#endif
+// The C bridge that a host of the game library, such as the editor, starts and runs the
+// engine with. It is defined in CoreModule.cpp, and called on the thread that runs the
+// frames. A module is named by the name of its class.
+extern "C"
+{
+    // Starts the module, unless it is started. Returns false when there is no such module.
+    CORE_API bool Module_Register(const char* name);
+
+    // Stops the module, unless it is stopped or there is no such module.
+    CORE_API void Module_Unregister(const char* name);
+
+    CORE_API bool Module_IsRegistered(const char* name);
+
+    // The modules there are, registered or not, by their index. A name is valid until the
+    // program ends, and an index past the last is answered with null.
+    CORE_API uint32_t Module_GetCount();
+    CORE_API const char* Module_GetName(uint32_t index);
+
+    // Runs one frame of the work the modules registered.
+    CORE_API void TickScheduler_Run(float delta_time);
+
+    // Gives the modules a command line, as main does. The first argument is the program,
+    // and the asset module finds the assets next to it.
+    CORE_API void CommandLine_Init(int argc, const char* const* argv);
+}
 
 // The C bridge: the math helpers a script calls in the engine. The FFI trusts what it is
 // told, so a script declares each function it uses. The math is in single precision. A

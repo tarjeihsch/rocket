@@ -10,6 +10,17 @@
 #include <Delegate.h>
 #include <ECSTypes.h>
 
+// Marks a function of the ecs module as exported from the program or library that holds
+// it: a function of the C bridge, so that the FFI of a script finds it by name in ffi.C,
+// or a function that a host of the game library calls.
+#ifndef ECS_API
+#if defined(_WIN32)
+#define ECS_API __declspec(dllexport)
+#else
+#define ECS_API __attribute__((visibility("default")))
+#endif
+#endif
+
 // The actors of the game and their components. An actor is an ID, and a component is a
 // value of a type that the actor has at most one of. There is one of each in the program,
 // and a component type exists once it is used: nothing is registered. What a type says of
@@ -68,7 +79,7 @@ namespace ECS
     // The components that have a ComponentName, as the level compiler reads them, and that
     // description written to a file.
     Schema BuildSchema();
-    bool SaveSchema(const std::filesystem::path& path);
+    ECS_API bool SaveSchema(const std::filesystem::path& path);
 
     // Broadcast with the name of a level once it is spawned, and with the name of the level it
     // replaces, before the replacement spawns.
@@ -137,24 +148,27 @@ namespace ECS
     }
 }
 
-// Marks a function of the C bridge as exported from the executable, so that the FFI of
-// a script finds it by name in ffi.C.
-#ifndef ECS_API
-#if defined(_WIN32)
-#define ECS_API __declspec(dllexport)
-#else
-#define ECS_API __attribute__((visibility("default")))
-#endif
-#endif
-
-// The C bridge of the ecs module, the functions the scripts call through ffi.C. They are
-// defined in ECS.cpp, and a component that is not there is answered as Invalid.
+// The C bridge of the ecs module, the functions the scripts call through ffi.C and the
+// editor calls to show the world. They are defined in ECS.cpp, and a component that is
+// not there is answered as Invalid.
 extern "C"
 {
     ECS_API uint32_t ECS_AddActor();
     ECS_API void ECS_RemoveActor(uint32_t actor);
     ECS_API bool ECS_IsValidActor(uint32_t actor);
     ECS_API uint32_t ECS_GetActorCount();
+
+    // Writes the live actors, lowest ID first, up to the capacity of the array, and
+    // answers how many it wrote.
+    ECS_API uint32_t ECS_GetActors(uint32_t* actors, uint32_t capacity);
+
+    // Spawns a loaded level, as ECS::SpawnLevel does.
+    ECS_API bool ECS_SpawnLevel(uint64_t level);
+
+    // The name of the current level, or empty while there is none. It is valid until
+    // another level is spawned.
+    ECS_API const char* ECS_GetCurrentLevel();
+
     ECS_API uint32_t ECS_FindComponent(const char* name);
     ECS_API uint32_t ECS_GetComponentSize(uint32_t component);
     ECS_API bool ECS_GetField(uint32_t component, uint32_t index, const char** name, const char** type, uint32_t* offset);

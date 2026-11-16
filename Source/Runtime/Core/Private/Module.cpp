@@ -52,6 +52,11 @@ IModule* Module::GetModule(std::string_view name)
     return nullptr;
 }
 
+std::span<IModule* const> Module::GetAll()
+{
+    return AttachedModules();
+}
+
 static ModuleEntry* FindModule(u64 hash)
 {
     for (ModuleEntry& entry : s_modules)

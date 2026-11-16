@@ -29,3 +29,14 @@ constexpr static int32_t INTEGER_MAX  = 0x7FFFFFFF;
 #define DECLARE_DELEGATE_OneParam(name, return_type, param_1) typedef return_type(*name)(param_1)
 #define DECLARE_DELEGATE_TwoParams(name, return_type, param_1, param_2) typedef return_type(*name)(param_1, param_2)
 #define DECLARE_DELEGATE_ThreeParams(name, return_type, param_1, param_2, param_3) typedef return_type(*name)(param_1, param_2, param_3)
+
+// Marks a function of the core module as exported from the program or library that holds
+// it: a function of the C bridge, so that the FFI of a script finds it by name in ffi.C,
+// or a function that a host of the game library calls.
+#ifndef CORE_API
+#if defined(_WIN32)
+#define CORE_API __declspec(dllexport)
+#else
+#define CORE_API __attribute__((visibility("default")))
+#endif
+#endif
