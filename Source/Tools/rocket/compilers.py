@@ -491,20 +491,22 @@ class ShaderSettings:
     include_dirs: tuple[str, ...] = ("Shaders",)
 
 
-_SHADER_STAGES = {".vert.hlsl": ("vert", ShaderStage.VERTEX, "vs_6_0", "VSMain"), ".frag.hlsl": ("frag", ShaderStage.FRAGMENT, "ps_6_0", "PSMain"), ".comp.hlsl": ("comp", ShaderStage.COMPUTE, "cs_6_0", "CSMain")}
-_DXC_DIAGNOSTIC = re.compile(r"^(?P<file>.+?):(?P<line>\d+):(?P<column>\d+): (?P<severity>error|warning): (?P<message>.*)$")
+_SHADER_STAGES = {".vert.hlsl": ("vert", ShaderStage.VERTEX, "vertex", "VSMain"), ".frag.hlsl": ("frag", ShaderStage.FRAGMENT, "fragment", "PSMain"), ".comp.hlsl": ("comp", ShaderStage.COMPUTE, "compute", "CSMain")}
+# A diagnostic of slangc with -enable-machine-readable-diagnostics: its code, severity, file, line, column, end line, end
+# column and message, apart by tabs.
+_SLANG_DIAGNOSTIC = re.compile(r"^\w+\t(?P<severity>error|warning)\t(?P<file>[^\t]+)\t(?P<line>\d+)\t(?P<column>\d+)\t\d+\t\d+\t(?P<message>.*)$")
 _INCLUDE = re.compile(r'^\s*#\s*include\s+(?:"([^"]+)"|<([^>]+)>)', re.MULTILINE)
 
 
 class ShaderCompilationTool(AssetCompiler):
-    version = 1
+    version = 2
     patterns = tuple(_SHADER_STAGES)
     companions = (".hlsl", ".h")
     section = "shader"
-    tools = ("dxc",)
+    tools = ("slangc",)
 
     def find_tool(self, name: str) -> ExternalTool:
-        return find_tool(name, _DXC_DIAGNOSTIC, ("dxcompiler.dll",))
+        return find_tool(name, _SLANG_DIAGNOSTIC, ("slang-compiler.dll", "slang-glslang.dll"))
 
     def _stage(self, task: CompilationTask) -> tuple[str, ShaderStage, str, str]:
         return next(stage for suffix, stage in _SHADER_STAGES.items() if task.source.name.lower().endswith(suffix))
@@ -516,14 +518,14 @@ class ShaderCompilationTool(AssetCompiler):
         if context.target.shader_format != "spirv":
             raise error("CK2003", f"the target {context.target.name} needs {context.target.shader_format} shaders, and only spirv is compiled", SourceLocation(task.source))
 
-        _, stage, profile, entry = self._stage(task)
+        _, stage, slang_stage, entry = self._stage(task)
         root = task.source.parents[len(task.relative.parts) - 1]
         directories = [task.source.parent, *(root / directory for directory in context.settings(ShaderSettings()).include_dirs), native.PREFIX / "include" / "Graphics"]
         self._scan(context, task.source, context.read(task.source).decode("utf-8-sig", errors="replace"), directories, {task.source})
 
         with context.temporary_directory() as directory:
             includes = [argument for include in directories for argument in ("-I", include)]
-            context.run("dxc", ["-spirv", "-fspv-target-env=vulkan1.2", "-T", profile, "-E", entry, *includes, "-fvk-t-shift", "0", "0", "-fvk-u-shift", "1", "0", "-fvk-s-shift", "3", "0", "-Fo", directory / "shader.spv", task.source])
+            context.run("slangc", ["-target", "spirv", "-profile", "spirv_1_5", "-stage", slang_stage, "-entry", entry, "-fvk-use-entrypoint-name", *includes, "-fvk-t-shift", "0", "0", "-fvk-u-shift", "1", "0", "-fvk-s-shift", "3", "0", "-enable-machine-readable-diagnostics", "-diagnostic-color", "never", "-o", directory / "shader.spv", task.source])
             bytecode = (directory / "shader.spv").read_bytes()
 
         context.begin(self.outputs(task)[0]).write(native.write_shader, stage, ShaderFormat.SPIRV, bytecode)

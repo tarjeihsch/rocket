@@ -10,7 +10,8 @@ companion renderer shaders remain a separate milestone.
 ## Build and run
 
 Use the top-level Rocket build with CMake and a Windows SDK. The shaders are compiled
-with the DXC that Rocket ships in `Binaries/ThirdParty`:
+with the Slang that Rocket ships in `Binaries/ThirdParty`, which makes DXIL through the
+`dxcompiler.dll` beside it:
 
 ```powershell
 cmake -S . -B build -DROCKET_BUILD_RHI_TESTS=ON -DROCKET_ENABLE_D3D12=ON -DROCKET_D3D12_VALIDATION=ON
@@ -94,9 +95,9 @@ Shaders include `Graphics/Public/Shaders/BufferReference.hlsl` and use
 `LoadBuffer<T>(reference, byte_offset)` / `StoreBuffer<T>(reference, byte_offset, value)`.
 For Vulkan loads/stores containing 64-bit members, specify the required alignment,
 for example `LoadBuffer<Parameters, 8>(reference)`. CPU and shader field offsets and
-array strides must match. D3D12 references use `uint2`, allowing two references per
-16-byte push-constant register; avoid cbuffer arrays, whose elements have 16-byte
-strides. Vulkan references use `uint64_t`.
+array strides must match. References are a `uint2` on both backends, allowing two
+references per 16-byte push-constant register on D3D12; avoid cbuffer arrays, whose
+elements have 16-byte strides. On Vulkan the `uint2` holds the native address.
 
 Descriptor indices must be uniform within each wave, including nested references;
 byte offsets may vary per lane. The helpers use direct heap indexing and typed raw
@@ -118,9 +119,9 @@ selection remains the driver's responsibility.
 - The Vulkan test uses its existing `CSMain` entry point and currently enabled
   descriptor-indexing features, without adding backend feature requests. Its
   caller retires the current frame slot before recording again.
-- `VulkanShaderBufferPointers` and optional `SlangVulkanShaderBufferPointers` retain
-  the independent SPIR-V native-address compiler probes. These are compilation
-  tests, not hardware pointer tests or D3D12 pointer emulation.
+- `VulkanShaderBufferPointers` retains the independent SPIR-V native-address
+  compiler probe. It is a compilation test, not a hardware pointer test or D3D12
+  pointer emulation.
 - `VulkanUserBuffer` and `D3D12UserBuffer` run the actual Graphics allocator and
   builder through compute and exact readback across eleven frames. They cover
   mixed struct/array data, interior external slices, explicitly encoded nested

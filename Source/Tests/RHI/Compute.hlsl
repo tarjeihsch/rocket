@@ -14,7 +14,7 @@ struct PushConstants
     uint mip;
 };
 
-#ifdef __spirv__
+#ifdef RHI_VULKAN
     [[vk::push_constant]] ConstantBuffer<PushConstants> constants;
     [[vk::binding(RHI_BUFFER_BINDING, 0)]] RWByteAddressBuffer buffers[RHI_BUFFER_COUNT];
     #ifdef RHI_READ_TEXTURE
@@ -31,7 +31,7 @@ struct PushConstants
 [numthreads(8, 1, 1)]
 void CSMain(uint3 thread : SV_DispatchThreadID)
 {
-#ifdef __spirv__
+#ifdef RHI_VULKAN
     RWByteAddressBuffer parameters = buffers[2];
 #else
     RWByteAddressBuffer parameters = ResourceDescriptorHeap[RHI_BUFFER_BASE + constants.parameters_index];
@@ -42,7 +42,7 @@ void CSMain(uint3 thread : SV_DispatchThreadID)
         return;
     }
     const uint2 position = uint2(thread.x % data.z, thread.x / data.z);
-#ifdef __spirv__
+#ifdef RHI_VULKAN
     RWByteAddressBuffer output = buffers[RHI_BUFFER_COUNT - 1];
     #ifdef RHI_READ_TEXTURE
         Texture2D<uint> texture = textures[NonUniformResourceIndex(constants.texture_index)];
@@ -68,10 +68,10 @@ void CSMain(uint3 thread : SV_DispatchThreadID)
 #else
     const float2 uv = (float2(position) + 0.5f) / float2(data.z, data.w);
     const uint sampled = uint(round(texture.SampleLevel(sampler, uv, constants.mip).r * 255.0f));
-    #ifdef __spirv__
+    #ifdef RHI_VULKAN
         // Vulkan's current device contract enables fixed storage-buffer lanes;
         // D3D12 additionally exercises nonuniform direct heap indexing below.
-        const uint input_value = thread.x & 1 ? buffers[1].Load(constants.input_offset + thread.x * 4) :
+        const uint input_value = (thread.x & 1) != 0 ? buffers[1].Load(constants.input_offset + thread.x * 4) :
             buffers[0].Load(constants.input_offset + thread.x * 4);
     #else
         const uint input_value = input.Load(constants.input_offset + thread.x * 4);

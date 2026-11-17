@@ -7,21 +7,12 @@ endif()
 
 enable_testing()
 # The shader compiler Rocket ships.
-set(RHI_DXC ${CMAKE_CURRENT_SOURCE_DIR}/../../../Binaries/ThirdParty/dxc.exe)
-find_program(RHI_SLANGC slangc)
+set(RHI_SLANGC ${CMAKE_CURRENT_SOURCE_DIR}/../../../Binaries/ThirdParty/slangc.exe)
 
 add_test(NAME VulkanShaderBufferPointers
-    COMMAND ${RHI_DXC} -T cs_6_6 -E main -spirv
-        -fspv-target-env=vulkan1.3
-        -Fo ${CMAKE_CURRENT_BINARY_DIR}/ShaderBufferPointers.spv
-        ${CMAKE_CURRENT_SOURCE_DIR}/ShaderBufferPointers.hlsl)
-
-if(RHI_SLANGC)
-    add_test(NAME SlangVulkanShaderBufferPointers
-        COMMAND ${RHI_SLANGC} ${CMAKE_CURRENT_SOURCE_DIR}/ShaderBufferPointers.slang
-            -entry main -stage compute -target spirv -profile spirv_1_6
-            -o ${CMAKE_CURRENT_BINARY_DIR}/SlangShaderBufferPointers.spv)
-endif()
+    COMMAND ${RHI_SLANGC} ${CMAKE_CURRENT_SOURCE_DIR}/ShaderBufferPointers.slang
+        -entry main -stage compute -target spirv -profile spirv_1_6
+        -o ${CMAKE_CURRENT_BINARY_DIR}/ShaderBufferPointers.spv)
 
 if(TARGET RHI)
     add_executable(RHIBackendTest Backend.cpp)
@@ -48,10 +39,10 @@ if(TARGET RHI)
            (backend STREQUAL "D3D12" AND NOT ROCKET_ENABLE_D3D12))
             continue()
         endif()
-        set(shader_options)
+        set(shader_options -stage compute -entry CSMain -target dxil -profile sm_6_6)
         set(shader_extension dxil)
         if(backend STREQUAL "Vulkan")
-            set(shader_options -spirv -fspv-target-env=vulkan1.3)
+            set(shader_options -stage compute -entry CSMain -target spirv -profile sm_6_6+spirv_1_6 -fvk-use-entrypoint-name -DRHI_VULKAN)
             set(shader_extension spv)
         endif()
         foreach(shader IN ITEMS Write Read)
@@ -61,9 +52,9 @@ if(TARGET RHI)
             endif()
             set(shader_output ${CMAKE_CURRENT_BINARY_DIR}/${backend}${shader}.${shader_extension})
             add_custom_command(OUTPUT ${shader_output}
-                COMMAND ${RHI_DXC} -T cs_6_6 -E CSMain ${shader_options} ${shader_definitions}
+                COMMAND ${RHI_SLANGC} ${shader_options} ${shader_definitions}
                     -I ${CMAKE_CURRENT_SOURCE_DIR}/../../Runtime/RHI/Public
-                    -Fo ${shader_output} ${CMAKE_CURRENT_SOURCE_DIR}/Compute.hlsl
+                    -o ${shader_output} ${CMAKE_CURRENT_SOURCE_DIR}/Compute.hlsl
                 DEPENDS Compute.hlsl ../../Runtime/RHI/Public/Shaders/Bindings.h
                 VERBATIM)
             list(APPEND compute_shaders ${shader_output})
@@ -73,11 +64,17 @@ if(TARGET RHI)
             ${CMAKE_CURRENT_BINARY_DIR}/${backend}Read.${shader_extension})
 
         set(user_buffer_shader ${CMAKE_CURRENT_BINARY_DIR}/${backend}UserBuffer.${shader_extension})
-        add_custom_command(OUTPUT ${user_buffer_shader}
-            COMMAND ${RHI_DXC} -T cs_6_6 -E CSMain ${shader_options}
+        set(user_buffer_listing)
+        if(backend STREQUAL "D3D12")
+            # The DXIL as text as well, which D3D12UserBufferShader inspects.
+            set(user_buffer_listing_file ${CMAKE_CURRENT_BINARY_DIR}/D3D12UserBuffer.dxil-asm)
+            set(user_buffer_listing -target dxil-asm -profile sm_6_6 -o ${user_buffer_listing_file})
+        endif()
+        add_custom_command(OUTPUT ${user_buffer_shader} ${user_buffer_listing_file}
+            COMMAND ${RHI_SLANGC} ${shader_options}
                 -I ${CMAKE_CURRENT_SOURCE_DIR}/../../Runtime/Graphics/Public
                 -I ${CMAKE_CURRENT_SOURCE_DIR}/../../Runtime/RHI/Public
-                -Fo ${user_buffer_shader} ${CMAKE_CURRENT_SOURCE_DIR}/UserBuffer.hlsl
+                -o ${user_buffer_shader} ${user_buffer_listing} ${CMAKE_CURRENT_SOURCE_DIR}/UserBuffer.hlsl
             DEPENDS UserBuffer.hlsl ../../Runtime/Graphics/Public/Shaders/BufferReference.hlsl
                 ../../Runtime/RHI/Public/Shaders/Bindings.h
             VERBATIM)
@@ -85,7 +82,7 @@ if(TARGET RHI)
         add_test(NAME ${backend}UserBuffer COMMAND RHIUserBufferTest ${backend} ${user_buffer_shader})
         if(backend STREQUAL "D3D12")
             add_test(NAME D3D12UserBufferShader
-                COMMAND ${CMAKE_COMMAND} -DDXC=${RHI_DXC} -DSHADER=${user_buffer_shader}
+                COMMAND ${CMAKE_COMMAND} -DLISTING=${user_buffer_listing_file}
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/VerifyUserBufferShader.cmake)
         endif()
     endforeach()

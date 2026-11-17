@@ -18,11 +18,8 @@ struct PushConstants
     ShaderBufferReference output;
 };
 
-#ifdef __spirv__
-    [[vk::push_constant]] ConstantBuffer<PushConstants> constants;
-#else
-    ConstantBuffer<PushConstants> constants : register(b0);
-#endif
+// The push constants on Vulkan, and the root constants on D3D12.
+[[vk::push_constant]] ConstantBuffer<PushConstants> constants : register(b0);
 
 [numthreads(16, 1, 1)]
 void CSMain(uint3 thread : SV_DispatchThreadID)

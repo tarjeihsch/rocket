@@ -1,8 +1,5 @@
-execute_process(COMMAND "${DXC}" -dumpbin "${SHADER}"
-    RESULT_VARIABLE result OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
-if(NOT result EQUAL 0)
-    message(FATAL_ERROR "Could not inspect user-buffer DXIL: ${errors}")
-endif()
+# The listing of the DXIL that slangc writes beside the shader.
+file(READ "${LISTING}" assembly)
 
 if(NOT assembly MATCHES "@dx.op.createHandleFromHeap" OR
    NOT assembly MATCHES "@dx.op.rawBufferLoad" OR

@@ -17,10 +17,10 @@ struct StatThumbnailParams
     uint2 size;
 };
 
-// The device address of the params, the one reference of the pass's user buffer.
+// The params, the one reference of the pass's user buffer.
 struct StatThumbnailPush
 {
-    uint64_t params;
+    StatThumbnailParams* params;
 };
 
 [[vk::push_constant]] StatThumbnailPush push;
@@ -47,7 +47,7 @@ float3 StatLinearToSRGB(float3 value)
 [numthreads(8, 8, 1)]
 void CSMain(uint3 thread_id : SV_DispatchThreadID)
 {
-    StatThumbnailParams params = vk::RawBufferLoad<StatThumbnailParams>(push.params);
+    StatThumbnailParams params = *push.params;
 
     if (any(thread_id.xy >= params.size))
     {
