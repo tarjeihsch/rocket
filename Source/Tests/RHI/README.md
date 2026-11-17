@@ -9,7 +9,8 @@ companion renderer shaders remain a separate milestone.
 
 ## Build and run
 
-Use the top-level Rocket build with CMake, a Windows SDK and DXC on PATH:
+Use the top-level Rocket build with CMake and a Windows SDK. The shaders are compiled
+with the DXC that Rocket ships in `Binaries/ThirdParty`:
 
 ```powershell
 cmake -S . -B build -DROCKET_BUILD_RHI_TESTS=ON -DROCKET_ENABLE_D3D12=ON -DROCKET_D3D12_VALIDATION=ON

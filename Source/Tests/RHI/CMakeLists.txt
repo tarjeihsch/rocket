@@ -6,7 +6,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 endif()
 
 enable_testing()
-find_program(RHI_DXC dxc REQUIRED)
+# The shader compiler Rocket ships.
+set(RHI_DXC ${CMAKE_CURRENT_SOURCE_DIR}/../../../Binaries/ThirdParty/dxc.exe)
 find_program(RHI_SLANGC slangc)
 
 add_test(NAME VulkanShaderBufferPointers
