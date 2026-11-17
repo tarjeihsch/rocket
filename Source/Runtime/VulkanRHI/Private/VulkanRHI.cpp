@@ -942,9 +942,16 @@ namespace RHI
         request_device_features_1_2.drawIndirectCount = VK_TRUE;
         request_device_features_1_2.samplerFilterMinmax = VK_TRUE;
 
+        // A shader counts SV_VertexID and SV_InstanceID from the first vertex and instance of the
+        // draw, as on D3D12, which needs the draw parameters.
+        VkPhysicalDeviceVulkan11Features request_device_features_1_1 = {};
+        request_device_features_1_1.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+        request_device_features_1_1.pNext = &request_device_features_1_2;
+        request_device_features_1_1.shaderDrawParameters = VK_TRUE;
+
         VkPhysicalDeviceVulkan13Features request_device_features_1_3 = {};
         request_device_features_1_3.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-        request_device_features_1_3.pNext = &request_device_features_1_2;
+        request_device_features_1_3.pNext = &request_device_features_1_1;
         request_device_features_1_3.dynamicRendering = VK_TRUE;
         request_device_features_1_3.synchronization2 = VK_TRUE;
 
