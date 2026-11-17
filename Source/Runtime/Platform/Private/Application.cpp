@@ -108,6 +108,11 @@ void Application::PumpMessageQueue()
     }
 }
 
+void Application::EnqueueEvent(const Event& event)
+{
+    eventQueue.Enqueue(event);
+}
+
 void Application::WaitForEvents(double timeout)
 {
     glfwWaitEventsTimeout(timeout);

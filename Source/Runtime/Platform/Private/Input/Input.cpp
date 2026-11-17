@@ -76,9 +76,11 @@ namespace Input::Internal
         g_current_mouse_position = axis_2d;
     }
 
+    // The mouse may move more than once in a frame, so the delta of the frame is the sum.
     void HandleMoveDeltaEvent(Vector2 axis_2d)
     {
-        g_delta_mouse_position = axis_2d;
+        g_delta_mouse_position.x += axis_2d.x;
+        g_delta_mouse_position.y += axis_2d.y;
     }
 
     void HandleScrollEvent(Vector2 axis_2d)

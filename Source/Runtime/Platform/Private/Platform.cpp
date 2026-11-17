@@ -164,6 +164,14 @@ PLATFORM_API float Input_GetButtonHoldTime(uint32_t button, uint32_t context)
     return IsButton(button) ? Input::GetButtonHoldTime(static_cast<Button>(button), ToContext(context)) : 0.0f;
 }
 
+PLATFORM_API void Input_PushEvent(const Event* event)
+{
+    if (event->type >= EventType::KeyDown && event->type <= EventType::MouseWheel)
+    {
+        Application::Get().EnqueueEvent(*event);
+    }
+}
+
 // The C bridge of the main window, declared in Platform.h.
 PLATFORM_API bool Window_Init(const WindowCreateInfo* create_info)
 {

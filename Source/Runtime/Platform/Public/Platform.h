@@ -57,6 +57,11 @@ extern "C"
     // Hides the device (0 the mouse, 1 the keyboard) from the contexts after the context
     // until the frame ends. A context or a device that is not one of the enum is ignored.
     PLATFORM_API void Input_Capture(uint32_t context, uint32_t device);
+
+    // Pushes an input event, KeyDown to MouseWheel, as a window sends it, for a host with no
+    // window, as the editor. The next frame reads it. Any other event is ignored, as those name
+    // a window. Safe on any thread.
+    PLATFORM_API void Input_PushEvent(const Event* event);
 }
 
 // The C bridge of the main window, the first window made, which the graphics module presents

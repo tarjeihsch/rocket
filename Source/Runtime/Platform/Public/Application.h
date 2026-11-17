@@ -41,6 +41,9 @@ public:
 
     void ProcessDeferredEvent(const Event& event);
 
+    /* Queues the event as a window does, for the next PumpMessageQueue. Safe on any thread */
+    void EnqueueEvent(const Event& event);
+
     MessageController* GetMessageController() const;
 
     void SetMessageController(MessageController* messageController);
