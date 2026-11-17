@@ -26,6 +26,7 @@ DECLARE_CYCLE_STAT(HelpUntil, "Help Until", Jobs);
 DECLARE_COUNTER_STAT(Scheduled, "Scheduled", Jobs);
 DECLARE_COUNTER_STAT(RunOnCaller, "Run On Caller", Jobs);
 DECLARE_COUNTER_STAT(WorkerWakes, "Worker Wake-ups", Jobs);
+DECLARE_COUNTER_STAT(EmptyWakes, "Empty Wake-ups", Jobs);
 
 namespace
 {
@@ -346,7 +347,15 @@ void JobSystem::RunWorker()
             if (Queue.empty() && !M_Context->Stopping)
             {
                 M_Context->Sleepers.fetch_add(1);
-                M_Context->Ready.wait(Lock, [&] { return !Queue.empty() || M_Context->Stopping; });
+                M_Context->Ready.wait(Lock);
+
+                // Another thread took the job first, or the wake-up was spurious.
+                while (Queue.empty() && !M_Context->Stopping)
+                {
+                    ADD_COUNTER_STAT(EmptyWakes, 1);
+                    M_Context->Ready.wait(Lock);
+                }
+
                 M_Context->Sleepers.fetch_sub(1);
             }
 
