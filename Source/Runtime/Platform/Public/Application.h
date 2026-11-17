@@ -23,7 +23,7 @@ public:
     Application& operator=(const Application&) = delete;
 
     /* Access Host by singleton instance */
-    PLATFORM_API static Application& Get();
+    static Application& Get();
 
     /* Initializes GLFW and platform services. Safe to call multiple times. */
     bool Initialize();
@@ -46,13 +46,13 @@ public:
     void SetMessageController(MessageController* messageController);
 
     /* Creates a new window with set flags */
-    PLATFORM_API OSWindow* InitWindow(WindowCreateInfo windowCreateInfo);
+    OSWindow* InitWindow(WindowCreateInfo windowCreateInfo);
 
     /* Fetch window object by window handle */
     OSWindow* FindWindowByHandle(uint64_t WindowHandleID);
 
     /* Window created first, used as the game's main window */
-    PLATFORM_API OSWindow* GetMainWindow() const;
+    OSWindow* GetMainWindow() const;
 
     std::vector<const char*> GetSurfaceExtensions() const;
 

@@ -163,16 +163,26 @@ PLATFORM_API float Input_GetButtonHoldTime(uint32_t button, uint32_t context)
 {
     return IsButton(button) ? Input::GetButtonHoldTime(static_cast<Button>(button), ToContext(context)) : 0.0f;
 }
+
+// The C bridge of the main window, declared in Platform.h.
+PLATFORM_API bool Window_Init(const WindowCreateInfo* create_info)
+{
+    return Application::Get().InitWindow(*create_info) != nullptr;
 }
 
-// Without a main window, as when the frames are rendered for the editor, there is nothing
-// to close.
+PLATFORM_API bool Window_ShouldCloseMainWindow()
+{
+    const OSWindow* window = Application::Get().GetMainWindow();
+    return window == nullptr || window->ShouldClose();
+}
+
 PLATFORM_API void Window_CloseMainWindow()
 {
     if (OSWindow* window = Application::Get().GetMainWindow())
     {
         window->RequestClose();
     }
+}
 }
 
 #if RK_PLATFORM_WINDOWS

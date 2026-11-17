@@ -53,9 +53,24 @@ extern "C"
     PLATFORM_API float Input_GetKeyHoldTime(uint32_t key, uint32_t context);
     PLATFORM_API bool Input_IsButtonHeldFor(uint32_t button, float seconds, uint32_t context);
     PLATFORM_API float Input_GetButtonHoldTime(uint32_t button, uint32_t context);
-    PLATFORM_API void Window_CloseMainWindow();
 
     // Hides the device (0 the mouse, 1 the keyboard) from the contexts after the context
     // until the frame ends. A context or a device that is not one of the enum is ignored.
     PLATFORM_API void Input_Capture(uint32_t context, uint32_t device);
+}
+
+// The C bridge of the main window, the first window made, which the graphics module presents
+// to. A host of the game library makes it and runs the frames until it should close. They are
+// defined in Platform.cpp.
+extern "C"
+{
+    // Makes a window, which is the main window unless one was made before. False when it cannot.
+    PLATFORM_API bool Window_Init(const WindowCreateInfo* create_info);
+
+    // True once the main window is asked to close, or when there is none to run the frames for.
+    PLATFORM_API bool Window_ShouldCloseMainWindow();
+
+    // Without a main window, as when the frames are rendered for the editor, there is nothing
+    // to close.
+    PLATFORM_API void Window_CloseMainWindow();
 }
