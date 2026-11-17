@@ -335,6 +335,20 @@ static void CheckSchema()
     assert(foreign_reader.IsError());
 }
 
+// The C bridge names a component by its index, and the value of an enum member by the value.
+static void CheckNames()
+{
+    const uint32_t dial = ECS_FindComponent("dial");
+
+    assert(std::string_view(ECS_GetComponentName(dial)) == "dial");
+    assert(ECS_GetComponentName(MAX_COMPONENTS) == nullptr);
+
+    assert(std::string_view(ECS_GetEnumerator(dial, 0, static_cast<u64>(Mode::On))) == "on");
+    assert(ECS_GetEnumerator(dial, 0, 2) == nullptr);
+    assert(ECS_GetEnumerator(dial, 1, 0) == nullptr);
+    assert(ECS_GetEnumerator(dial, 2, 0) == nullptr);
+}
+
 static void CheckImage()
 {
     ECS::Clear();
@@ -533,6 +547,7 @@ int main()
     CheckHooks();
     CheckSerialize();
     CheckSchema();
+    CheckNames();
     CheckImage();
     CheckWorldStats();
 

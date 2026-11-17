@@ -367,6 +367,14 @@ ECS_API uint32_t ECS_FindComponent(const char* name)
     return InvalidIndex;
 }
 
+// The name is the string literal of the metadata.
+ECS_API const char* ECS_GetComponentName(uint32_t component)
+{
+    const ComponentStorage* storage = GetScriptStorage(component);
+
+    return storage != nullptr ? storage->name.data() : nullptr;
+}
+
 ECS_API uint32_t ECS_GetComponentSize(uint32_t component)
 {
     const ComponentStorage* storage = GetScriptStorage(component);
@@ -392,6 +400,21 @@ ECS_API bool ECS_GetField(uint32_t component, uint32_t index, const char** name,
     *offset = static_cast<uint32_t>(field.offset);
 
     return true;
+}
+
+// An enum names its values by the index of each value, in the string literals of its ECSEnum.
+ECS_API const char* ECS_GetEnumerator(uint32_t component, uint32_t field, uint64_t value)
+{
+    const ComponentStorage* storage = GetScriptStorage(component);
+
+    if (storage == nullptr || field >= storage->fields.size())
+    {
+        return nullptr;
+    }
+
+    const std::span<const std::string_view> enumerators = storage->fields[field].enumerators;
+
+    return value < enumerators.size() ? enumerators[value].data() : nullptr;
 }
 
 // Adds a component with its default value, and answers null if the actor is not live, has

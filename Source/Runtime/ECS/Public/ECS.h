@@ -170,8 +170,17 @@ extern "C"
     ECS_API const char* ECS_GetCurrentLevel();
 
     ECS_API uint32_t ECS_FindComponent(const char* name);
+
+    // The ComponentName of the component at the index, or null for an index that names none,
+    // so the component types are listed by their indices below MAX_COMPONENTS.
+    ECS_API const char* ECS_GetComponentName(uint32_t component);
+
     ECS_API uint32_t ECS_GetComponentSize(uint32_t component);
     ECS_API bool ECS_GetField(uint32_t component, uint32_t index, const char** name, const char** type, uint32_t* offset);
+
+    // The name of the value of an enum member, by the index of the member as ECS_GetField
+    // gives it, or null when the member has no name for the value.
+    ECS_API const char* ECS_GetEnumerator(uint32_t component, uint32_t field, uint64_t value);
     ECS_API void* ECS_AddComponent(uint32_t actor, uint32_t component);
     ECS_API void* ECS_GetComponent(uint32_t actor, uint32_t component);
     ECS_API bool ECS_HasComponent(uint32_t actor, uint32_t component);
