@@ -142,12 +142,15 @@ namespace RHI
         GPUTexture*             GetBackBufferTexture()                  const override;
         bool                    AcquireNextBackBuffer()                 override;
         bool                    PresentBackBuffer()                     override;
-        void                    ResizeBackBuffers()                     override;
+        void                    ResizeBackBuffers(uint32_t width, uint32_t height) override;
         Vector2i                GetBackBufferSize()                     override;
         void                    SetPresentMode(GPUPresentMode mode)     override;
 
         VkSwapchainKHR          swapchain                               = nullptr;
         VkSurfaceKHR            surface                                 = nullptr;
+        // The format of the back buffers, which the swapchain is created with and keeps as it
+        // is resized.
+        GPUFormat               format                                  = GPUFormat::Unknown;
         uint32_t                image_count                             = 0;
         uint32_t                current_image_index                     = 0;
         VulkanGPUTexture*       textures[3]                             = {};

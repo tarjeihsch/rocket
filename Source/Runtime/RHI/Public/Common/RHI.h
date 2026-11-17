@@ -129,7 +129,9 @@ namespace RHI
         virtual GPUTexture* GetBackBufferTexture() const = 0;
         virtual bool AcquireNextBackBuffer() = 0;
         virtual bool PresentBackBuffer() = 0;
-        virtual void ResizeBackBuffers() = 0;
+        // Makes the back buffers again at the extent. A swapchain with a surface takes the
+        // extent the surface decides where it decides one, which is that of its window.
+        virtual void ResizeBackBuffers(uint32_t width, uint32_t height) = 0;
         virtual Vector2i GetBackBufferSize() = 0;
 
         // Only records the mode, falling back to one the surface supports. It takes

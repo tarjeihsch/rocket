@@ -324,6 +324,13 @@ void ShutdownGraphics();
 RHI::GPUSwapchain* GetSwapchain();
 Viewport GetViewport();
 
+// Sets the extent, in pixels, the back buffers are made at from the next frame on. The
+// main window sets it as it is resized. Without a window, the host sets it before the
+// graphics module starts, and whenever its view of the frames is resized. An extent of
+// zero skips the frames, as a minimized window does. The viewport is the extent the back
+// buffers have.
+void SetBackBufferExtent(Vector2i extent);
+
 const GraphicsPipeline& GetPipeline(const GraphicsPipelineKey& key);
 const ComputePipeline& GetComputePipeline(u64 compute_shader);
 
@@ -384,8 +391,6 @@ extern "C"
     // stride bytes, or gives false when none has finished or it does not fit.
     GRAPHICS_API bool Graphics_CopyLatestReadback(void* destination, uint64_t stride, uint64_t size);
 
-    // Sizes the back buffers the frames are drawn into when there is no main window, which
-    // is 1280 by 720 until it is set. It may be called before the module starts, and takes
-    // effect at the next frame. With a window, the back buffers follow the window.
-    GRAPHICS_API void Graphics_SetBackBufferSize(uint32_t width, uint32_t height);
+    // Sets the extent the back buffers are made at, as SetBackBufferExtent does.
+    GRAPHICS_API void Graphics_SetBackBufferExtent(uint32_t width, uint32_t height);
 }

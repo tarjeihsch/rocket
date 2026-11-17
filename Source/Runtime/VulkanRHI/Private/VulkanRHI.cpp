@@ -557,16 +557,29 @@ namespace RHI
         return result == VK_SUCCESS;
     }
 
-    void VulkanGPUSwapchain::ResizeBackBuffers()
+    void VulkanGPUSwapchain::ResizeBackBuffers(uint32_t width, uint32_t height)
     {
-        // Without a surface there is no size to follow, so one of another size is created
-        // in its place.
+        RHI::vkDeviceWaitIdle(g_logical_device);
+
         if (surface == nullptr)
         {
+            for (uint32_t index = 0; index < image_count; ++index)
+            {
+                delete textures[index];
+            }
+
+            extent = { width, height };
+            for (uint32_t index = 0; index < image_count; ++index)
+            {
+                textures[index] = static_cast<VulkanGPUTexture*>(GetRHI()->CreateTexture(GPUTextureDesc::Texture2D(
+                    format,
+                    extent.width,
+                    extent.height,
+                    GPUTextureFlag::RenderTarget | GPUTextureFlag::TransferSrc)));
+            }
+
             return;
         }
-
-        RHI::vkDeviceWaitIdle(g_logical_device);
 
         for (uint32_t index = 0; index < image_count; ++index)
         {
@@ -595,27 +608,13 @@ namespace RHI
             RHI::vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_physical_device, surface, &surface_capabilities);
         }
 
-        extent = surface_capabilities.currentExtent;
+        // The surface decides the extent where it decides one, as at creation.
+        extent = surface_capabilities.currentExtent.width != UINT32_MAX ? surface_capabilities.currentExtent : VkExtent2D{ width, height };
         extent.width = std::clamp(extent.width, surface_capabilities.minImageExtent.width, surface_capabilities.maxImageExtent.width);
         extent.height = std::clamp(extent.height, surface_capabilities.minImageExtent.height, surface_capabilities.maxImageExtent.height);
 
-        uint32_t available_texture_format_count = 0;
-        RHI::vkGetPhysicalDeviceSurfaceFormatsKHR(g_physical_device, surface, &available_texture_format_count, nullptr);
-        std::vector<VkSurfaceFormatKHR> available_texture_format_data(available_texture_format_count);
-        RHI::vkGetPhysicalDeviceSurfaceFormatsKHR(g_physical_device, surface, &available_texture_format_count, available_texture_format_data.data());
-
-        VkFormat texture_format = VK_FORMAT_B8G8R8A8_SRGB;
-        VkColorSpaceKHR texture_color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-
-        for (const auto& format : available_texture_format_data)
-        {
-            if (format.format == VK_FORMAT_B8G8R8A8_SRGB && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
-            {
-                texture_format = format.format;
-                texture_color_space = format.colorSpace;
-                break;
-            }
-        }
+        // The back buffers keep the format they were created with.
+        const VkFormat texture_format = GetVkFormat(format);
 
         uint32_t new_image_count = image_count;
         if (new_image_count < surface_capabilities.minImageCount)
@@ -634,7 +633,7 @@ namespace RHI
         swapchain_create_info.surface = surface;
         swapchain_create_info.minImageCount = new_image_count;
         swapchain_create_info.imageFormat = texture_format;
-        swapchain_create_info.imageColorSpace = texture_color_space;
+        swapchain_create_info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
         swapchain_create_info.imageExtent = extent;
         swapchain_create_info.imageArrayLayers = 1;
         swapchain_create_info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -1802,26 +1801,25 @@ namespace RHI
     GPUSwapchain *VulkanRHI::CreateSwapchain(const GPUSwapchainDesc &swapchain_desc)
     {
         VulkanGPUSwapchain* swapchain = new VulkanGPUSwapchain();
+        swapchain->format = swapchain_desc.backbuffer_format;
 
 #if defined(_WIN32)
-        const bool has_window = swapchain_desc.window_platform.hwnd != nullptr;
+        const bool window = swapchain_desc.window_platform.hwnd != nullptr;
 #elif defined(__linux__)
-        const bool has_window = swapchain_desc.window_platform.window != 0;
+        const bool window = swapchain_desc.window_platform.window != 0;
 #endif
 
-        if (!has_window)
+        if (!window)
         {
-            // Without a window there is no surface, and the swapchain renders into images of
-            // its own, one for each frame in flight, which read back as a surface's do.
+            // Without a window there is no surface.
             swapchain->image_count = swapchain_desc.backbuffer_count;
             swapchain->extent = { swapchain_desc.backbuffer_width, swapchain_desc.backbuffer_height };
-
             for (uint32_t index = 0; index < swapchain->image_count; ++index)
             {
-                swapchain->textures[index] = static_cast<VulkanGPUTexture*>(CreateTexture(GPUTextureDesc::Texture2D(
-                    swapchain_desc.backbuffer_format,
-                    swapchain_desc.backbuffer_width,
-                    swapchain_desc.backbuffer_height,
+                swapchain->textures[index] = static_cast<VulkanGPUTexture*>(GetRHI()->CreateTexture(GPUTextureDesc::Texture2D(
+                    swapchain->format,
+                    swapchain->extent.width,
+                    swapchain->extent.height,
                     GPUTextureFlag::RenderTarget | GPUTextureFlag::TransferSrc)));
             }
 
@@ -1869,7 +1867,7 @@ namespace RHI
         swapchain_create_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
         swapchain_create_info.surface = swapchain->surface;
         swapchain_create_info.minImageCount = swapchain->image_count;
-        swapchain_create_info.imageFormat = GetVkFormat(swapchain_desc.backbuffer_format);
+        swapchain_create_info.imageFormat = GetVkFormat(swapchain->format);
         swapchain_create_info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
         swapchain_create_info.imageExtent = swapchain->extent;
         swapchain_create_info.imageArrayLayers = 1;
@@ -1902,7 +1900,7 @@ namespace RHI
             image_view_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
             image_view_create_info.image = images[index];
             image_view_create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-            image_view_create_info.format = GetVkFormat(swapchain_desc.backbuffer_format);
+            image_view_create_info.format = GetVkFormat(swapchain->format);
             image_view_create_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
             image_view_create_info.subresourceRange.baseMipLevel = 0;
             image_view_create_info.subresourceRange.levelCount = 1;

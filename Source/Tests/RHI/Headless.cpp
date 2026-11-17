@@ -17,7 +17,7 @@ namespace
     // arrives, and checks its pixels. The frames have no window to present to.
     void CheckFrames(u32 width, u32 height)
     {
-        Graphics_SetBackBufferSize(width, height);
+        Graphics_SetBackBufferExtent(width, height);
 
         u32 read_width = 0;
         u32 read_height = 0;
@@ -76,7 +76,7 @@ int main()
     Module::Register(Module::GetModule("RHIModule"));
 
     // Set before the module starts, as the editor does, which sizes the first swapchain.
-    Graphics_SetBackBufferSize(64, 32);
+    Graphics_SetBackBufferExtent(64, 32);
     Module::Register(Module::GetModule("GraphicsModule"));
 
     CheckFrames(64, 32);
