@@ -7,7 +7,7 @@
 #include <memory>
 #include <vector>
 
-#include "FrameQueues.h"
+#include "GraphicsUtils.h"
 
 // The queues only keep the buffers they are given, and never call them, so any address does.
 static RHI::GPUBuffer* MakeBuffer(uintptr_t address)
@@ -162,6 +162,6 @@ int main()
     TestDeferredReleases();
     TestBufferUploads();
 
-    std::printf("All frame queue tests passed\n");
+    std::printf("All graphics tests passed\n");
     return 0;
 }

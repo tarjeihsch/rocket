@@ -74,7 +74,7 @@ add_test(NAME BlockAllocator COMMAND BlockAllocatorTest)
 add_test(NAME Stats COMMAND StatsTest)
 
 add_subdirectory(Source/Tests/Graphics)
-add_test(NAME FrameQueues COMMAND FrameQueuesTest)
+add_test(NAME Graphics COMMAND GraphicsTest)
 
 add_subdirectory(Source/Tests/VM)
 add_test(NAME VM COMMAND VMTest)

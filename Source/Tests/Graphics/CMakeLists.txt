@@ -1,2 +1,2 @@
-add_executable(FrameQueuesTest FrameQueues.cpp)
-target_link_libraries(FrameQueuesTest PUBLIC Graphics)
+add_executable(GraphicsTest GraphicsTests.cpp)
+target_link_libraries(GraphicsTest PUBLIC Graphics)
