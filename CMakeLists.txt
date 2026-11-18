@@ -121,6 +121,7 @@ unset(CMAKE_FOLDER)
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set_target_properties(glfw PROPERTIES FOLDER "ThirdParty/glfw")
+set_target_properties(RocketAssetCompiler PROPERTIES FOLDER "Developer")
 
 set(ROCKET_EXPORT_LIBS
     Core
