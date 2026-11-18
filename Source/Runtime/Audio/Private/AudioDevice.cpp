@@ -173,8 +173,13 @@ static void MixVoice(u32 slot, std::span<float> output)
             const float fraction = static_cast<float>(static_cast<u32>(voice.position)) * (1.0f / 4294967296.0f);
             const i16* current_frame = source.samples + index * source.channel_count;
             const i16* next_frame = source.samples + next * source.channel_count;
-            const float left = current_frame[0] + (next_frame[0] - current_frame[0]) * fraction;
-            const float right = current_frame[last_channel] + (next_frame[last_channel] - current_frame[last_channel]) * fraction;
+            float left = current_frame[0] + (next_frame[0] - current_frame[0]) * fraction;
+            float right = current_frame[last_channel] + (next_frame[last_channel] - current_frame[last_channel]) * fraction;
+
+            if (source.downmix)
+            {
+                left = right = (left + right) * 0.5f;
+            }
 
             output[frame] += left * voice.gains[0] * SampleScale;
             output[frame + 1] += right * voice.gains[1] * SampleScale;

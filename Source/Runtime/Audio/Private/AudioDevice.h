@@ -18,7 +18,7 @@ struct StreamCursor
 // Where a voice reads its interleaved samples. The buffer wraps after buffer_frames, which
 // for a clip read whole is the clip itself, so its loop is the wrap. A streamed voice plays
 // no further than its cursor is written. A voice ends at end_frame, which a looping one never
-// reaches.
+// reaches. A downmixed voice plays the average of its channels on both sides.
 struct VoiceSource
 {
     const i16* samples = nullptr;
@@ -26,6 +26,7 @@ struct VoiceSource
     u64 end_frame = 0;
     u32 channel_count = 0;
     StreamCursor* cursor = nullptr;
+    bool downmix = false;
 };
 
 enum class VoiceCommandType : u8

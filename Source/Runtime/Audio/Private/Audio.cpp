@@ -283,10 +283,10 @@ static VoiceSource GetSource(const Voice& voice)
     {
         Stream& stream = s_streams[voice.stream];
 
-        return { stream.ring, StreamFrames, end_frame, clip.info.channel_count, &stream.cursor };
+        return { stream.ring, StreamFrames, end_frame, clip.info.channel_count, &stream.cursor, voice.params.spatial };
     }
 
-    return { clip.samples.data(), clip.info.frame_count, end_frame, clip.info.channel_count, nullptr };
+    return { clip.samples.data(), clip.info.frame_count, end_frame, clip.info.channel_count, nullptr, voice.params.spatial };
 }
 
 // Tells the mixer what changed of the voice since the last frame. A full queue leaves the
