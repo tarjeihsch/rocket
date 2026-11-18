@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <CVar.h>
 #include <Jobs/JobSystem.h>
 #include <Log.h>
 #include <Math/MathTypes.h>
@@ -37,6 +38,17 @@ static constexpr u64 StreamFrames = 4 * ChunkFrames;
 
 static constexpr u32 NoVoice = ~0u;
 static constexpr u32 NoStream = ~0u;
+
+// The volume of each bus, from silent to full, which the console and the config file set by
+// name and SetBusVolume sets from code. A change is heard from the next frame.
+static CVar<float> CVarMasterVolume("audio_master_volume", 1.0f, { 0.0f, 1.0f });
+static CVar<float> CVarMusicVolume("audio_music_volume", 1.0f, { 0.0f, 1.0f });
+static CVar<float> CVarAmbienceVolume("audio_ambience_volume", 1.0f, { 0.0f, 1.0f });
+static CVar<float> CVarEffectsVolume("audio_effects_volume", 1.0f, { 0.0f, 1.0f });
+
+// By AudioBus.
+static CVar<float>* const s_bus_volumes[] = { &CVarMasterVolume, &CVarMusicVolume, &CVarAmbienceVolume, &CVarEffectsVolume };
+static_assert(std::size(s_bus_volumes) == static_cast<size_t>(AudioBus::Count));
 
 namespace
 {
@@ -98,7 +110,6 @@ namespace
 static std::unordered_map<u64, Clip> s_clips;
 static std::array<Voice, MaxVoices> s_voices;
 static std::array<Stream, MaxStreams> s_streams;
-static std::array<float, static_cast<size_t>(AudioBus::Count)> s_bus_volumes = { 1.0f, 1.0f, 1.0f, 1.0f };
 static Vector3 s_listener_position;
 static Vector3 s_listener_right = Vector3::Right();
 
@@ -240,8 +251,8 @@ static void StopClip(u64 id)
 static void GetGains(const Voice& voice, float (&gains)[2])
 {
     const PlayParams& params = voice.params;
-    const float bus = params.bus == AudioBus::Master ? 1.0f : s_bus_volumes[static_cast<size_t>(params.bus)];
-    const float volume = params.volume * bus * s_bus_volumes[static_cast<size_t>(AudioBus::Master)] * voice.fade;
+    const float bus = params.bus == AudioBus::Master ? 1.0f : s_bus_volumes[static_cast<size_t>(params.bus)]->Get();
+    const float volume = params.volume * bus * CVarMasterVolume.Get() * voice.fade;
 
     if (!params.spatial)
     {
@@ -440,7 +451,7 @@ namespace Audio
 
     void SetBusVolume(AudioBus bus, float volume)
     {
-        s_bus_volumes[static_cast<size_t>(bus)] = volume;
+        s_bus_volumes[static_cast<size_t>(bus)]->Set(volume);
     }
 }
 

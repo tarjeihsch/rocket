@@ -32,6 +32,9 @@ namespace Audio
     // the listener's right from +X.
     void SetListener(const Vector3& position, const Quaternion& rotation);
 
+    // Sets the volume of the bus, from 0 to 1, which its variable holds: audio_master_volume,
+    // audio_music_volume, audio_ambience_volume or audio_effects_volume, as the console and
+    // the config file name it.
     void SetBusVolume(AudioBus bus, float volume);
 }
 

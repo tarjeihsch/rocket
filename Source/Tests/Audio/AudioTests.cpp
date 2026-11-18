@@ -22,6 +22,7 @@ extern "C"
 #include <Asset.h>
 #include <Audio.h>
 #include <CommandLine.h>
+#include <CVar.h>
 #include <Log.h>
 #include <Module.h>
 #include <TickScheduler.h>
@@ -235,6 +236,23 @@ static void CheckScripts()
     RunFor(std::chrono::milliseconds(300));
 }
 
+// The volume of a bus is its variable, which code and the console set alike, held from 0 to 1.
+static void CheckVolumes()
+{
+    char value[32];
+
+    Audio::SetBusVolume(AudioBus::Music, 2.0f);
+    CVarBase::Find("audio_music_volume")->GetString(value, sizeof(value));
+    assert(std::stof(value) == 1.0f);
+
+    assert(CVarBase::SetFromLine("audio_music_volume 0.25"));
+    CVarBase::Find("audio_music_volume")->GetString(value, sizeof(value));
+    assert(std::stof(value) == 0.25f);
+
+    assert(CVarBase::Find("audio_ambience_volume") != nullptr && CVarBase::Find("audio_effects_volume") != nullptr);
+    assert(CVarBase::Find("audio_master_volume") != nullptr);
+}
+
 int main(int argc, char** argv)
 {
     CommandLine::Init(argc, argv);
@@ -257,6 +275,7 @@ int main(int argc, char** argv)
     CheckVoices();
     CheckStreams();
     CheckScripts();
+    CheckVolumes();
 
     // The module shuts down while a stream reads, which it waits for.
     assert(Audio::Play(LoadClip("Music.audio")).IsValid());
