@@ -22,6 +22,14 @@
       "description": "Builds the project using the Debug configuration",
       "configurePreset": "debug-config",
       "configuration": "Debug"
+    },
+    {
+      "name": "tests-build",
+      "displayName": "Tests Build",
+      "description": "Builds the tests using the Tests configuration",
+      "configurePreset": "debug-config",
+      "configuration": "Tests",
+      "targets": ["Tests"]
     }
   ]
 }

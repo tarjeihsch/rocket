@@ -15,11 +15,11 @@ with the Slang that Rocket ships in `Binaries/ThirdParty`, which makes DXIL thro
 
 ```powershell
 cmake -S . -B build -DROCKET_BUILD_RHI_TESTS=ON -DROCKET_ENABLE_D3D12=ON -DROCKET_D3D12_VALIDATION=ON
-cmake --build build --config Debug --target RHIBackendTest RHIComputeTest RHIUserBufferTest --parallel 1
-ctest --test-dir build -C Debug -R "RHIBackend|Compute|UserBuffer" --output-on-failure
+cmake --build build --config Tests --target RHIBackendTest RHIComputeTest RHIUserBufferTest --parallel 1
+ctest --test-dir build -C Tests -R "RHIBackend|Compute|UserBuffer" --output-on-failure
 ```
 
-The same targets and tests support Release. `ROCKET_ENABLE_D3D12` defaults on for
+Only the Tests configuration builds these targets. `ROCKET_ENABLE_D3D12` defaults on for
 Windows; disable it for a Vulkan-only build. D3D12 requires hardware supporting
 Shader Model 6.6, Resource Binding Tier 3 and root signature 1.1. Validation is
 optional; enabling it requires Windows Graphics Tools and enables both the debug

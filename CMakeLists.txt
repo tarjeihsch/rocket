@@ -2,7 +2,15 @@ cmake_minimum_required(VERSION 3.24)
 
 include(CMakePackageConfigHelpers)
 
+set(CMAKE_CONFIGURATION_TYPES Debug Release MinSizeRel RelWithDebInfo Tests)
+
 project(Rocket LANGUAGES C CXX)
+
+# Tests compiles like Debug.
+foreach(flags IN ITEMS C_FLAGS CXX_FLAGS EXE_LINKER_FLAGS SHARED_LINKER_FLAGS MODULE_LINKER_FLAGS STATIC_LINKER_FLAGS)
+    set(CMAKE_${flags}_TESTS "${CMAKE_${flags}_DEBUG}")
+endforeach()
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug,Tests>:Debug>DLL")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,7 +29,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
     add_compile_definitions(RK_PLATFORM_WINDOWS)
 endif()
 
-add_compile_definitions($<$<CONFIG:Debug>:RK_DEBUG=1>)
+add_compile_definitions($<$<CONFIG:Debug,Tests>:RK_DEBUG=1>)
 add_compile_definitions($<$<CONFIG:Release>:RK_RELEASE=1>)
 add_compile_definitions(ROCKET_BINARIES=\"${CMAKE_CURRENT_SOURCE_DIR}/Binaries\")
 add_compile_definitions(ROCKET_SRC=\"${CMAKE_CURRENT_SOURCE_DIR}/Source\")
@@ -59,6 +67,7 @@ add_subdirectory(Source/Runtime/ECS)
 add_subdirectory(Source/Developer/AssetCompiler)
 
 enable_testing()
+set(CMAKE_FOLDER "Tests")
 option(ROCKET_BUILD_RHI_TESTS "Build RHI hardware and shader conformance tests" OFF)
 if(ROCKET_BUILD_RHI_TESTS)
     add_subdirectory(Source/Tests/RHI)
@@ -95,6 +104,20 @@ add_test(NAME AssetCompiler COMMAND AssetCompilerTest)
 
 add_subdirectory(Source/Tests/Audio)
 add_test(NAME Audio COMMAND AudioTest)
+
+# Only the Tests configuration builds the tests.
+add_custom_target(Tests)
+get_directory_property(directories SUBDIRECTORIES)
+list(FILTER directories INCLUDE REGEX "/Source/Tests/")
+foreach(directory IN LISTS directories)
+    get_directory_property(targets DIRECTORY ${directory} BUILDSYSTEM_TARGETS)
+    set_target_properties(${targets} PROPERTIES
+        EXCLUDE_FROM_ALL ON
+        EXCLUDE_FROM_DEFAULT_BUILD ON
+        EXCLUDE_FROM_DEFAULT_BUILD_TESTS OFF)
+    add_dependencies(Tests ${targets})
+endforeach()
+unset(CMAKE_FOLDER)
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set_target_properties(glfw PROPERTIES FOLDER "ThirdParty/glfw")
