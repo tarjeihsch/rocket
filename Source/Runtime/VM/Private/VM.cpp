@@ -186,6 +186,23 @@ void Asset_LoadAsync(uint64_t id);
 void Asset_Retain(uint64_t id);
 void Asset_Release(uint64_t id);
 
+typedef struct {
+    float volume, pitch, fade;
+    uint8_t bus;
+    bool loop, spatial;
+    Vector3 position;
+    float min_distance, max_distance;
+} PlayParams;
+
+uint32_t Audio_Play(uint64_t clip, const PlayParams* params);
+void Audio_Stop(uint32_t voice, float fade);
+bool Audio_IsPlaying(uint32_t voice);
+void Audio_SetVolume(uint32_t voice, float volume);
+void Audio_SetPosition(uint32_t voice, const float* position);
+void Audio_SetListener(const float* position, const float* rotation);
+void Audio_SetBusVolume(uint32_t bus, float volume);
+void Audio_GetDefaultParams(PlayParams* params);
+
 void Log_SetConsoleQueue(bool enabled);
 bool Log_PopConsoleMessage(char* message, uint32_t capacity, uint8_t* level);
 
@@ -262,6 +279,81 @@ end
 
 function ReleaseAsset(id)
     C.Asset_Release(id)
+end
+)lua";
+
+// The audio module: the voices that play the clips of the game, over the functions of the bridge
+// declared in Audio.h. A voice is a number, and nil where C++ has an invalid handle.
+static constexpr std::string_view AudioSource = R"lua(
+local ffi = require("ffi")
+local C = ffi.C
+
+AudioBus = { Master = 0, Music = 1, Ambience = 2, Effects = 3 }
+
+local params = ffi.new("PlayParams[1]")
+local vector = ffi.new("float[3]")
+local quaternion = ffi.new("float[4]")
+
+-- Copies a Vector3, or a table of x, y and z, into the floats the bridge takes.
+local function toVector(position)
+    vector[0], vector[1], vector[2] = position.x, position.y, position.z
+
+    return vector
+end
+
+-- Plays the clip of the ID FindAsset gives, with the members of PlayParams a table names over
+-- those C++ starts from, and returns the voice, or nil when it does not play.
+--
+--     local music = PlaySound(FindAsset("Audio/Theme.audio"), { bus = AudioBus.Music, loop = true, fade = 2 })
+--     local fire = PlaySound(FindAsset("Audio/Fire.audio"), { spatial = true, position = { x = 4, y = 0, z = 2 } })
+function PlaySound(clip, fields)
+    C.Audio_GetDefaultParams(params)
+
+    for key, value in pairs(fields or {}) do
+        if key == "position" then
+            params[0].position = ffi.new("Vector3", value.x, value.y, value.z)
+        else
+            params[0][key] = value
+        end
+    end
+
+    local voice = C.Audio_Play(clip, params)
+
+    if voice == 0 then
+        return nil
+    end
+
+    return voice
+end
+
+-- Fades the voice out over the seconds and ends it, or ends it at once when they are left out.
+function StopSound(voice, fade)
+    C.Audio_Stop(voice, fade or 0)
+end
+
+-- True until the voice ends, after the fade it was stopped with.
+function IsSoundPlaying(voice)
+    return C.Audio_IsPlaying(voice)
+end
+
+function SetSoundVolume(voice, volume)
+    C.Audio_SetVolume(voice, volume)
+end
+
+-- Where a spatial voice is heard from, a Vector3 or a table of x, y and z.
+function SetSoundPosition(voice, position)
+    C.Audio_SetPosition(voice, toVector(position))
+end
+
+-- The ears the spatial voices are heard with: at the position, turned by the rotation, a
+-- Quaternion or a table of w, wi, wj and wk.
+function SetListener(position, rotation)
+    quaternion[0], quaternion[1], quaternion[2], quaternion[3] = rotation.w, rotation.wi, rotation.wj, rotation.wk
+    C.Audio_SetListener(toVector(position), quaternion)
+end
+
+function SetBusVolume(bus, volume)
+    C.Audio_SetBusVolume(bus, volume)
 end
 )lua";
 
@@ -1308,6 +1400,7 @@ namespace VM
         RunString(ECSSource, "=ecs");
         RunString(UISource, "=ui");
         RunString(AssetSource, "=asset");
+        RunString(AudioSource, "=audio");
         RunString(LogSource, "=log");
         RunString(StatsSource, "=stats");
     }

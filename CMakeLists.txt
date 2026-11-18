@@ -51,6 +51,7 @@ endif()
 add_subdirectory(Source/Runtime/RHI)
 add_subdirectory(Source/Runtime/Geometry)
 add_subdirectory(Source/Runtime/Graphics)
+add_subdirectory(Source/Runtime/Audio)
 add_subdirectory(Source/Runtime/Asset)
 add_subdirectory(Source/Runtime/Physics)
 add_subdirectory(Source/Runtime/VM)
@@ -92,6 +93,9 @@ add_test(NAME UI COMMAND UIScriptTest)
 add_subdirectory(Source/Tests/AssetCompiler)
 add_test(NAME AssetCompiler COMMAND AssetCompilerTest)
 
+add_subdirectory(Source/Tests/Audio)
+add_test(NAME Audio COMMAND AudioTest)
+
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set_target_properties(glfw PROPERTIES FOLDER "ThirdParty/glfw")
 
@@ -101,6 +105,7 @@ set(ROCKET_EXPORT_LIBS
     RHI
 	Geometry
     Graphics
+    Audio
     Asset
     Physics
     VM

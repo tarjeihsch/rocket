@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import io
 import re
+import wave
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +12,7 @@ import numpy as np
 
 from . import native
 from .pipeline import AssetBuilder, AssetCompiler, CompilationContext
-from .types import (MAP_SLOTS, AssetKind, BitmapFlags, BitmapFormat, ColorSpace, CompilationTask, ComponentSchema, FieldSchema, Material, MaterialMap, Output,
+from .types import (MAP_SLOTS, AssetKind, AudioCompression, BitmapFlags, BitmapFormat, ColorSpace, CompilationTask, ComponentSchema, FieldSchema, Material, MaterialMap, Output,
                     ShaderFormat, ShaderStage, SourceLocation, error)
 from .utils import ExternalTool, Glb, Node, SourceDocument, bleed, compress, encode_colors, find_tool, generate_tangents, load_rgba, parse_json, read_font_layout, read_glb, read_glb_json
 
@@ -170,6 +172,54 @@ class FontCompilationTool(AssetCompiler):
         glyphs = [(code, *layout.get(code, empty)) for code in native.font_glyph_range()]
         builder = context.begin(font_output)
         builder.write(native.write_font, builder.reference(atlas_output.path, AssetKind.BITMAP), metrics, glyphs)
+
+
+@dataclass(frozen=True, slots=True)
+class AudioSettings:
+    compression: str = "adpcm"
+
+
+_AUDIO_COMPRESSIONS = {"none": AudioCompression.NONE, "adpcm": AudioCompression.ADPCM}
+
+
+def _to_int16(frames: bytes, width: int) -> np.ndarray:
+    # A WAV file stores 8-bit samples unsigned and wider ones signed, least significant byte first,
+    # so the top two bytes of a wider sample are its 16-bit value.
+    samples = np.frombuffer(frames, np.uint8).reshape(-1, width)
+
+    if width == 1:
+        return (samples[:, 0].astype(np.int16) - 128) << 8
+
+    return np.ascontiguousarray(samples[:, -2:]).view("<i2").ravel()
+
+
+class AudioCompilationTool(AssetCompiler):
+    version = 1
+    patterns = (".wav",)
+    section = "audio"
+
+    def outputs(self, task: CompilationTask) -> Sequence[Output]:
+        return _single(task, AssetKind.AUDIO_CLIP)
+
+    def compile(self, task: CompilationTask, context: CompilationContext) -> None:
+        settings = context.settings(AudioSettings())
+        location = SourceLocation(task.source)
+
+        if settings.compression not in _AUDIO_COMPRESSIONS:
+            raise error("CK2003", f"unknown audio compression '{settings.compression}'", location)
+
+        try:
+            with wave.open(io.BytesIO(context.read(task.source))) as source:
+                channel_count, width, sample_rate = source.getnchannels(), source.getsampwidth(), source.getframerate()
+                frames = source.readframes(source.getnframes())
+        except (wave.Error, EOFError) as exception:
+            raise error("CK2001", f"the sound is not a PCM WAV file: {exception}", location) from exception
+
+        if channel_count > 2:
+            raise error("CK2001", f"a sound has one or two channels, not {channel_count}", location)
+
+        builder = context.begin(self.outputs(task)[0])
+        builder.write(native.write_audio_clip, sample_rate, channel_count, _to_int16(frames, width), _AUDIO_COMPRESSIONS[settings.compression])
 
 
 _FILE_STEM = re.compile(r"[^A-Za-z0-9._-]")

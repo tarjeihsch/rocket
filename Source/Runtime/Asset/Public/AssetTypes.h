@@ -2,6 +2,7 @@
 
 #include <coroutine>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -226,6 +227,10 @@ struct AssetEntry
     // What the registry says of the asset. Its path names the asset in the log and
     // is what the scripts find it by.
     AssetRecord record;
+
+    // Where the bulk reads of the asset's loads go. It lives as long as the entry, so a
+    // type that streams its bulk data reads on through the reader its load was given.
+    std::unique_ptr<IBulkSource> bulk_source;
 
     AssetState state = AssetState::Unloaded;
 

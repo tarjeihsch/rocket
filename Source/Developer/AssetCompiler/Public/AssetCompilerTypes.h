@@ -94,6 +94,16 @@ typedef struct AssetCompilerShader
     uint64_t bytecode_size;
 } AssetCompilerShader;
 
+// The samples are interleaved by channel, frame_count * channel_count of them.
+typedef struct AssetCompilerAudioClip
+{
+    uint32_t sample_rate;
+    uint32_t channel_count;
+    uint64_t frame_count;
+    uint32_t compression;
+    const int16_t* samples;
+} AssetCompilerAudioClip;
+
 typedef struct AssetCompilerComponent
 {
     const char* name;

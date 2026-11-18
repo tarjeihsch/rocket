@@ -5,6 +5,7 @@ import json
 import struct
 import tempfile
 import unittest
+import wave
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
@@ -13,7 +14,7 @@ from PIL import Image
 
 from . import native
 from .pipeline import AssetCompiler, CompilationContext, Driver, Rules, explain, load_rules
-from .types import TARGETS, AssetKind, BitmapFlags, BitmapFormat, CacheKey, CompilationError, CompilationTask, Output, Reason, Status
+from .types import TARGETS, AssetKind, AudioCompression, BitmapFlags, BitmapFormat, CacheKey, CompilationError, CompilationTask, Output, Reason, Status
 from .utils import encode_colors, generate_tangents, parse_json, read_glb
 
 
@@ -182,6 +183,54 @@ class TextureTests(unittest.TestCase):
         from .compilers import TextureSettings
 
         self.assertEqual(self.compile(TextureSettings(compression="none", mips=False, bleed=False))[-1], BitmapFlags.NONE)
+
+
+class _AudioContext(_TextureContext):
+    def __init__(self, settings, channel_count: int, width: int, frames: bytes) -> None:
+        super().__init__(settings)
+        self._format = (channel_count, width, frames)
+
+    def read(self, path: Path) -> bytes:
+        channel_count, width, frames = self._format
+        output = io.BytesIO()
+
+        with wave.open(output, "wb") as sound:
+            sound.setnchannels(channel_count)
+            sound.setsampwidth(width)
+            sound.setframerate(22050)
+            sound.writeframes(frames)
+
+        return output.getvalue()
+
+
+class AudioTests(unittest.TestCase):
+    def compile(self, compression: str, channel_count: int, width: int, frames: bytes) -> tuple:
+        from .compilers import AudioCompilationTool, AudioSettings
+
+        context = _AudioContext(AudioSettings(compression=compression), channel_count, width, frames)
+        AudioCompilationTool().compile(CompilationTask(Path("A.wav"), PurePosixPath("A.wav"), "A"), context)
+        self.assertEqual(len(context.written), 1)
+        return context.written[0]
+
+    def test_samples_reach_the_writer_as_16_bit(self) -> None:
+        stereo = struct.pack("<4h", 1, -2, 3, -4)
+        sample_rate, channel_count, samples, compression = self.compile("none", 2, 2, stereo)
+
+        self.assertEqual((sample_rate, channel_count, compression), (22050, 2, AudioCompression.NONE))
+        self.assertEqual(samples.tolist(), [1, -2, 3, -4])
+
+        _, _, samples, compression = self.compile("adpcm", 1, 1, bytes([0, 128, 255]))
+        self.assertEqual((samples.tolist(), compression), ([-32768, 0, 32512], AudioCompression.ADPCM))
+
+        _, _, samples, _ = self.compile("adpcm", 1, 3, bytes([0x99, 0x34, 0x12]))
+        self.assertEqual(samples.tolist(), [0x1234])
+
+    def test_unknown_compression_and_channels_fail(self) -> None:
+        with self.assertRaises(CompilationError):
+            self.compile("mp3", 1, 2, bytes(2))
+
+        with self.assertRaises(CompilationError):
+            self.compile("none", 3, 2, bytes(6))
 
 
 class FormatTests(unittest.TestCase):

@@ -1,0 +1,275 @@
+// The asserts are the test, so they must not compile away in a release build.
+#undef NDEBUG
+
+#include <algorithm>
+#include <assert.h>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <numbers>
+#include <span>
+#include <string>
+#include <thread>
+#include <vector>
+
+#define ASSET_COMPILER_API
+extern "C"
+{
+#include <AssetCompiler.h>
+}
+
+#include <Asset.h>
+#include <Audio.h>
+#include <CommandLine.h>
+#include <Log.h>
+#include <Module.h>
+#include <TickScheduler.h>
+#include <VM.h>
+
+// Everything that was logged, to see that nothing failed an ensure. A failed ensure only logs
+// in a release build.
+static std::string g_log;
+
+static void CaptureLog(Log::Level level, const char* message)
+{
+    g_log += message;
+    std::fputs(message, level == Log::Level::Info ? stdout : stderr);
+}
+
+static std::filesystem::path s_asset_dir;
+
+// A tone of the frames, the right channel a fifth above the left.
+static std::vector<int16_t> MakeTone(u32 frame_count, u32 channel_count)
+{
+    std::vector<int16_t> samples(frame_count * channel_count);
+
+    for (u32 frame = 0; frame < frame_count; ++frame)
+    {
+        for (u32 channel = 0; channel < channel_count; ++channel)
+        {
+            const double phase = 2.0 * std::numbers::pi * 440.0 * (1.0 + 0.5 * channel) * frame / 48000.0;
+            samples[frame * channel_count + channel] = static_cast<int16_t>(12000.0 * std::sin(phase));
+        }
+    }
+
+    return samples;
+}
+
+// Cooks the clips the test plays, and the manifest the asset manager mounts. A clip of 300000
+// stereo frames takes more than a megabyte, so it streams.
+static void WriteClips()
+{
+    struct ClipSource
+    {
+        const char* path;
+        u32 frame_count;
+        u32 channel_count;
+        AudioCompression compression;
+    };
+
+    const ClipSource clips[] =
+    {
+        { "Beep.audio", 4800, 1, AudioCompression::None },
+        { "BeepAdpcm.audio", 4800, 1, AudioCompression::Adpcm },
+        { "Music.audio", 300000, 2, AudioCompression::Adpcm },
+        { "MusicPcm.audio", 300000, 2, AudioCompression::None },
+    };
+
+    std::vector<const char*> paths;
+
+    for (const ClipSource& source : clips)
+    {
+        const std::vector<int16_t> samples = MakeTone(source.frame_count, source.channel_count);
+        const AssetCompilerAudioClip clip = { 48000, source.channel_count, source.frame_count, static_cast<uint32_t>(source.compression), samples.data() };
+
+        assert(AssetCompiler_WriteAudioClip((s_asset_dir / source.path).string().c_str(), &clip, nullptr) != 0);
+        paths.push_back(source.path);
+    }
+
+    assert(AssetCompiler_WriteRegistry(s_asset_dir.string().c_str(), paths.data(), static_cast<uint32_t>(paths.size())) != 0);
+}
+
+// Runs frames until the condition holds, or until a few seconds have gone by, and returns
+// whether it held.
+template<typename Condition>
+static bool RunUntil(Condition condition)
+{
+    const auto start = std::chrono::steady_clock::now();
+
+    while (!condition())
+    {
+        if (std::chrono::steady_clock::now() - start > std::chrono::seconds(5))
+        {
+            return false;
+        }
+
+        TickScheduler::Run(1.0f / 60.0f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    return true;
+}
+
+static void RunFor(std::chrono::milliseconds duration)
+{
+    const auto end = std::chrono::steady_clock::now() + duration;
+
+    RunUntil([&] { return std::chrono::steady_clock::now() >= end; });
+}
+
+static u64 LoadClip(const char* path)
+{
+    const AudioHandle clip = AssetManager::Get().Load<AudioClip>(path);
+    assert(clip.IsValid());
+
+    return clip.id;
+}
+
+// A tone decodes to within a small error of itself, and any range of its frames decodes to the
+// same samples as the whole.
+static void CheckAdpcm()
+{
+    const std::vector<int16_t> samples = MakeTone(1000, 2);
+    std::vector<u8> blocks(GetAdpcmSize(1000, 2));
+    EncodeAdpcm(samples, 2, blocks);
+
+    std::vector<i16> decoded(samples.size());
+    DecodeAdpcm(blocks, 2, 0, decoded);
+
+    double signal = 0.0;
+    double noise = 0.0;
+
+    for (size_t index = 0; index < samples.size(); ++index)
+    {
+        signal += static_cast<double>(samples[index]) * samples[index];
+        noise += static_cast<double>(samples[index] - decoded[index]) * (samples[index] - decoded[index]);
+    }
+
+    assert(10.0 * std::log10(signal / noise) > 25.0);
+
+    // Frames 300 to 700 start 44 frames into the second block.
+    std::vector<i16> range(400 * 2);
+    DecodeAdpcm(std::span(blocks).subspan(2 * AdpcmChannelSize), 2, 44, range);
+    assert(std::equal(range.begin(), range.end(), decoded.begin() + 300 * 2));
+}
+
+// A clip read whole plays to its end, stored as samples or as ADPCM. A stopped voice fades out
+// and ends, and its handle stays ended once its slot plays again.
+static void CheckVoices()
+{
+    for (const char* path : { "Beep.audio", "BeepAdpcm.audio" })
+    {
+        const VoiceHandle voice = Audio::Play(LoadClip(path));
+        assert(Audio::IsPlaying(voice));
+        assert(RunUntil([&] { return !Audio::IsPlaying(voice); }));
+    }
+
+    const u64 beep = LoadClip("Beep.audio");
+    const VoiceHandle looping = Audio::Play(beep, { .loop = true });
+    RunFor(std::chrono::milliseconds(200));
+    assert(Audio::IsPlaying(looping));
+
+    Audio::Stop(looping, 0.05f);
+    assert(Audio::IsPlaying(looping));
+    assert(RunUntil([&] { return !Audio::IsPlaying(looping); }));
+
+    const VoiceHandle next = Audio::Play(beep);
+    assert(next.IsValid() && next != looping && !Audio::IsPlaying(looping));
+    Audio::Stop(next);
+    assert(RunUntil([&] { return !Audio::IsPlaying(next); }));
+
+    // An unloaded clip ends its voices at once and plays no more.
+    const VoiceHandle unloaded = Audio::Play(beep, { .loop = true, .spatial = true, .position = Vector3(3.0f, 0.0f, 0.0f) });
+    RunFor(std::chrono::milliseconds(50));
+    AssetManager::Get().UnloadUnused();
+    assert(!Audio::IsPlaying(unloaded) && !Audio::Play(beep).IsValid());
+}
+
+// A streamed clip loops past its end, here at 16 times the speed so it does in a moment. Four
+// stream at once and a fifth does not, while a clip read whole still plays.
+static void CheckStreams()
+{
+    const u64 music = LoadClip("Music.audio");
+    const u64 music_pcm = LoadClip("MusicPcm.audio");
+    const PlayParams fast = { .pitch = 16.0f, .bus = AudioBus::Music, .loop = true };
+
+    std::vector<VoiceHandle> voices = { Audio::Play(music, fast), Audio::Play(music_pcm, fast), Audio::Play(music, { .fade = 0.5f }), Audio::Play(music_pcm) };
+    assert(std::ranges::all_of(voices, &VoiceHandle::IsValid));
+    assert(!Audio::Play(music).IsValid() && Audio::Play(LoadClip("Beep.audio")).IsValid());
+
+    RunFor(std::chrono::milliseconds(600));
+    assert(std::ranges::all_of(voices, Audio::IsPlaying));
+
+    for (const VoiceHandle voice : voices)
+    {
+        Audio::Stop(voice, 0.1f);
+    }
+
+    assert(RunUntil([&] { return std::ranges::none_of(voices, Audio::IsPlaying); }));
+
+    // The streams are free again, and a streamed clip that does not loop ends.
+    const VoiceHandle once = Audio::Play(music, { .pitch = 16.0f });
+    assert(Audio::IsPlaying(once));
+    assert(RunUntil([&] { return !Audio::IsPlaying(once); }));
+}
+
+// The scripts play through the bridge, with the members of the params a table names.
+static void CheckScripts()
+{
+    LoadClip("Beep.audio");
+
+    assert(VM::RunString(R"(
+        local voice = PlaySound(FindAsset("Beep.audio"), { bus = AudioBus.Effects, loop = true, spatial = true, position = { x = 2, y = 0, z = 0 } })
+        assert(voice and IsSoundPlaying(voice))
+
+        SetSoundVolume(voice, 0.5)
+        SetSoundPosition(voice, { x = 0, y = 0, z = 3 })
+        SetListener({ x = 0, y = 0, z = 0 }, { w = 1, wi = 0, wj = 0, wk = 0 })
+        SetBusVolume(AudioBus.Effects, 0.5)
+        StopSound(voice, 0.1)
+
+        assert(PlaySound(0) == nil)
+    )", "=audio"));
+
+    RunFor(std::chrono::milliseconds(300));
+}
+
+int main(int argc, char** argv)
+{
+    CommandLine::Init(argc, argv);
+
+    s_asset_dir = CommandLine::GetProgramPath().parent_path() / "Assets";
+    std::filesystem::create_directories(s_asset_dir);
+    WriteClips();
+
+    Log::SetSink(CaptureLog);
+
+    Module::Register(Module::GetModule("CoreModule"));
+    Module::Register(Module::GetModule("AssetModule"));
+    Module::Register(Module::GetModule("AudioModule"));
+    Module::Register(Module::GetModule("VMModule"));
+
+    // Quiet enough that the test is not heard, while the voices are still mixed.
+    Audio::SetBusVolume(AudioBus::Master, 1.0e-4f);
+
+    CheckAdpcm();
+    CheckVoices();
+    CheckStreams();
+    CheckScripts();
+
+    // The module shuts down while a stream reads, which it waits for.
+    assert(Audio::Play(LoadClip("Music.audio")).IsValid());
+    TickScheduler::Run(1.0f / 60.0f);
+
+    Module::Unregister(Module::GetModule("VMModule"));
+    Module::Unregister(Module::GetModule("AudioModule"));
+    Module::Unregister(Module::GetModule("AssetModule"));
+    Module::Unregister(Module::GetModule("CoreModule"));
+
+    assert(g_log.find("[Ensure]") == std::string::npos);
+
+    std::filesystem::remove_all(s_asset_dir);
+
+    return 0;
+}

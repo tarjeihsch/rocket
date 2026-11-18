@@ -26,7 +26,9 @@ public:
 };
 
 // Reads ranges of the bulk section of one cooked asset into memory the caller
-// owns. A read runs on a worker and resumes the caller on the main thread.
+// owns. A read runs on a worker and resumes the caller on the main thread. The
+// reader stays valid while its asset is loaded, so a type that streams its bulk
+// data keeps a copy and reads on with it after the load.
 struct BulkReader
 {
     // The name of the asset in the log.

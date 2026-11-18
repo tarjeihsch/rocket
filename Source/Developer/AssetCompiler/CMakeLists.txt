@@ -40,6 +40,7 @@ target_link_libraries(RocketAssetCompiler
         Rocket::Core
         Rocket::Asset
         Rocket::Graphics
+        Rocket::Audio
         Rocket::VM
         Rocket::ECS
 )

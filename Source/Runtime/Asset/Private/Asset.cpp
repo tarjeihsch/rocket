@@ -12,6 +12,7 @@
 #include <Utils/Time.h>
 
 #include <Archive.h>
+#include <AudioTypes.h>
 #include <CommandLine.h>
 #include <CVar.h>
 #include <GraphicsTypes.h>
@@ -88,8 +89,7 @@ static void ReleaseDependencies(std::vector<AssetEntry*>& dependencies)
     dependencies.clear();
 }
 
-// The bulk reads of one load, which go to the asset source of the entry's record.
-// It lives as long as the load does.
+// The bulk reads of an entry's loads, which go to the asset source of its record.
 class EntryBulkSource final : public IBulkSource
 {
 public:
@@ -108,6 +108,18 @@ private:
     IAssetSource& source;
     const AssetRecord& record;
 };
+
+// The entry keeps the bulk source from its first load on, so a reader made for any of its
+// loads stays valid while the entry lives.
+static const IBulkSource& GetBulkSource(IAssetSource& source, AssetEntry& entry)
+{
+    if (entry.bulk_source == nullptr)
+    {
+        entry.bulk_source = std::make_unique<EntryBulkSource>(source, entry.record);
+    }
+
+    return *entry.bulk_source;
+}
 
 struct CookedFile
 {
@@ -228,8 +240,7 @@ void AssetManager::Reload(AssetId id)
 
         if (AreLoaded(dependencies))
         {
-            const EntryBulkSource bulk_source(*asset_source, entry->record);
-            const BulkReader bulk{ entry->record.path, file.data.size(), bulk_source };
+            const BulkReader bulk{ entry->record.path, file.data.size(), GetBulkSource(*asset_source, *entry) };
             payload = RunBlocking(loader->Load(id, reader, bulk), JobLane::Main);
         }
     }
@@ -519,8 +530,7 @@ Task<void> AssetManager::LoadAsset(AssetEntry& entry)
     }
 
     // The bulk section starts where the read of the file stopped.
-    const EntryBulkSource bulk_source(*asset_source, entry.record);
-    const BulkReader bulk{ entry.record.path, file.data.size(), bulk_source };
+    const BulkReader bulk{ entry.record.path, file.data.size(), GetBulkSource(*asset_source, entry) };
 
     // An asset refers to its dependencies, so one that failed fails it too.
     const void* payload = AreLoaded(entry.dependencies) ? co_await entry.loader->Load(entry.record.id, reader, bulk) : nullptr;
@@ -742,6 +752,7 @@ public:
         asset_manager.RegisterAsset<Font>();
         asset_manager.RegisterAsset<Shader>();
         asset_manager.RegisterAsset<Material>();
+        asset_manager.RegisterAsset<AudioClip>();
         asset_manager.Mount(std::make_unique<LooseAssetSource>(CommandLine::GetProgramPath().parent_path() / ASSET_DIR));
 
         if (CVarAssetWatch.Get())

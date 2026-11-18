@@ -10,7 +10,7 @@ import cffi
 import numpy as np
 from numpy.typing import NDArray
 
-from .types import AssetKind, ComponentSchema, FieldSchema, Links, MAP_SLOTS, Material, Schema, ShaderFormat, ShaderStage, SourceLocation, error
+from .types import AssetKind, AudioCompression, ComponentSchema, FieldSchema, Links, MAP_SLOTS, Material, Schema, ShaderFormat, ShaderStage, SourceLocation, error
 
 PREFIX = Path(__file__).resolve().parents[2]
 
@@ -178,6 +178,13 @@ def write_shader(path: Path, stage: ShaderStage, format: ShaderFormat, bytecode:
     native = ffi.new("AssetCompilerShader *", (int(stage), int(format), buffer, len(bytecode)))
 
     return _save(lib.AssetCompiler_WriteShader, path, links, native)
+
+
+def write_audio_clip(path: Path, sample_rate: int, channel_count: int, samples: NDArray[np.int16], compression: AudioCompression, links: Links) -> SaveResult:
+    buffer = ffi.from_buffer("int16_t[]", np.ascontiguousarray(samples, np.int16))
+    native = ffi.new("AssetCompilerAudioClip *", (sample_rate, channel_count, len(samples) // channel_count, int(compression), buffer))
+
+    return _save(lib.AssetCompiler_WriteAudioClip, path, links, native)
 
 
 def write_script(path: Path, name: str, source: str, links: Links) -> SaveResult:

@@ -15,6 +15,7 @@ extern "C"
 
 #include <Archive.h>
 #include <AssetTypes.h>
+#include <AudioTypes.h>
 #include <ECSTypes.h>
 #include <ECSUtils.h>
 #include <GraphicsTypes.h>
@@ -111,6 +112,23 @@ static void TestWriters()
     ReadAsset("Shader.shader", header, read_shader);
     assert(read_shader.stage == ShaderStage::Fragment && read_shader.bytecode == std::vector<u8>({ 7, 8 }));
 
+    // 300 stereo frames are two ADPCM blocks, the second padded.
+    std::vector<int16_t> samples(600);
+    samples[1] = 1000;
+    const AssetCompilerAudioClip clip = { 44100, 2, 300, static_cast<uint32_t>(AudioCompression::None), samples.data() };
+    assert(AssetCompiler_WriteAudioClip(PathOf("Clip.audio").c_str(), &clip, nullptr) == 1);
+
+    AudioClip read_clip;
+    const std::vector<u8> pcm = ReadAsset("Clip.audio", header, read_clip);
+    assert(read_clip.sample_rate == 44100 && read_clip.channel_count == 2 && read_clip.frame_count == 300 && read_clip.compression == AudioCompression::None);
+    assert(read_clip.samples.size == 1200 && std::memcmp(pcm.data(), samples.data(), pcm.size()) == 0);
+
+    const AssetCompilerAudioClip adpcm = { 44100, 2, 300, static_cast<uint32_t>(AudioCompression::Adpcm), samples.data() };
+    assert(AssetCompiler_WriteAudioClip(PathOf("Adpcm.audio").c_str(), &adpcm, nullptr) == 1);
+
+    ReadAsset("Adpcm.audio", header, read_clip);
+    assert(read_clip.compression == AudioCompression::Adpcm && read_clip.samples.size == GetAdpcmSize(300, 2));
+
     assert(AssetCompiler_WriteScript(PathOf("Script.script").c_str(), "Scripts/A.lua", "return 1", 8, nullptr) == 1);
 
     Script read_script;
@@ -137,6 +155,10 @@ static void TestValidation()
 
     const AssetCompilerBitmap bitmap = { 1, 1, 3, 1, nullptr, 0 };
     assert(AssetCompiler_WriteBitmap(path.c_str(), &bitmap, nullptr) == 0 && *AssetCompiler_GetLastError() != '\0');
+
+    const int16_t samples[3] = {};
+    const AssetCompilerAudioClip clip = { 48000, 3, 1, static_cast<uint32_t>(AudioCompression::None), samples };
+    assert(AssetCompiler_WriteAudioClip(path.c_str(), &clip, nullptr) == 0 && *AssetCompiler_GetLastError() != '\0');
 
     const uint8_t texels[8] = {};
     const uint32_t rgba8 = static_cast<uint32_t>(BitmapFormat::RGBA8);

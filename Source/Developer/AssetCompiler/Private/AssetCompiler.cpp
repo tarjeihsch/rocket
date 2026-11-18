@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include <AudioTypes.h>
 #include <ECSTypes.h>
 #include <ECSUtils.h>
 #include <GraphicsTypes.h>
@@ -38,7 +39,8 @@ static constexpr AssetVersion AssetVersions[] =
     { Font::AssetName, Font::AssetVersion },
     { Level::AssetName, Level::AssetVersion },
     { Script::AssetName, Script::AssetVersion },
-    { Shader::AssetName, Shader::AssetVersion }
+    { Shader::AssetName, Shader::AssetVersion },
+    { AudioClip::AssetName, AudioClip::AssetVersion }
 };
 
 static thread_local std::string s_last_error;
@@ -303,6 +305,39 @@ extern "C"
         asset.bytecode.assign(shader->bytecode, shader->bytecode + shader->bytecode_size);
 
         return Save(path, asset, links);
+    }
+
+    // Encodes the samples as the clip's compression asks, which the runtime decodes as it reads them.
+    uint32_t AssetCompiler_WriteAudioClip(const char* path, const AssetCompilerAudioClip* clip, const AssetCompilerLinks* links)
+    {
+        if (clip->channel_count == 0 || clip->channel_count > MaxAudioChannels || clip->sample_rate == 0 || clip->frame_count == 0
+            || clip->compression > static_cast<u32>(AudioCompression::Adpcm))
+        {
+            return Fail(std::format("a clip of {} channels at {} Hz cannot have {} frames with compression {}", clip->channel_count, clip->sample_rate, clip->frame_count, clip->compression));
+        }
+
+        AudioClip asset;
+        asset.sample_rate = clip->sample_rate;
+        asset.channel_count = clip->channel_count;
+        asset.frame_count = clip->frame_count;
+        asset.compression = static_cast<AudioCompression>(clip->compression);
+
+        const std::span<const i16> samples(clip->samples, clip->frame_count * clip->channel_count);
+        const bool adpcm = asset.compression == AudioCompression::Adpcm;
+        std::vector<u8> bulk(adpcm ? GetAdpcmSize(asset.frame_count, asset.channel_count) : samples.size_bytes());
+
+        if (adpcm)
+        {
+            EncodeAdpcm(samples, asset.channel_count, bulk);
+        }
+        else
+        {
+            std::memcpy(bulk.data(), samples.data(), bulk.size());
+        }
+
+        asset.samples = { 0, bulk.size() };
+
+        return Save(path, asset, links, bulk);
     }
 
     uint32_t AssetCompiler_WriteScript(const char* path, const char* name, const char* source, uint64_t source_size, const AssetCompilerLinks* links)

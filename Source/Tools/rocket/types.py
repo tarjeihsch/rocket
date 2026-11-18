@@ -66,6 +66,7 @@ class AssetKind(Enum):
     LEVEL = ("Level", ".level")
     SCRIPT = ("Script", ".script")
     SHADER = ("Shader", ".shader")
+    AUDIO_CLIP = ("AudioClip", ".audio")
 
     def __init__(self, type_name: str, extension: str) -> None:
         self.type_name = type_name
@@ -103,6 +104,11 @@ class ShaderStage(IntEnum):
 class ShaderFormat(IntEnum):
     SPIRV = 0
     DXIL = 1
+
+
+class AudioCompression(IntEnum):
+    NONE = 0
+    ADPCM = 1
 
 
 @dataclass(frozen=True, slots=True)
