@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Rocket is a game engine written in C++23 and scripted in Lua, rendering with Vulkan and Direct3D 12.">
+<title>Rocket, a game engine</title>
+<link rel="icon" href="data:,">
+<style>
+:root { color-scheme: light dark; }
+body { max-width: 40em; margin: 2.5em auto; padding: 0 1em; font: 1.125em/1.6 system-ui, sans-serif; }
+h1, h2 { line-height: 1.2; margin-top: 2em; }
+h1 { margin-top: 0; }
+dt { font-weight: bold; }
+dd { margin: 0 0 1em; }
+code { font-family: ui-monospace, monospace; font-size: .9em; }
+pre { padding: 1em; overflow-x: auto; line-height: 1.4; background: #8882; }
+</style>
+</head>
+<body>
+
+<h1>Rocket</h1>
+<p>Rocket is a game engine. You write the engine side of your game in C++23 and the gameplay in Lua, and it renders with Vulkan or Direct3D 12.</p>
+<p><a href="https://github.com/tarjeihsch/rocket">Source code</a> · <a href="#start">Get started</a></p>
+
+<h2>What's in it</h2>
+<dl>
+<dt>Graphics</dt>
+<dd>A render graph over one hardware interface, with Vulkan 1.3 and Direct3D 12 backends. It renders to a window or without one.</dd>
+<dt>Scripting</dt>
+<dd>LuaJIT, calling into the engine through the FFI. Each script has its own globals and its own <code>Init</code>, <code>Update</code> and <code>Shutdown</code>.</dd>
+<dt>Actors</dt>
+<dd>An actor is an ID and a component is a plain struct. Nothing is registered: a component type exists once it is used.</dd>
+<dt>Physics</dt>
+<dd>Rigid bodies on Box3D, stepped at a fixed rate and interpolated between steps, with ray casts and collision channels.</dd>
+<dt>Audio</dt>
+<dd>Spatial voices mixed on their own thread, with music, ambience and effects buses. Long clips stream while they play.</dd>
+<dt>Jobs</dt>
+<dd>A job system with coroutine tasks, where scheduling a job never allocates.</dd>
+<dt>UI</dt>
+<dd>Immediate mode widgets, including a timeline of when each job ran on each thread.</dd>
+<dt>Assets</dt>
+<dd>A compiler that cooks PNG, JPEG, GLB, TrueType, OpenType, WAV, Lua and HLSL files as part of your build, and caches the results.</dd>
+</dl>
+
+<h2>What it looks like</h2>
+<p>Describe a component in C++:</p>
+<pre><code>struct Fuel
+{
+    float amount = 100.0f;
+};
+
+template&lt;&gt;
+struct ComponentMetadata&lt;Fuel&gt;
+{
+    static constexpr std::string_view ComponentName = "fuel";
+    static constexpr auto members = std::tuple{ ComponentField{ "amount", &amp;Fuel::amount } };
+};</code></pre>
+<p>Then use it from Lua:</p>
+<pre><code>local Fuel = Component("fuel")
+
+function Init()
+    AddComponent(AddActor(), Fuel)
+end
+
+function Update(delta_time)
+    for actor, fuel in Each(Fuel) do
+        fuel.amount = fuel.amount - delta_time
+    end
+end</code></pre>
+
+<h2 id="start">Get started</h2>
+<p>You need CMake and Python 3.12 or newer. Build and install the engine:</p>
+<pre><code>git clone https://github.com/tarjeihsch/rocket.git
+cd rocket
+cmake -B build
+cmake --build build --config Release
+cmake --install build --config Release --prefix install
+python -m pip install -r install/python/requirements.txt</code></pre>
+<p>Then point your game's <code>CMakeLists.txt</code> at the install:</p>
+<pre><code>find_package(Rocket REQUIRED)
+
+target_link_libraries(Game PRIVATE Rocket::ECS Rocket::VM Rocket::Graphics)
+
+rocket_compile_assets(
+    TARGET GameAssets
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/Content
+    OUTPUT_DIR ${CMAKE_CURRENT_BINARY_DIR}/Cooked
+    CACHE_DIR ${CMAKE_CURRENT_BINARY_DIR}/CookCache
+)</code></pre>
+
+<h2>License</h2>
+<p>Rocket is licensed under <a href="https://creativecommons.org/licenses/by-nc/4.0/">Creative Commons Attribution-NonCommercial 4.0</a>. You can use, share and adapt it with credit, but not for commercial purposes.</p>
+
+</body>
+</html>

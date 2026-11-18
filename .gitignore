@@ -8,6 +8,7 @@
 !/Source/
 !/Plugins/
 !/CMake/
+!/Website/
 !/Binaries/
 /Binaries/*
 !/Binaries/ThirdParty/
@@ -18,6 +19,7 @@
 !/Source/**
 !/Plugins/**
 !/CMake/**
+!/Website/**
 
 # Do not ignore README.md, CMakeLists.txt or CMakePresets.json
 !AGENTS.md
