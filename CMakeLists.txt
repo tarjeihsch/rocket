@@ -175,7 +175,7 @@ install(TARGETS RocketAssetCompiler
 )
 install(DIRECTORY Binaries/ThirdParty/ DESTINATION bin/ThirdParty)
 install(FILES Source/Developer/AssetCompiler/Public/AssetCompiler.h Source/Developer/AssetCompiler/Public/AssetCompilerTypes.h DESTINATION python/rocket)
-install(DIRECTORY Source/Tools/rocket DESTINATION python PATTERN "__pycache__" EXCLUDE)
+install(DIRECTORY Source/Tools/rocket DESTINATION python PATTERN "__pycache__" EXCLUDE PATTERN "tests.py" EXCLUDE)
 install(FILES Source/Tools/requirements.txt DESTINATION python)
 
 foreach(module IN LISTS ROCKET_EXPORT_LIBS)
