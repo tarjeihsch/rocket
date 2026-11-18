@@ -112,7 +112,7 @@ static void TestWriters()
     ReadAsset("Shader.shader", header, read_shader);
     assert(read_shader.stage == ShaderStage::Fragment && read_shader.bytecode == std::vector<u8>({ 7, 8 }));
 
-    // 300 stereo frames are two ADPCM blocks, the second padded.
+    // 300 stereo frames are one QOA frame of 15 slices, after the state of each channel.
     std::vector<int16_t> samples(600);
     samples[1] = 1000;
     const AssetCompilerAudioClip clip = { 44100, 2, 300, static_cast<uint32_t>(AudioCompression::None), samples.data() };
@@ -123,11 +123,11 @@ static void TestWriters()
     assert(read_clip.sample_rate == 44100 && read_clip.channel_count == 2 && read_clip.frame_count == 300 && read_clip.compression == AudioCompression::None);
     assert(read_clip.samples.size == 1200 && std::memcmp(pcm.data(), samples.data(), pcm.size()) == 0);
 
-    const AssetCompilerAudioClip adpcm = { 44100, 2, 300, static_cast<uint32_t>(AudioCompression::Adpcm), samples.data() };
-    assert(AssetCompiler_WriteAudioClip(PathOf("Adpcm.audio").c_str(), &adpcm, nullptr) == 1);
+    const AssetCompilerAudioClip qoa = { 44100, 2, 300, static_cast<uint32_t>(AudioCompression::Qoa), samples.data() };
+    assert(AssetCompiler_WriteAudioClip(PathOf("Qoa.audio").c_str(), &qoa, nullptr) == 1);
 
-    ReadAsset("Adpcm.audio", header, read_clip);
-    assert(read_clip.compression == AudioCompression::Adpcm && read_clip.samples.size == GetAdpcmSize(300, 2));
+    ReadAsset("Qoa.audio", header, read_clip);
+    assert(read_clip.compression == AudioCompression::Qoa && read_clip.samples.size == (16 + 15 * 8) * 2);
 
     assert(AssetCompiler_WriteScript(PathOf("Script.script").c_str(), "Scripts/A.lua", "return 1", 8, nullptr) == 1);
 

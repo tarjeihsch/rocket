@@ -32,8 +32,9 @@ static constexpr u64 StreamThreshold = 1 << 20;
 static constexpr u32 MaxStreams = 4;
 
 // A stream is read a chunk at a time into a ring of four, so it has a second of sound in hand
-// when a read is late.
-static constexpr u64 ChunkFrames = 16384;
+// when a read is late. A chunk is three QOA frames, so a chunk read in order decodes no frame
+// it does not keep.
+static constexpr u64 ChunkFrames = 3 * QoaFrameLength;
 static constexpr u64 StreamFrames = 4 * ChunkFrames;
 
 static constexpr u32 NoVoice = ~0u;
@@ -70,8 +71,8 @@ namespace
     {
         i16 ring[StreamFrames * MaxAudioChannels];
 
-        // The ADPCM blocks of a chunk, and of the block the chunk starts partway into.
-        u8 staging[(ChunkFrames / AdpcmBlockFrames + 1) * MaxAudioChannels * AdpcmChannelSize];
+        // The QOA frames of a chunk, and of the frame a chunk after a loop starts partway into.
+        u8 staging[GetQoaSize(ChunkFrames + QoaFrameLength, MaxAudioChannels)];
 
         StreamCursor cursor;
         u32 voice = NoVoice;
@@ -136,7 +137,7 @@ static void FreeVoice(Voice& voice)
 }
 
 // Reads frames [first, first + count) of the clip into interleaved 16-bit samples, off the main
-// thread, and resumes on it. The staging holds the ADPCM blocks the frames are in.
+// thread, and resumes on it. The staging holds the QOA frames the frames are in.
 static Task<void> ReadFrames(AudioClip clip, BulkReader bulk, u64 first, u64 count, i16* destination, u8* staging)
 {
     if (clip.compression == AudioCompression::None)
@@ -147,15 +148,15 @@ static Task<void> ReadFrames(AudioClip clip, BulkReader bulk, u64 first, u64 cou
         co_return;
     }
 
-    const u64 block_size = clip.channel_count * AdpcmChannelSize;
-    const u64 first_block = first / AdpcmBlockFrames;
-    const u64 block_count = (first + count - 1) / AdpcmBlockFrames - first_block + 1;
+    // From the start of the frame the first frame is in, up to the slice of the last.
+    const u64 start = GetQoaSize(first - first % QoaFrameLength, clip.channel_count);
+    const u64 size = GetQoaSize(first + count, clip.channel_count) - start;
 
-    co_await bulk.Read({ clip.samples.offset + first_block * block_size, block_count * block_size }, staging);
+    co_await bulk.Read({ clip.samples.offset + start, size }, staging);
 
     // The decode takes longer than the read, so it stays off the main thread too.
     co_await JobHop(JobLane::Worker);
-    DecodeAdpcm({ staging, block_count * block_size }, clip.channel_count, static_cast<u32>(first % AdpcmBlockFrames), { destination, count * clip.channel_count });
+    DecodeQoa({ staging, size }, clip.channel_count, static_cast<u32>(first % QoaFrameLength), { destination, count * clip.channel_count });
     co_await JobHop(JobLane::Main);
 }
 
@@ -458,10 +459,10 @@ namespace Audio
 Task<bool> AudioClip::OnLoaded(u64 id, AudioClip& clip, const BulkReader& bulk)
 {
     const u64 sample_size = clip.frame_count * clip.channel_count * sizeof(i16);
-    const u64 size = clip.compression == AudioCompression::Adpcm ? GetAdpcmSize(clip.frame_count, clip.channel_count) : sample_size;
+    const u64 size = clip.compression == AudioCompression::Qoa ? GetQoaSize(clip.frame_count, clip.channel_count) : sample_size;
 
     if (clip.channel_count == 0 || clip.channel_count > MaxAudioChannels || clip.sample_rate == 0 || clip.frame_count == 0
-        || clip.compression > AudioCompression::Adpcm || clip.samples.size != size)
+        || clip.compression > AudioCompression::Qoa || clip.samples.size != size)
     {
         Log::Error("[Audio] %s is not a clip that plays\n", bulk.path.c_str());
         co_return false;
@@ -471,7 +472,7 @@ Task<bool> AudioClip::OnLoaded(u64 id, AudioClip& clip, const BulkReader& bulk)
 
     if (sample_size <= StreamThreshold)
     {
-        std::vector<u8> staging(clip.compression == AudioCompression::Adpcm ? size : 0);
+        std::vector<u8> staging(clip.compression == AudioCompression::Qoa ? size : 0);
         samples.resize(clip.frame_count * clip.channel_count);
 
         co_await ReadFrames(clip, bulk, 0, clip.frame_count, samples.data(), staging.data());

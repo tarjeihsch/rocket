@@ -108,7 +108,7 @@ class ShaderFormat(IntEnum):
 
 class AudioCompression(IntEnum):
     NONE = 0
-    ADPCM = 1
+    QOA = 1
 
 
 @dataclass(frozen=True, slots=True)

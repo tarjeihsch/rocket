@@ -176,10 +176,10 @@ class FontCompilationTool(AssetCompiler):
 
 @dataclass(frozen=True, slots=True)
 class AudioSettings:
-    compression: str = "adpcm"
+    compression: str = "qoa"
 
 
-_AUDIO_COMPRESSIONS = {"none": AudioCompression.NONE, "adpcm": AudioCompression.ADPCM}
+_AUDIO_COMPRESSIONS = {"none": AudioCompression.NONE, "qoa": AudioCompression.QOA}
 
 
 def _to_int16(frames: bytes, width: int) -> np.ndarray:

@@ -219,10 +219,10 @@ class AudioTests(unittest.TestCase):
         self.assertEqual((sample_rate, channel_count, compression), (22050, 2, AudioCompression.NONE))
         self.assertEqual(samples.tolist(), [1, -2, 3, -4])
 
-        _, _, samples, compression = self.compile("adpcm", 1, 1, bytes([0, 128, 255]))
-        self.assertEqual((samples.tolist(), compression), ([-32768, 0, 32512], AudioCompression.ADPCM))
+        _, _, samples, compression = self.compile("qoa", 1, 1, bytes([0, 128, 255]))
+        self.assertEqual((samples.tolist(), compression), ([-32768, 0, 32512], AudioCompression.QOA))
 
-        _, _, samples, _ = self.compile("adpcm", 1, 3, bytes([0x99, 0x34, 0x12]))
+        _, _, samples, _ = self.compile("qoa", 1, 3, bytes([0x99, 0x34, 0x12]))
         self.assertEqual(samples.tolist(), [0x1234])
 
     def test_unknown_compression_and_channels_fail(self) -> None:

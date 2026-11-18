@@ -27,8 +27,8 @@ enum class AudioCompression : u32
     // The 16-bit samples as they play.
     None,
 
-    // IMA ADPCM: four bits a sample, in blocks of AdpcmBlockFrames frames.
-    Adpcm
+    // QOA, the Quite OK Audio format: 3.2 bits a sample, in frames of QoaFrameLength frames.
+    Qoa
 };
 
 // A cooked clip, whose samples follow in the bulk section, interleaved by channel.
@@ -37,7 +37,7 @@ struct AudioClip
 {
     // 'AUDC' read as a little-endian u32: the header of a cooked clip.
     static constexpr u32 AssetMagic = 0x43445541u;
-    static constexpr u32 AssetVersion = 1;
+    static constexpr u32 AssetVersion = 2;
     static constexpr std::string_view AssetName = "AudioClip";
 
     u32 sample_rate = 0;
@@ -101,23 +101,27 @@ struct PlayParams
     float max_distance = 50.0f;
 };
 
-// IMA ADPCM in blocks of AdpcmBlockFrames frames. Each channel of a block starts with the
-// state of the decoder, a 16-bit predictor and a step index, so a block decodes on its own
-// and a clip is read from any block. The samples follow two to a byte, the first in the low
-// four bits.
-inline constexpr u32 AdpcmBlockFrames = 256;
-inline constexpr u32 AdpcmHeaderSize = 4;
-inline constexpr u32 AdpcmChannelSize = AdpcmHeaderSize + AdpcmBlockFrames / 2;
+// The frames of the QOA format (qoaformat.org) without their headers, which the clip holds in
+// their place. A frame starts with the 16-byte state of the predictor of each channel, so it
+// decodes on its own and a clip is read from any frame. Its slices follow, 64 bits each, a
+// slice of each channel in turn: a scale factor and a 3-bit code for each of its samples.
+// Only the last frame and its last slice are cut short.
+inline constexpr u32 QoaSliceLength = 20;
+inline constexpr u32 QoaFrameLength = 256 * QoaSliceLength;
 
-constexpr u64 GetAdpcmSize(u64 frame_count, u32 channel_count)
+// The bytes of the frames the first frame_count frames are in, up to the slice of the last.
+// It is where the frame starts when frame_count starts one.
+constexpr u64 GetQoaSize(u64 frame_count, u32 channel_count)
 {
-    return (frame_count + AdpcmBlockFrames - 1) / AdpcmBlockFrames * channel_count * AdpcmChannelSize;
+    const u64 frames = (frame_count + QoaFrameLength - 1) / QoaFrameLength;
+    const u64 slices = (frame_count + QoaSliceLength - 1) / QoaSliceLength;
+
+    return (frames * 16 + slices * 8) * channel_count;
 }
 
-// Encodes the interleaved samples into the blocks, which GetAdpcmSize sizes. The last block
-// is padded with silence.
-void EncodeAdpcm(std::span<const i16> samples, u32 channel_count, std::span<u8> blocks);
+// Encodes the interleaved samples into the frames, which GetQoaSize sizes.
+void EncodeQoa(std::span<const i16> samples, u32 channel_count, std::span<u8> frames);
 
-// Decodes interleaved samples from the blocks until the samples are full, starting from the
-// frame of the first block.
-void DecodeAdpcm(std::span<const u8> blocks, u32 channel_count, u32 first_frame, std::span<i16> samples);
+// Decodes interleaved samples from the frames until the samples are full, starting from the
+// frame of the first one.
+void DecodeQoa(std::span<const u8> frames, u32 channel_count, u32 first_frame, std::span<i16> samples);

@@ -311,7 +311,7 @@ extern "C"
     uint32_t AssetCompiler_WriteAudioClip(const char* path, const AssetCompilerAudioClip* clip, const AssetCompilerLinks* links)
     {
         if (clip->channel_count == 0 || clip->channel_count > MaxAudioChannels || clip->sample_rate == 0 || clip->frame_count == 0
-            || clip->compression > static_cast<u32>(AudioCompression::Adpcm))
+            || clip->compression > static_cast<u32>(AudioCompression::Qoa))
         {
             return Fail(std::format("a clip of {} channels at {} Hz cannot have {} frames with compression {}", clip->channel_count, clip->sample_rate, clip->frame_count, clip->compression));
         }
@@ -323,12 +323,12 @@ extern "C"
         asset.compression = static_cast<AudioCompression>(clip->compression);
 
         const std::span<const i16> samples(clip->samples, clip->frame_count * clip->channel_count);
-        const bool adpcm = asset.compression == AudioCompression::Adpcm;
-        std::vector<u8> bulk(adpcm ? GetAdpcmSize(asset.frame_count, asset.channel_count) : samples.size_bytes());
+        const bool qoa = asset.compression == AudioCompression::Qoa;
+        std::vector<u8> bulk(qoa ? GetQoaSize(asset.frame_count, asset.channel_count) : samples.size_bytes());
 
-        if (adpcm)
+        if (qoa)
         {
-            EncodeAdpcm(samples, asset.channel_count, bulk);
+            EncodeQoa(samples, asset.channel_count, bulk);
         }
         else
         {

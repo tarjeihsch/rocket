@@ -72,8 +72,8 @@ static void WriteClips()
     const ClipSource clips[] =
     {
         { "Beep.audio", 4800, 1, AudioCompression::None },
-        { "BeepAdpcm.audio", 4800, 1, AudioCompression::Adpcm },
-        { "Music.audio", 300000, 2, AudioCompression::Adpcm },
+        { "BeepQoa.audio", 4800, 1, AudioCompression::Qoa },
+        { "Music.audio", 300000, 2, AudioCompression::Qoa },
         { "MusicPcm.audio", 300000, 2, AudioCompression::None },
     };
 
@@ -128,15 +128,16 @@ static u64 LoadClip(const char* path)
 }
 
 // A tone decodes to within a small error of itself, and any range of its frames decodes to the
-// same samples as the whole.
-static void CheckAdpcm()
+// same samples as the whole. The tone is two QOA frames and part of a third, which ends partway
+// into a slice.
+static void CheckQoa()
 {
-    const std::vector<int16_t> samples = MakeTone(1000, 2);
-    std::vector<u8> blocks(GetAdpcmSize(1000, 2));
-    EncodeAdpcm(samples, 2, blocks);
+    const std::vector<int16_t> samples = MakeTone(12345, 2);
+    std::vector<u8> frames(GetQoaSize(12345, 2));
+    EncodeQoa(samples, 2, frames);
 
     std::vector<i16> decoded(samples.size());
-    DecodeAdpcm(blocks, 2, 0, decoded);
+    DecodeQoa(frames, 2, 0, decoded);
 
     double signal = 0.0;
     double noise = 0.0;
@@ -147,19 +148,24 @@ static void CheckAdpcm()
         noise += static_cast<double>(samples[index] - decoded[index]) * (samples[index] - decoded[index]);
     }
 
-    assert(10.0 * std::log10(signal / noise) > 25.0);
+    assert(10.0 * std::log10(signal / noise) > 40.0);
 
-    // Frames 300 to 700 start 44 frames into the second block.
-    std::vector<i16> range(400 * 2);
-    DecodeAdpcm(std::span(blocks).subspan(2 * AdpcmChannelSize), 2, 44, range);
-    assert(std::equal(range.begin(), range.end(), decoded.begin() + 300 * 2));
+    // Frames 6000 to 11000 start 880 frames into the second frame and end in the third, and the
+    // third frame decodes to the end of the tone on its own.
+    std::vector<i16> range(5000 * 2);
+    DecodeQoa(std::span(frames).subspan(GetQoaSize(QoaFrameLength, 2)), 2, 880, range);
+    assert(std::equal(range.begin(), range.end(), decoded.begin() + 6000 * 2));
+
+    std::vector<i16> last((12345 - 2 * QoaFrameLength) * 2);
+    DecodeQoa(std::span(frames).subspan(GetQoaSize(2 * QoaFrameLength, 2)), 2, 0, last);
+    assert(std::equal(last.begin(), last.end(), decoded.end() - last.size()));
 }
 
-// A clip read whole plays to its end, stored as samples or as ADPCM. A stopped voice fades out
+// A clip read whole plays to its end, stored as samples or as QOA. A stopped voice fades out
 // and ends, and its handle stays ended once its slot plays again.
 static void CheckVoices()
 {
-    for (const char* path : { "Beep.audio", "BeepAdpcm.audio" })
+    for (const char* path : { "Beep.audio", "BeepQoa.audio" })
     {
         const VoiceHandle voice = Audio::Play(LoadClip(path));
         assert(Audio::IsPlaying(voice));
@@ -271,7 +277,7 @@ int main(int argc, char** argv)
     // Quiet enough that the test is not heard, while the voices are still mixed.
     Audio::SetBusVolume(AudioBus::Master, 1.0e-4f);
 
-    CheckAdpcm();
+    CheckQoa();
     CheckVoices();
     CheckStreams();
     CheckScripts();
