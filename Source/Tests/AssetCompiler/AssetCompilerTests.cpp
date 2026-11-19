@@ -6,6 +6,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 #define ASSET_COMPILER_API
@@ -220,33 +221,69 @@ static void TestRegistry()
     assert(std::string(AssetCompiler_GetLastError()).find("depends on itself") != std::string::npos);
 }
 
-// Packs a cooked folder, and reads it back the way a Dist build does.
+// Packs a cooked folder, and reads it back the way a Dist build does: a small file, one
+// that compresses across several blocks and one of random bytes, whose blocks are stored
+// as they are.
 static void TestPackage()
 {
     const std::filesystem::path root = Directory / "Package";
     const std::filesystem::path package = Directory / "Assets.pak";
 
-    assert(AssetCompiler_WriteScript((root / "Game/A.script").string().c_str(), "Game/A.lua", "return 1", 8, nullptr) == 1);
-    assert(AssetCompiler_WriteScript((root / "Rocket/B.script").string().c_str(), "Rocket/B.lua", "return 22", 9, nullptr) == 1);
+    std::string text;
+    std::string noise;
 
-    const char* paths[] = { "Game/A.script", "Rocket/B.script" };
-    assert(AssetCompiler_WriteRegistry(root.string().c_str(), paths, 2) == 1);
+    while (text.size() < AssetPackageIndex::BlockSize * 3)
+    {
+        text += "return { value = " + std::to_string(text.size()) + " }\n";
+    }
+
+    for (u64 state = 1; noise.size() < AssetPackageIndex::BlockSize * 2 + 100;)
+    {
+        state = state * 6364136223846793005ull + 1442695040888963407ull;
+        noise += static_cast<char>(state >> 56);
+    }
+
+    assert(AssetCompiler_WriteScript((root / "Game/A.script").string().c_str(), "Game/A.lua", "return 1", 8, nullptr) == 1);
+    assert(AssetCompiler_WriteScript((root / "Game/Text.script").string().c_str(), "Game/Text.lua", text.c_str(), text.size(), nullptr) == 1);
+    assert(AssetCompiler_WriteScript((root / "Rocket/Noise.script").string().c_str(), "Rocket/Noise.lua", noise.data(), noise.size(), nullptr) == 1);
+
+    const char* paths[] = { "Game/A.script", "Game/Text.script", "Rocket/Noise.script" };
+    assert(AssetCompiler_WriteRegistry(root.string().c_str(), paths, 3) == 1);
     assert(AssetCompiler_WritePackage(root.string().c_str(), package.string().c_str()) == 1);
     assert(AssetCompiler_WritePackage(root.string().c_str(), package.string().c_str()) == 2);
 
     PackageAssetSource source(package);
     AssetRegistry registry;
-    assert(source.ReadRegistry(registry) && registry.records.size() == 2);
+    assert(source.ReadRegistry(registry) && registry.records.size() == 3);
+
+    u64 loose_size = 0;
 
     for (const AssetRecord& record : registry.records)
     {
         std::vector<u8> loose;
-        assert(TryLoadFile(root / record.path, loose));
+        assert(TryLoadFile(root / record.path, loose) && source.GetSize(record) == loose.size());
+        loose_size += loose.size();
 
-        std::vector<u8> packed(loose.size() - 1);
-        assert(source.GetSize(record) == loose.size() && source.Read(record, 1, packed.data(), packed.size()));
-        assert(std::equal(packed.begin(), packed.end(), loose.begin() + 1));
+        // The whole file, a range from inside its first block, one across the edge of two
+        // blocks and its last byte.
+        const u64 edge = std::min<u64>(AssetPackageIndex::BlockSize - 3, loose.size() - 7);
+        const std::pair<u64, u64> ranges[] = { { 0, loose.size() }, { 1, loose.size() - 1 }, { edge, 7 }, { loose.size() - 1, 1 } };
+
+        for (const auto [offset, size] : ranges)
+        {
+            std::vector<u8> packed(size);
+            assert(source.Read(record, offset, packed.data(), packed.size()));
+            assert(std::equal(packed.begin(), packed.end(), loose.begin() + offset));
+        }
+
+        assert(!source.Read(record, loose.size(), loose.data(), 1));
     }
+
+    assert(std::filesystem::file_size(package) < loose_size);
+
+    // A package cut short does not hold the blocks its index lists.
+    std::filesystem::resize_file(package, std::filesystem::file_size(package) - 1);
+    assert(!PackageAssetSource(package).ReadRegistry(registry));
 
     // A file cooked again after the manifest is not packed as it was listed.
     assert(AssetCompiler_WriteScript((root / "Game/A.script").string().c_str(), "Game/A.lua", "return 100", 10, nullptr) == 1);

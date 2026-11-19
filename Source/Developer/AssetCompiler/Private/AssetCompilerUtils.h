@@ -41,7 +41,7 @@ namespace AssetCompiler
     // runtime would meet as the wrong asset or a load that never finishes.
     SaveResult SaveRegistry(const std::filesystem::path& directory, std::span<const std::string> paths, std::string& error);
 
-    // Packs Assets.manifest and the cooked files it lists into one file, which
-    // PackageAssetSource reads.
+    // Packs Assets.manifest and the cooked files it lists into one file, compressed in
+    // blocks as AssetPackageIndex lays them out, which PackageAssetSource reads.
     SaveResult SavePackage(const std::filesystem::path& directory, const std::filesystem::path& package, std::string& error);
 }

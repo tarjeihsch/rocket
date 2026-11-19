@@ -82,6 +82,36 @@ struct AssetRegistry
     }
 };
 
+// What Assets.pak holds before its blocks. Each file of the registry is stored in its
+// order as blocks of BlockSize, the last one shorter, which are compressed one by one so
+// a read of a range decompresses only the blocks it touches. A block that compression
+// does not shrink is stored as it is, which its stored size equal to its own tells.
+struct AssetPackageIndex
+{
+    static constexpr u32 Magic = 0x4B434150u;
+    static constexpr u32 Version = 1;
+    static constexpr u64 BlockSize = 64 * 1024;
+
+    AssetRegistry registry;
+    std::vector<u32> block_sizes;
+
+    friend Archive& operator<<(Archive& archive, AssetPackageIndex& index)
+    {
+        u32 magic = Magic;
+        u32 version = Version;
+        archive << magic << version;
+
+        if (archive.IsLoading() && (magic != Magic || version != Version))
+        {
+            archive.SetError();
+            return archive;
+        }
+
+        archive << index.registry << index.block_sizes;
+        return archive;
+    }
+};
+
 // The payload of a cooked asset, which follows its header. A trivially copyable type is
 // the payload itself, after the size it is checked against. Its size comes first, the way
 // a component set in a level image is guarded, so a payload cooked against another layout
@@ -145,8 +175,8 @@ private:
     std::filesystem::path root;
 };
 
-// The cooked folder packed into one file, as a Dist build ships it: the size of
-// Assets.manifest, the manifest, and the files it lists in its order.
+// The cooked folder packed into one file, as a Dist build ships it: the size of its
+// AssetPackageIndex, the index, and the blocks of the files it lists.
 class PackageAssetSource final : public IAssetSource
 {
 public:
@@ -159,7 +189,10 @@ public:
 
 private:
     std::filesystem::path path;
-    std::unordered_map<AssetId, u64> offsets;
+
+    // Where each block starts in the file, and one past the last, and the first block of each file.
+    std::vector<u64> block_offsets;
+    std::unordered_map<AssetId, u64> first_blocks;
 };
 
 // Names an asset without keeping it loaded. It is a plain ID, so it can live in

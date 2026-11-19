@@ -46,6 +46,7 @@ target_link_libraries(Asset
     PRIVATE
         Rocket::Graphics
         Rocket::Audio
+        zstd
 )
 
 set_target_properties(Asset PROPERTIES POSITION_INDEPENDENT_CODE ON)

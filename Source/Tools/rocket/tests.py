@@ -152,14 +152,17 @@ class DriverTests(unittest.TestCase):
         self.assertTrue((self.output / "Game/Alpha.script").is_file())
         self.assertTrue((self.output / "Rocket/Alpha.script").is_file())
 
-    def test_package_is_the_manifest_then_its_files(self) -> None:
+    def test_package_indexes_the_manifest_before_its_blocks(self) -> None:
         package = self.output.with_name("Assets.pak")
 
         self.assertTrue(self.cook(package)[0])
 
+        # The size of the index, its magic and version, then the manifest it holds.
         manifest = (self.output / "Assets.manifest").read_bytes()
-        files = b"".join((self.output / path).read_bytes() for path in ("Game/Alpha.script", "Game/Beta.script"))
-        self.assertEqual(package.read_bytes(), struct.pack("<Q", len(manifest)) + manifest + files)
+        data = package.read_bytes()
+        self.assertEqual(data[8:16], struct.pack("<II", 0x4B434150, 1))
+        self.assertEqual(data[16:16 + len(manifest)], manifest)
+        self.assertGreater(len(data), 8 + struct.unpack_from("<Q", data)[0])
 
     def test_mount_named_twice_fails(self) -> None:
         from .__main__ import main

@@ -1,11 +1,15 @@
 #include "AssetTypes.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <span>
 #include <utility>
 #include <vector>
 
 #include <Archive.h>
 #include <Log.h>
+#include <zstd.h>
 
 static constexpr const char* RegistryFile = "Assets.manifest";
 
@@ -35,8 +39,10 @@ static bool ReadFile(const std::filesystem::path& path, u64 offset, void* destin
     return read;
 }
 
-// Reads the manifest that is the size bytes of the file from the offset.
-static bool ReadRegistryFile(const std::filesystem::path& path, u64 offset, u64 size, AssetRegistry& registry)
+// Reads what an Archive wrote into the size bytes of the file from the offset, such as
+// the manifest.
+template<typename T>
+static bool ReadArchiveFile(const std::filesystem::path& path, u64 offset, u64 size, T& value)
 {
     std::vector<u8> data(size);
 
@@ -47,7 +53,7 @@ static bool ReadRegistryFile(const std::filesystem::path& path, u64 offset, u64 
     }
 
     MemoryReader reader(data);
-    reader << registry;
+    reader << value;
 
     if (reader.IsError())
     {
@@ -71,7 +77,7 @@ bool LooseAssetSource::ReadRegistry(AssetRegistry& registry)
     std::error_code error;
     const u64 size = std::filesystem::file_size(path, error);
 
-    return ReadRegistryFile(path, 0, error ? 0 : size, registry);
+    return ReadArchiveFile(path, 0, error ? 0 : size, registry);
 }
 
 u64 LooseAssetSource::GetSize(const AssetRecord& record)
@@ -101,27 +107,45 @@ bool PackageAssetSource::ReadRegistry(AssetRegistry& registry)
 {
     std::error_code error;
     const u64 file_size = std::filesystem::file_size(path, error);
-    u64 manifest_size = 0;
+    u64 index_size = 0;
 
     // A size past the end of the file was not written by the cooker, so it is not allocated.
-    if (error || !ReadFile(path, 0, &manifest_size, sizeof(manifest_size)) || manifest_size > file_size - sizeof(manifest_size))
+    if (error || !ReadFile(path, 0, &index_size, sizeof(index_size)) || index_size > file_size - sizeof(index_size))
     {
         Log::Error("[Asset] %s cannot be read\n", path.string().c_str());
         return false;
     }
 
-    if (!ReadRegistryFile(path, sizeof(manifest_size), manifest_size, registry))
+    AssetPackageIndex index;
+
+    if (!ReadArchiveFile(path, sizeof(index_size), index_size, index))
     {
         return false;
     }
 
-    u64 offset = sizeof(manifest_size) + manifest_size;
+    // The blocks follow the index, those of each file in the order of the registry.
+    block_offsets.assign(1, sizeof(index_size) + index_size);
 
-    for (const AssetRecord& record : registry.records)
+    for (const u32 block_size : index.block_sizes)
     {
-        offsets[record.id] = offset;
-        offset += record.size;
+        block_offsets.push_back(block_offsets.back() + block_size);
     }
+
+    u64 block_count = 0;
+
+    for (const AssetRecord& record : index.registry.records)
+    {
+        first_blocks[record.id] = block_count;
+        block_count += (record.size + AssetPackageIndex::BlockSize - 1) / AssetPackageIndex::BlockSize;
+    }
+
+    if (block_count != index.block_sizes.size() || block_offsets.back() > file_size)
+    {
+        Log::Error("[Asset] %s does not hold the blocks its index lists\n", path.string().c_str());
+        return false;
+    }
+
+    registry = std::move(index.registry);
 
     return true;
 }
@@ -133,7 +157,66 @@ u64 PackageAssetSource::GetSize(const AssetRecord& record)
 
 bool PackageAssetSource::Read(const AssetRecord& record, u64 offset, void* destination, u64 size)
 {
-    return ReadFile(path, offsets.at(record.id) + offset, destination, size);
+    if (offset + size > record.size)
+    {
+        return false;
+    }
+
+    if (size == 0)
+    {
+        return true;
+    }
+
+    constexpr u64 BlockSize = AssetPackageIndex::BlockSize;
+    const u64 base = first_blocks.at(record.id);
+    const u64 first = offset / BlockSize;
+    const u64 last = (offset + size - 1) / BlockSize;
+
+    // The blocks of the range lie one after another, so one read takes them all.
+    const u64 start = block_offsets[base + first];
+    std::vector<u8> stored(block_offsets[base + last + 1] - start);
+
+    if (!ReadFile(path, start, stored.data(), stored.size()))
+    {
+        return false;
+    }
+
+    std::vector<u8> scratch;
+
+    for (u64 index = first; index <= last; ++index)
+    {
+        const u64 block_start = index * BlockSize;
+        const u64 block_size = (std::min)(BlockSize, record.size - block_start);
+        const std::span<const u8> block(stored.data() + (block_offsets[base + index] - start), block_offsets[base + index + 1] - block_offsets[base + index]);
+
+        // The part of the block the range takes, and where it goes.
+        const u64 from = (std::max)(offset, block_start) - block_start;
+        const u64 to = (std::min)(offset + size, block_start + block_size) - block_start;
+        u8* target = static_cast<u8*>(destination) + (block_start + from - offset);
+
+        if (block.size() == block_size)
+        {
+            std::memcpy(target, block.data() + from, to - from);
+            continue;
+        }
+
+        // A block the range takes whole decompresses straight into the destination.
+        const bool whole = from == 0 && to == block_size;
+        scratch.resize(whole ? 0 : block_size);
+        u8* output = whole ? target : scratch.data();
+
+        if (ZSTD_decompress(output, block_size, block.data(), block.size()) != block_size)
+        {
+            return false;
+        }
+
+        if (!whole)
+        {
+            std::memcpy(target, scratch.data() + from, to - from);
+        }
+    }
+
+    return true;
 }
 
 std::filesystem::path PackageAssetSource::GetWatchDirectory() const

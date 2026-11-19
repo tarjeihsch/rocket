@@ -5,9 +5,14 @@
 #include <unordered_map>
 
 #include <Hash.h>
+#include <zstd.h>
 
 namespace AssetCompiler
 {
+    // A package is cooked once and read often, and zstd decompresses as fast at any level,
+    // so it takes the ratio of a high one.
+    static constexpr int PackageCompressionLevel = 19;
+
     enum class VisitState : u8
     {
         Unvisited,
@@ -156,9 +161,9 @@ namespace AssetCompiler
             return SaveResult::Failed;
         }
 
-        AssetRegistry registry;
+        AssetPackageIndex index;
         MemoryReader reader(manifest);
-        reader << registry;
+        reader << index.registry;
 
         if (reader.IsError())
         {
@@ -166,15 +171,10 @@ namespace AssetCompiler
             return SaveResult::Failed;
         }
 
-        // The size of the manifest leads it, and the cooked files follow it in its order,
-        // so the offset of a file is where the sizes of those before it end.
-        std::vector<u8> data;
-        MemoryWriter writer(data);
-        u64 manifest_size = manifest.size();
-        writer << manifest_size;
-        writer.Serialize(manifest.data(), manifest.size());
+        std::vector<u8> blocks;
+        std::vector<u8> compressed(ZSTD_compressBound(AssetPackageIndex::BlockSize));
 
-        for (const AssetRecord& record : registry.records)
+        for (const AssetRecord& record : index.registry.records)
         {
             std::vector<u8> file;
 
@@ -184,8 +184,35 @@ namespace AssetCompiler
                 return SaveResult::Failed;
             }
 
-            writer.Serialize(file.data(), file.size());
+            for (u64 offset = 0; offset < file.size(); offset += AssetPackageIndex::BlockSize)
+            {
+                const u64 size = (std::min)(AssetPackageIndex::BlockSize, file.size() - offset);
+                const size_t compressed_size = ZSTD_compress(compressed.data(), compressed.size(), file.data() + offset, size, PackageCompressionLevel);
+
+                if (ZSTD_isError(compressed_size))
+                {
+                    error = std::format("failed to compress {}: {}", record.path, ZSTD_getErrorName(compressed_size));
+                    return SaveResult::Failed;
+                }
+
+                // A block that compression does not shrink is stored as it is.
+                const std::span<const u8> block = compressed_size < size ? std::span<const u8>(compressed.data(), compressed_size) : std::span<const u8>(file.data() + offset, size);
+                blocks.insert(blocks.end(), block.begin(), block.end());
+                index.block_sizes.push_back(static_cast<u32>(block.size()));
+            }
         }
+
+        std::vector<u8> index_data;
+        MemoryWriter index_writer(index_data);
+        index_writer << index;
+
+        // The size of the index leads it, so a reader reads the index before the blocks.
+        std::vector<u8> data;
+        MemoryWriter writer(data);
+        u64 index_size = index_data.size();
+        writer << index_size;
+        writer.Serialize(index_data.data(), index_data.size());
+        writer.Serialize(blocks.data(), blocks.size());
 
         const SaveResult result = SaveFileAtomic(package, data);
 

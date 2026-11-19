@@ -107,7 +107,7 @@ configure_package_config_file(
     INSTALL_DESTINATION cmake
 )
 
-install(TARGETS ${ROCKET_EXPORT_LIBS} glfw luajit
+install(TARGETS ${ROCKET_EXPORT_LIBS} glfw luajit zstd
     EXPORT RocketTargets
     ARCHIVE DESTINATION lib/$<CONFIG>
     LIBRARY DESTINATION lib/$<CONFIG>

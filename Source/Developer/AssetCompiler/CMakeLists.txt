@@ -43,4 +43,5 @@ target_link_libraries(RocketAssetCompiler
         Rocket::Audio
         Rocket::VM
         Rocket::ECS
+        zstd
 )
