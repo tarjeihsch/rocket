@@ -837,6 +837,11 @@ void ReleaseRetainedAssets()
 
 extern "C"
 {
+    ASSET_API void Asset_MountCooked(bool package)
+    {
+        AssetManager::Get().MountCooked(package);
+    }
+
     ASSET_API uint64_t Asset_Find(const char* path)
     {
         return AssetManager::Get().FindId(path);

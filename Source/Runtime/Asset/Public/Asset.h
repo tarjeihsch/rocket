@@ -341,8 +341,8 @@ struct AssetFuture
     }
 };
 
-// Marks a function of the C bridge as exported from the executable, so that the FFI of
-// a script finds it by name in ffi.C.
+// Marks a function of the C bridge as exported from the program or library that holds it,
+// so that the FFI of a script finds it by name in ffi.C, or a host of the game library calls it.
 #ifndef ASSET_API
 #if defined(_WIN32)
 #define ASSET_API __declspec(dllexport)
@@ -358,6 +358,10 @@ struct AssetFuture
 // wait for one.
 extern "C"
 {
+    // AssetManager::MountCooked, for the program, which reaches it through Game.dll when the
+    // game is a shared library.
+    ASSET_API void Asset_MountCooked(bool package);
+
     // 0 (InvalidAssetId) when the manifest does not list the path.
     ASSET_API uint64_t Asset_Find(const char* path);
 
