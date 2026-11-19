@@ -13,6 +13,16 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug"
       }
+    },
+    {
+      "name": "tests-config",
+      "displayName": "Tests Configure",
+      "description": "Configures the project with the tests inside the build-tests directory",
+      "inherits": "debug-config",
+      "binaryDir": "${sourceDir}/build-tests",
+      "cacheVariables": {
+        "ROCKET_BUILD_TESTS": true
+      }
     }
   ],
   "buildPresets": [
@@ -26,9 +36,9 @@
     {
       "name": "tests-build",
       "displayName": "Tests Build",
-      "description": "Builds the tests using the Tests configuration",
-      "configurePreset": "debug-config",
-      "configuration": "Tests",
+      "description": "Builds the tests using the Debug configuration",
+      "configurePreset": "tests-config",
+      "configuration": "Debug",
       "targets": ["Tests"]
     }
   ]

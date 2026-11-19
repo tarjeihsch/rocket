@@ -24,10 +24,9 @@ set(LUAJIT_LIB_FILES
 set(LUAJIT_LIB_PATHS ${LUAJIT_LIB_FILES})
 list(TRANSFORM LUAJIT_LIB_PATHS PREPEND ${LUAJIT_SRC}/)
 
-# Debug and Tests build LuaJIT optimized too, so the /Od and /RTC1 checks that conflict
-# with /O2 are not used.
+# Debug builds LuaJIT optimized too, so the /Od and /RTC1 checks that conflict with /O2
+# are not used.
 set(CMAKE_C_FLAGS_DEBUG "/Zi /O2")
-set(CMAKE_C_FLAGS_TESTS "${CMAKE_C_FLAGS_DEBUG}")
 add_compile_definitions(_CRT_SECURE_NO_DEPRECATE)
 
 file(WRITE ${LUAJIT_GEN}/luajit_relver.txt "${LUAJIT_RELVER}\n")
