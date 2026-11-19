@@ -304,7 +304,7 @@ class CompilationContext:
         self.unchanged: dict[str, bool] = {}
         self.diagnostics: list[Diagnostic] = []
         self.tool_duration = 0.0
-        self._rules = driver.rules
+        self._rules = driver.rules[task.mount]
         self._cache = cache
         self._compiler = compiler
         self._outputs = frozenset(outputs)
@@ -408,9 +408,10 @@ class TerminalSink:
 
 
 class Driver:
-    def __init__(self, source: Path, output: Path, cache: Path, target: Target, schema: Path | None = None, jobs: int = os.cpu_count() or 1) -> None:
-        self.source = source.resolve()
+    def __init__(self, mounts: Mapping[str, Path], output: Path, cache: Path, target: Target, schema: Path | None = None, jobs: int = os.cpu_count() or 1, package: Path | None = None) -> None:
+        self.mounts = {name: root.resolve() for name, root in mounts.items()}
         self.output = output.resolve()
+        self.package = package.resolve() if package else None
         self.cache_directory = cache.resolve()
         self.target = target
         self.schema_path = schema.resolve() if schema else None
@@ -429,10 +430,10 @@ class Driver:
             diagnostics = list(cache.warnings)
 
             try:
-                self.rules = load_rules(self.source, {compiler.section for compiler in self.compilers if compiler.section})
+                self.rules = {name: load_rules(root, {compiler.section for compiler in self.compilers if compiler.section}) for name, root in self.mounts.items()}
                 self.schema = native.load_schema(self.schema_path) if self.schema_path else None
             except CompilationError as exception:
-                self.rules = Rules(None, (), ())
+                self.rules = {name: Rules(None, (), ()) for name in self.mounts}
                 diagnostics.extend(exception.diagnostics)
 
             self.plan, tasks = self._plan(diagnostics)
@@ -452,6 +453,9 @@ class Driver:
             if valid:
                 try:
                     native.write_registry(self.output, sorted(path for path in self.plan.outputs if (self.output / path).is_file()))
+
+                    if self.package:
+                        native.write_package(self.output, self.package)
                 except native.NativeError as exception:
                     self._emit(Diagnostic(Severity.ERROR, "CK5002", str(exception), SourceLocation(self.output / "Assets.manifest")))
 
@@ -461,7 +465,7 @@ class Driver:
         return self.errors == 0 and all(record.status is not Status.FAILED for record in records)
 
     def watch(self, force: bool = False) -> None:
-        watcher = native.DirectoryWatch(self.source)
+        watchers = [native.DirectoryWatch(root) for root in self.mounts.values()]
         self.cook(force)
         changed_at: float | None = None
 
@@ -469,7 +473,7 @@ class Driver:
             while True:
                 time.sleep(0.05)
 
-                if watcher.poll():
+                if any(watcher.poll() for watcher in watchers):
                     changed_at = time.monotonic()
                 elif changed_at is not None and time.monotonic() - changed_at >= 0.1:
                     changed_at = None
@@ -491,30 +495,33 @@ class Driver:
         candidates = {}
         companions = tuple(suffix.lower() for compiler in self.compilers for suffix in compiler.companions)
 
-        for directory, directories, names in os.walk(self.source):
-            directories[:] = sorted(name for name in directories if not name.startswith("."))
+        # A mount names the paths cooked from its root, so Game/Scripts/Main.lua is
+        # cooked to Game/Scripts/Main.script, and no two mounts cook the same path.
+        for mount, root in self.mounts.items():
+            for directory, directories, names in os.walk(root):
+                directories[:] = sorted(name for name in directories if not name.startswith("."))
 
-            for name in sorted(names):
-                path = Path(directory, name)
+                for name in sorted(names):
+                    path = Path(directory, name)
 
-                if name.startswith(".") or name == RULES_FILE or name.endswith(_IGNORED_SUFFIXES):
-                    continue
+                    if name.startswith(".") or name == RULES_FILE or name.endswith(_IGNORED_SUFFIXES):
+                        continue
 
-                if (found := self._match(name)) is None:
-                    if not name.lower().endswith(companions):
-                        diagnostics.append(Diagnostic(Severity.WARNING, "CK2002", "no compiler handles this file", SourceLocation(path)))
-                    continue
+                    if (found := self._match(name)) is None:
+                        if not name.lower().endswith(companions):
+                            diagnostics.append(Diagnostic(Severity.WARNING, "CK2002", "no compiler handles this file", SourceLocation(path)))
+                        continue
 
-                compiler, pattern = found
-                relative = PurePosixPath(path.relative_to(self.source).as_posix())
-                task = CompilationTask(path, relative, relative.as_posix()[:-len(pattern)])
+                    compiler, pattern = found
+                    relative = PurePosixPath(path.relative_to(root).as_posix())
+                    task = CompilationTask(path, mount, relative, f"{mount}/{relative}"[:-len(pattern)])
 
-                try:
-                    candidates[relative.as_posix()] = (compiler, task, tuple(compiler.outputs(task)))
-                except CompilationError as exception:
-                    diagnostics.extend(exception.diagnostics)
-                except Exception as exception:
-                    diagnostics.append(Diagnostic(Severity.ERROR, "CK9001", f"{type(exception).__name__}: {exception}", SourceLocation(path)))
+                    try:
+                        candidates[task.name] = (compiler, task, tuple(compiler.outputs(task)))
+                    except CompilationError as exception:
+                        diagnostics.extend(exception.diagnostics)
+                    except Exception as exception:
+                        diagnostics.append(Diagnostic(Severity.ERROR, "CK9001", f"{type(exception).__name__}: {exception}", SourceLocation(path)))
 
         claims = defaultdict(list)
 
@@ -552,7 +559,7 @@ class Driver:
         return CacheKey(
             source=cache.digest(task.source),
             dependencies={path: cache.digest(Path(path)) for path in (previous.key.dependencies if previous else {})},
-            settings=self.rules.fingerprint(task.relative, compiler.section),
+            settings=self.rules[task.mount].fingerprint(task.relative, compiler.section),
             compiler=f"{type(compiler).__name__}:{compiler.version}",
             formats={output.kind.type_name: native.asset_version(output.kind) for output in outputs},
             tools={name: compiler.find_tool(name).digest for name in compiler.tools},
@@ -628,10 +635,10 @@ class Driver:
         except Exception as exception:
             failure = (Diagnostic(Severity.ERROR, "CK9001", f"{type(exception).__name__}: {exception}", SourceLocation(task.source)),)
 
-        source = task.relative.as_posix()
+        root = self.mounts[task.mount]
         diagnostics = (*context.diagnostics, *failure)
-        relative_detail = Path(detail).relative_to(self.source).as_posix() if detail and Path(detail).is_relative_to(self.source) else detail
-        common = (source, type(compiler).__name__)
+        relative_detail = Path(detail).relative_to(root).as_posix() if detail and Path(detail).is_relative_to(root) else detail
+        common = (task.name, type(compiler).__name__)
         timing = (relative_detail, time.perf_counter() - started, context.tool_duration)
 
         if failure:
@@ -646,7 +653,8 @@ class Driver:
 
     def _report(self, records: Sequence[TaskRecord], duration: float) -> None:
         owners = {output.path: record for record in records for output in record.outputs}
-        pending = [output.path for record in records if any(PurePosixPath(record.source).full_match(root) for root in self.rules.roots) for output in record.outputs]
+        roots = [f"{mount}/{root}" for mount, rules in self.rules.items() for root in rules.roots]
+        pending = [output.path for record in records if any(PurePosixPath(record.source).full_match(root) for root in roots) for output in record.outputs]
         reached: set[str] = set()
 
         while pending:
@@ -663,7 +671,7 @@ class Driver:
             "duration": round(duration, 3),
             "counts": {status.name.lower(): sum(record.status is status for record in records) for status in Status},
             "tasks": tasks,
-            "unreferenced": sorted(path for path in owners if path not in reached) if self.rules.roots else [],
+            "unreferenced": sorted(path for path in owners if path not in reached) if roots else [],
         }
 
         write_atomic(self.cache_directory / REPORT_FILE, json.dumps(report, indent=2))
@@ -675,12 +683,22 @@ class _Plan:
     outputs: Mapping[str, tuple[AssetKind, str]]
 
 
+def _mount(value: str) -> tuple[str, Path]:
+    name, separator, root = value.partition("=")
+
+    if not name or not separator or not root:
+        raise argparse.ArgumentTypeError(f"{value} is not NAME=PATH")
+
+    return name, Path(root)
+
+
 class AssetCompilationTool(Tool):
-    """Compiles every authored asset under a source root into the cooked folder."""
+    """Compiles every authored asset under the source roots it mounts into the cooked folder."""
 
     def configure(self, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("--source", type=Path, required=True, help="source root")
+        parser.add_argument("--mount", action="append", type=_mount, required=True, help="source root mounted as NAME=PATH, repeatable")
         parser.add_argument("--output", type=Path, required=True, help="cooked root")
+        parser.add_argument("--package", type=Path, help="package file the cooked root is packed into")
         parser.add_argument("--cache", type=Path, required=True, help="cache and report directory")
         parser.add_argument("--target", choices=sorted(TARGETS), default=DEFAULT_TARGET)
         parser.add_argument("--schema", type=Path, help="component schema the game exported, which levels are compiled against")
@@ -690,7 +708,12 @@ class AssetCompilationTool(Tool):
         parser.add_argument("--watch", action="store_true", help="after compiling, recompile the sources that change until stopped")
 
     def run(self, arguments: argparse.Namespace) -> int:
-        driver = Driver(arguments.source, arguments.output, arguments.cache, TARGETS[arguments.target], arguments.schema, arguments.jobs)
+        mounts = dict(arguments.mount)
+
+        if len(mounts) != len(arguments.mount):
+            raise error("CK9001", "a mount name is given twice")
+
+        driver = Driver(mounts, arguments.output, arguments.cache, TARGETS[arguments.target], arguments.schema, arguments.jobs, arguments.package)
 
         if arguments.watch:
             driver.watch(arguments.force)

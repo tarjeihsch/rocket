@@ -31,6 +31,7 @@ ASSET_COMPILER_API uint32_t AssetCompiler_WriteAudioClip(const char* path, const
 ASSET_COMPILER_API uint32_t AssetCompiler_WriteScript(const char* path, const char* name, const char* source, uint64_t source_size, const AssetCompilerLinks* links);
 ASSET_COMPILER_API uint32_t AssetCompiler_WriteLevel(const char* path, uint32_t max_actors, uint32_t actor_count, const AssetCompilerLevelComponent* components, uint32_t component_count, const AssetCompilerLinks* links);
 ASSET_COMPILER_API uint32_t AssetCompiler_WriteRegistry(const char* directory, const char* const* paths, uint32_t path_count);
+ASSET_COMPILER_API uint32_t AssetCompiler_WritePackage(const char* directory, const char* package);
 
 // A schema stays valid until AssetCompiler_FreeSchema, and so do the strings it hands
 // out. The getters return false, or null, past the last element.

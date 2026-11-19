@@ -1,6 +1,7 @@
 // The asserts are the test, so they must not compile away in a release build.
 #undef NDEBUG
 
+#include <algorithm>
 #include <assert.h>
 #include <cstring>
 #include <filesystem>
@@ -219,6 +220,39 @@ static void TestRegistry()
     assert(std::string(AssetCompiler_GetLastError()).find("depends on itself") != std::string::npos);
 }
 
+// Packs a cooked folder, and reads it back the way a Dist build does.
+static void TestPackage()
+{
+    const std::filesystem::path root = Directory / "Package";
+    const std::filesystem::path package = Directory / "Assets.pak";
+
+    assert(AssetCompiler_WriteScript((root / "Game/A.script").string().c_str(), "Game/A.lua", "return 1", 8, nullptr) == 1);
+    assert(AssetCompiler_WriteScript((root / "Rocket/B.script").string().c_str(), "Rocket/B.lua", "return 22", 9, nullptr) == 1);
+
+    const char* paths[] = { "Game/A.script", "Rocket/B.script" };
+    assert(AssetCompiler_WriteRegistry(root.string().c_str(), paths, 2) == 1);
+    assert(AssetCompiler_WritePackage(root.string().c_str(), package.string().c_str()) == 1);
+    assert(AssetCompiler_WritePackage(root.string().c_str(), package.string().c_str()) == 2);
+
+    PackageAssetSource source(package);
+    AssetRegistry registry;
+    assert(source.ReadRegistry(registry) && registry.records.size() == 2);
+
+    for (const AssetRecord& record : registry.records)
+    {
+        std::vector<u8> loose;
+        assert(TryLoadFile(root / record.path, loose));
+
+        std::vector<u8> packed(loose.size() - 1);
+        assert(source.GetSize(record) == loose.size() && source.Read(record, 1, packed.data(), packed.size()));
+        assert(std::equal(packed.begin(), packed.end(), loose.begin() + 1));
+    }
+
+    // A file cooked again after the manifest is not packed as it was listed.
+    assert(AssetCompiler_WriteScript((root / "Game/A.script").string().c_str(), "Game/A.lua", "return 100", 10, nullptr) == 1);
+    assert(AssetCompiler_WritePackage(root.string().c_str(), package.string().c_str()) == 0);
+}
+
 static void TestSchema()
 {
     Schema schema;
@@ -283,6 +317,7 @@ int main()
     TestWriters();
     TestValidation();
     TestRegistry();
+    TestPackage();
     TestSchema();
 
     std::filesystem::remove_all(Directory);

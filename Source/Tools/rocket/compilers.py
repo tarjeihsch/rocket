@@ -60,7 +60,7 @@ class ScriptCompilationTool(AssetCompiler):
             raise error("CK2001", f"the script is not valid UTF-8: {exception}", SourceLocation(task.source)) from exception
 
         builder = context.begin(self.outputs(task)[0])
-        builder.write(native.write_script, str(task.relative), source)
+        builder.write(native.write_script, task.name, source)
 
 
 _COLOR_SPACES = {"linear": ColorSpace.LINEAR, "srgb": ColorSpace.SRGB}

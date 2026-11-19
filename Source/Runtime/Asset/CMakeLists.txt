@@ -50,4 +50,4 @@ target_link_libraries(Asset
 
 set_target_properties(Asset PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-target_compile_definitions(Asset PRIVATE ASSET_DIR="Assets/")
+target_compile_definitions(Asset PRIVATE ASSET_DIR="Assets/" ASSET_PACKAGE="Assets.pak")

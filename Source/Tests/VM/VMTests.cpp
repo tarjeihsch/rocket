@@ -135,37 +135,37 @@ static void CheckCall()
 static void CheckRunScript()
 {
     g_reports.clear();
-    assert(VM::RunScript(FindScript("Scripts/Main.script")));
+    assert(VM::RunScript(FindScript("Game/Scripts/Main.script")));
     assert(g_reports == "7,");
 
     // A script that does not compile does not load.
-    assert(!VM::RunScript(FindScript("Scripts/Broken.script")));
+    assert(!VM::RunScript(FindScript("Game/Scripts/Broken.script")));
 
     // One that compiles and fails when it runs does load.
-    assert(!VM::RunScript(FindScript("Scripts/Fail.script")));
-    assert(AssetManager::Get().Get(FindScript("Scripts/Fail.script")).IsValid());
+    assert(!VM::RunScript(FindScript("Game/Scripts/Fail.script")));
+    assert(AssetManager::Get().Get(FindScript("Game/Scripts/Fail.script")).IsValid());
 
     // A script the manifest does not list is no asset.
-    assert(!FindScript("Scripts/Missing.script").IsValid());
-    assert(!VM::RunScript(FindScript("Scripts/Missing.script")));
+    assert(!FindScript("Game/Scripts/Missing.script").IsValid());
+    assert(!VM::RunScript(FindScript("Game/Scripts/Missing.script")));
 }
 
 static void CheckRequire()
 {
-    // A module is the script at its name, with the dots of a nested name as folders,
-    // and it runs once.
+    // A module is the script at its name under the Scripts of the mount its name starts
+    // with, with the dots of a nested name as folders, and it runs once.
     g_reports.clear();
     assert(VM::RunString(R"(
-        local lib = require('Lib')
+        local lib = require('Game.Lib')
         assert(lib.value == 7)
-        assert(require('Lib') == lib)
-        assert(require('Nested.Util').name == 'util')
+        assert(require('Game.Lib') == lib)
+        assert(require('Game.Nested.Util').name == 'util')
         require('ffi').C.VM_RunCommand('vm_report ' .. lib.value)
     )", "=require"));
     assert(g_reports == "7,");
 
-    assert(!VM::RunString("require('NoSuchModule')", "=missing"));
-    assert(!VM::RunString("require('Broken')", "=broken"));
+    assert(!VM::RunString("require('Game.NoSuchModule')", "=missing"));
+    assert(!VM::RunString("require('Game.Broken')", "=broken"));
 
     // The searchers that look for files and libraries are gone.
     assert(VM::RunString("assert(#package.loaders == 2)", "=loaders"));
@@ -300,8 +300,8 @@ static void CheckUpdate()
 
     // The Update of a script is the script's, and the globals of the VM have none of it. It
     // is logged once as well, and not called again.
-    WriteScript("Scripts/Update.script", "function Update(dt) error('script update boom') end");
-    assert(VM::RunScript(FindScript("Scripts/Update.script")));
+    WriteScript("Game/Scripts/Update.script", "function Update(dt) error('script update boom') end");
+    assert(VM::RunScript(FindScript("Game/Scripts/Update.script")));
     assert(VM::RunString("assert(Update == nil)", "=none"));
 
     for (int frame = 0; frame < 3; ++frame)
@@ -313,12 +313,12 @@ static void CheckUpdate()
 
     // The script being cooked again, with the error fixed, calls its Update again.
     g_reports.clear();
-    WriteScript("Scripts/Update.script", "function Update(dt) require('ffi').C.VM_RunCommand('vm_report recovered') end");
+    WriteScript("Game/Scripts/Update.script", "function Update(dt) require('ffi').C.VM_RunCommand('vm_report recovered') end");
     assert(RunFramesUntil([] { return g_reports.find("recovered,") != std::string::npos; }));
 
     // A script drops its Update by leaving it undefined.
     g_reports.clear();
-    WriteScript("Scripts/Update.script", "Update = nil require('ffi').C.VM_RunCommand('vm_report dropped')");
+    WriteScript("Game/Scripts/Update.script", "Update = nil require('ffi').C.VM_RunCommand('vm_report dropped')");
     assert(RunFramesUntil([] { return g_reports.find("dropped,") != std::string::npos; }));
 
     g_reports.clear();
@@ -330,21 +330,21 @@ static void CheckUpdate()
 // module keeps its table, and a version that does not compile changes nothing.
 static void CheckHotReload()
 {
-    const std::string script_source = "Held = require('ReloadLib') require('ffi').C.VM_RunCommand('vm_report script ' .. Held.value)";
+    const std::string script_source = "Held = require('Game.ReloadLib') require('ffi').C.VM_RunCommand('vm_report script ' .. Held.value)";
 
-    WriteScript("Scripts/Reload.script", script_source);
-    WriteScript("Scripts/ReloadLib.script", "return { value = 1, old = true }");
+    WriteScript("Game/Scripts/Reload.script", script_source);
+    WriteScript("Game/Scripts/ReloadLib.script", "return { value = 1, old = true }");
 
     g_reports.clear();
-    assert(VM::RunScript(FindScript("Scripts/Reload.script")));
+    assert(VM::RunScript(FindScript("Game/Scripts/Reload.script")));
     assert(g_reports == "script,1,");
 
     // Both are cooked again. The module reloads before the script runs, whichever the
     // asset manager reloads first.
     g_reports.clear();
-    WriteScript("Scripts/ReloadLib.script", "return { value = 2 }");
+    WriteScript("Game/Scripts/ReloadLib.script", "return { value = 2 }");
     // The table the script holds is the one of the module, and has its new fields.
-    WriteScript("Scripts/Reload.script", script_source + " require('ffi').C.VM_RunCommand('vm_report again ' .. tostring(Held == require('ReloadLib') and Held.value == 2 and Held.old == nil))");
+    WriteScript("Game/Scripts/Reload.script", script_source + " require('ffi').C.VM_RunCommand('vm_report again ' .. tostring(Held == require('Game.ReloadLib') and Held.value == 2 and Held.old == nil))");
 
     assert(RunFramesUntil([] { return g_reports.find("again,") != std::string::npos; }));
     assert(g_reports.find("script,2,") != std::string::npos);
@@ -352,13 +352,13 @@ static void CheckHotReload()
 
     // A script that does not compile is not loaded, and the version that runs stays.
     g_reports.clear();
-    WriteScript("Scripts/Reload.script", "x = = 1");
+    WriteScript("Game/Scripts/Reload.script", "x = = 1");
     RunFramesQuietly();
     assert(g_reports.empty());
     assert(g_log.find("Failed to reload") != std::string::npos);
 
     // Cooked right again, it runs again.
-    WriteScript("Scripts/Reload.script", "require('ffi').C.VM_RunCommand('vm_report fixed')");
+    WriteScript("Game/Scripts/Reload.script", "require('ffi').C.VM_RunCommand('vm_report fixed')");
     assert(RunFramesUntil([] { return g_reports.find("fixed,") != std::string::npos; }));
 }
 
@@ -367,9 +367,9 @@ static void CheckHotReload()
 // called by every frame after it.
 static void CheckEnvironments()
 {
-    assert(VM::RunScript(FindScript("Scripts/Failing.script")));
-    assert(VM::RunScript(FindScript("Scripts/First.script")));
-    assert(VM::RunScript(FindScript("Scripts/Second.script")));
+    assert(VM::RunScript(FindScript("Game/Scripts/Failing.script")));
+    assert(VM::RunScript(FindScript("Game/Scripts/First.script")));
+    assert(VM::RunScript(FindScript("Game/Scripts/Second.script")));
 
     // What a script defines is its, and the globals of the VM have none of it.
     assert(VM::RunString("assert(Runs == nil and Update == nil)", "=globals"));
@@ -383,7 +383,7 @@ static void CheckEnvironments()
     assert(CountLogged("failing boom") == 1);
 
     // A script that runs again keeps its globals.
-    assert(VM::RunScript(FindScript("Scripts/First.script")));
+    assert(VM::RunScript(FindScript("Game/Scripts/First.script")));
 
     g_reports.clear();
     TickScheduler::Run(0.1f);
@@ -391,7 +391,7 @@ static void CheckEnvironments()
 
     // One that is cooked again has the new Update, and the other has the old.
     g_reports.clear();
-    WriteScript("Scripts/Second.script", "function Update(dt) require('ffi').C.VM_RunCommand('vm_report newer') end");
+    WriteScript("Game/Scripts/Second.script", "function Update(dt) require('ffi').C.VM_RunCommand('vm_report newer') end");
     assert(RunFramesUntil([] { return g_reports.find("newer,") != std::string::npos; }));
 
     g_reports.clear();
@@ -405,15 +405,15 @@ static void CheckInit()
 {
     // Init is called once, after the chunk, and can define the Update. The Init that fails is logged.
     g_reports.clear();
-    assert(VM::RunScript(FindScript("Scripts/LifeA.script")));
+    assert(VM::RunScript(FindScript("Game/Scripts/LifeA.script")));
     assert(g_reports == "chunka,inita,");
 
-    assert(VM::RunScript(FindScript("Scripts/LifeFail.script")));
+    assert(VM::RunScript(FindScript("Game/Scripts/LifeFail.script")));
     assert(CountLogged("init boom") == 1);
 
     // A script that runs again is not initialized again.
     g_reports.clear();
-    assert(VM::RunScript(FindScript("Scripts/LifeA.script")));
+    assert(VM::RunScript(FindScript("Game/Scripts/LifeA.script")));
     assert(g_reports == "chunka,");
 
     // Init was called before the Update was read, so the Update it defined is called.
@@ -423,10 +423,10 @@ static void CheckInit()
 
     // A chunk that fails is not initialized.
     g_reports.clear();
-    assert(!VM::RunScript(FindScript("Scripts/LifeBroken.script")));
+    assert(!VM::RunScript(FindScript("Game/Scripts/LifeBroken.script")));
     assert(g_reports.empty());
 
-    assert(VM::RunScript(FindScript("Scripts/LifeB.script")));
+    assert(VM::RunScript(FindScript("Game/Scripts/LifeB.script")));
 }
 
 // The assets of the game from a script: found by path, loaded in the call or in the background, and
@@ -434,15 +434,15 @@ static void CheckInit()
 static void CheckAssets()
 {
     AssetManager& asset_manager = AssetManager::Get();
-    const AssetId plain = HashName("Scripts/Plain.script");
-    const AssetId background = HashName("Scripts/PlainAsync.script");
+    const AssetId plain = HashName("Game/Scripts/Plain.script");
+    const AssetId background = HashName("Game/Scripts/PlainAsync.script");
 
     assert(asset_manager.GetState(plain) == AssetState::Unloaded);
 
     assert(VM::RunString(R"(
-        plain = FindAsset('Scripts/Plain.script')
+        plain = FindAsset('Game/Scripts/Plain.script')
         assert(plain ~= nil)
-        assert(FindAsset('Scripts/NoSuch.script') == nil)
+        assert(FindAsset('Game/Scripts/NoSuch.script') == nil)
         assert(GetAssetState(plain) == AssetState.Unloaded)
         assert(GetAssetState(0x1234ULL) == AssetState.Missing)
         assert(LoadAsset(plain))
@@ -462,7 +462,7 @@ static void CheckAssets()
 
     // A load in the background is in progress when the call returns, and the script reads when it is done.
     assert(VM::RunString(R"(
-        background = FindAsset('Scripts/PlainAsync.script')
+        background = FindAsset('Game/Scripts/PlainAsync.script')
         LoadAssetAsync(background)
         RetainAsset(background)
         RetainAsset(background)
@@ -524,8 +524,8 @@ static void CheckLogQueue()
 // one that fails stops as an Update does.
 static void CheckPreUpdate()
 {
-    assert(VM::RunScript(FindScript("Scripts/Pre.script")));
-    assert(VM::RunScript(FindScript("Scripts/PreFail.script")));
+    assert(VM::RunScript(FindScript("Game/Scripts/Pre.script")));
+    assert(VM::RunScript(FindScript("Game/Scripts/PreFail.script")));
 
     g_reports.clear();
     TickScheduler::Run(0.1f);
@@ -584,54 +584,54 @@ int main(int argc, char** argv)
 
     s_asset_dir = CommandLine::GetProgramPath().parent_path() / "Assets";
 
-    WriteScript("Scripts/Main.script", "require('ffi').C.VM_RunCommand('vm_report ' .. require('Lib').value)");
-    WriteScript("Scripts/Lib.script", "return { value = 7 }");
-    WriteScript("Scripts/Nested/Util.script", "return { name = 'util' }");
-    WriteScript("Scripts/Broken.script", "x = = 1");
-    WriteScript("Scripts/Fail.script", "error('boom')");
-    WriteScript("Scripts/Update.script", "");
-    WriteScript("Scripts/Reload.script", "");
-    WriteScript("Scripts/ReloadLib.script", "");
-    WriteScript("Scripts/Failing.script", "function Update(dt) error('failing boom') end");
-    WriteScript("Scripts/First.script", "Runs = (Runs or 0) + 1 function Update(dt) require('ffi').C.VM_RunCommand('vm_report first' .. Runs) end");
-    WriteScript("Scripts/Second.script", "function Update(dt) require('ffi').C.VM_RunCommand('vm_report second') end");
-    WriteScript("Scripts/LifeA.script", R"(
+    WriteScript("Game/Scripts/Main.script", "require('ffi').C.VM_RunCommand('vm_report ' .. require('Game.Lib').value)");
+    WriteScript("Game/Scripts/Lib.script", "return { value = 7 }");
+    WriteScript("Game/Scripts/Nested/Util.script", "return { name = 'util' }");
+    WriteScript("Game/Scripts/Broken.script", "x = = 1");
+    WriteScript("Game/Scripts/Fail.script", "error('boom')");
+    WriteScript("Game/Scripts/Update.script", "");
+    WriteScript("Game/Scripts/Reload.script", "");
+    WriteScript("Game/Scripts/ReloadLib.script", "");
+    WriteScript("Game/Scripts/Failing.script", "function Update(dt) error('failing boom') end");
+    WriteScript("Game/Scripts/First.script", "Runs = (Runs or 0) + 1 function Update(dt) require('ffi').C.VM_RunCommand('vm_report first' .. Runs) end");
+    WriteScript("Game/Scripts/Second.script", "function Update(dt) require('ffi').C.VM_RunCommand('vm_report second') end");
+    WriteScript("Game/Scripts/LifeA.script", R"(
         local C = require('ffi').C
         C.VM_RunCommand('vm_report chunka')
         function Init() C.VM_RunCommand('vm_report inita') function Update(dt) C.VM_RunCommand('vm_report updatea') end end
         function Shutdown() C.VM_RunCommand('vm_report shutdowna') end
     )");
-    WriteScript("Scripts/Plain.script", "");
-    WriteScript("Scripts/PlainAsync.script", "");
-    WriteScript("Scripts/Pre.script", R"(
+    WriteScript("Game/Scripts/Plain.script", "");
+    WriteScript("Game/Scripts/PlainAsync.script", "");
+    WriteScript("Game/Scripts/Pre.script", R"(
         local C = require('ffi').C
         function PreUpdate(dt) C.VM_RunCommand('vm_report pre') end
         function Update(dt) C.VM_RunCommand('vm_report update') end
     )");
-    WriteScript("Scripts/PreFail.script", "function PreUpdate(dt) error('pre boom') end");
-    WriteScript("Scripts/LifeB.script", "function Shutdown() require('ffi').C.VM_RunCommand('vm_report shutdownb') end");
-    WriteScript("Scripts/LifeFail.script", "function Init() error('init boom') end function Shutdown() error('shutdown boom') end");
-    WriteScript("Scripts/LifeBroken.script", "error('chunk boom') function Init() require('ffi').C.VM_RunCommand('vm_report initbroken') end function Shutdown() require('ffi').C.VM_RunCommand('vm_report shutdownbroken') end");
+    WriteScript("Game/Scripts/PreFail.script", "function PreUpdate(dt) error('pre boom') end");
+    WriteScript("Game/Scripts/LifeB.script", "function Shutdown() require('ffi').C.VM_RunCommand('vm_report shutdownb') end");
+    WriteScript("Game/Scripts/LifeFail.script", "function Init() error('init boom') end function Shutdown() error('shutdown boom') end");
+    WriteScript("Game/Scripts/LifeBroken.script", "error('chunk boom') function Init() require('ffi').C.VM_RunCommand('vm_report initbroken') end function Shutdown() require('ffi').C.VM_RunCommand('vm_report shutdownbroken') end");
     WriteManifest({
-        "Scripts/Plain.script",
-        "Scripts/PlainAsync.script",
-        "Scripts/Pre.script",
-        "Scripts/PreFail.script",
-        "Scripts/LifeA.script",
-        "Scripts/LifeB.script",
-        "Scripts/LifeFail.script",
-        "Scripts/LifeBroken.script",
-        "Scripts/Main.script",
-        "Scripts/Lib.script",
-        "Scripts/Nested/Util.script",
-        "Scripts/Broken.script",
-        "Scripts/Fail.script",
-        "Scripts/Update.script",
-        "Scripts/Reload.script",
-        "Scripts/ReloadLib.script",
-        "Scripts/Failing.script",
-        "Scripts/First.script",
-        "Scripts/Second.script"
+        "Game/Scripts/Plain.script",
+        "Game/Scripts/PlainAsync.script",
+        "Game/Scripts/Pre.script",
+        "Game/Scripts/PreFail.script",
+        "Game/Scripts/LifeA.script",
+        "Game/Scripts/LifeB.script",
+        "Game/Scripts/LifeFail.script",
+        "Game/Scripts/LifeBroken.script",
+        "Game/Scripts/Main.script",
+        "Game/Scripts/Lib.script",
+        "Game/Scripts/Nested/Util.script",
+        "Game/Scripts/Broken.script",
+        "Game/Scripts/Fail.script",
+        "Game/Scripts/Update.script",
+        "Game/Scripts/Reload.script",
+        "Game/Scripts/ReloadLib.script",
+        "Game/Scripts/Failing.script",
+        "Game/Scripts/First.script",
+        "Game/Scripts/Second.script"
     });
 
     Log::SetSink(CaptureLog);

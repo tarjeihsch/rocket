@@ -36,7 +36,7 @@ struct Script
     static constexpr u32 AssetVersion = 1;
     static constexpr std::string_view AssetName = "Script";
 
-    // The path of the source the script was cooked from, such as Scripts/Main.lua.
+    // The path of the source the script was cooked from, such as Game/Scripts/Main.lua.
     // The errors of the script name it.
     std::string name;
 

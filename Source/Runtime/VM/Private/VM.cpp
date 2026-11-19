@@ -1246,16 +1246,23 @@ end
 
 )lua";
 
-// The searcher of require, in place of the ones that look for files: the module a.b is
-// the script asset Scripts/a/b.script. Returns the chunk of the module, or the reason
-// there is none, as a searcher does.
+// The searcher of require, in place of the ones that look for files: the module Game.a.b
+// is the script asset Game/Scripts/a/b.script, as its first name is the mount the script
+// was cooked from. Returns the chunk of the module, or the reason there is none, as a
+// searcher does.
 static int SearchScripts(lua_State* state)
 {
     const char* name = lua_tostring(state, 1);
 
     std::string path = name;
     std::ranges::replace(path, '.', '/');
-    path = "Scripts/" + path + ".script";
+
+    if (const size_t mount_end = path.find('/'); mount_end != std::string::npos)
+    {
+        path.insert(mount_end, "/Scripts");
+    }
+
+    path += ".script";
 
     AssetManager& asset_manager = AssetManager::Get();
     const ScriptHandle handle = asset_manager.Find<Script>(path);

@@ -15,11 +15,16 @@ namespace AssetCompiler
         Done
     };
 
+    static std::filesystem::path GetCookedPath(const std::filesystem::path& directory, const std::string& path)
+    {
+        return directory / std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(path.c_str())));
+    }
+
     static bool ReadRecord(const std::filesystem::path& directory, const std::string& path, AssetRecord& record)
     {
         std::vector<u8> data;
 
-        if (!TryLoadFile(directory / std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(path.c_str()))), data))
+        if (!TryLoadFile(GetCookedPath(directory, path), data))
         {
             return false;
         }
@@ -136,6 +141,57 @@ namespace AssetCompiler
         if (result == SaveResult::Failed)
         {
             error = std::format("failed to write {}/Assets.manifest", directory.string());
+        }
+
+        return result;
+    }
+
+    SaveResult SavePackage(const std::filesystem::path& directory, const std::filesystem::path& package, std::string& error)
+    {
+        std::vector<u8> manifest;
+
+        if (!TryLoadFile(directory / "Assets.manifest", manifest))
+        {
+            error = std::format("failed to read {}/Assets.manifest", directory.string());
+            return SaveResult::Failed;
+        }
+
+        AssetRegistry registry;
+        MemoryReader reader(manifest);
+        reader << registry;
+
+        if (reader.IsError())
+        {
+            error = std::format("{}/Assets.manifest is not a manifest of this build", directory.string());
+            return SaveResult::Failed;
+        }
+
+        // The size of the manifest leads it, and the cooked files follow it in its order,
+        // so the offset of a file is where the sizes of those before it end.
+        std::vector<u8> data;
+        MemoryWriter writer(data);
+        u64 manifest_size = manifest.size();
+        writer << manifest_size;
+        writer.Serialize(manifest.data(), manifest.size());
+
+        for (const AssetRecord& record : registry.records)
+        {
+            std::vector<u8> file;
+
+            if (!TryLoadFile(GetCookedPath(directory, record.path), file) || file.size() != record.size)
+            {
+                error = std::format("{} changed since Assets.manifest was written", record.path);
+                return SaveResult::Failed;
+            }
+
+            writer.Serialize(file.data(), file.size());
+        }
+
+        const SaveResult result = SaveFileAtomic(package, data);
+
+        if (result == SaveResult::Failed)
+        {
+            error = std::format("failed to write {}", package.string());
         }
 
         return result;

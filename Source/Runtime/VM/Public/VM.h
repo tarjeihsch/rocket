@@ -8,9 +8,9 @@
 #include <VMTypes.h>
 
 // A LuaJIT VM that runs the scripts of the game. Everything in it is for the main
-// thread. The scripts are assets: Scripts/Main.lua is cooked to Scripts/Main.script,
-// and require("a.b") runs Scripts/a/b.script. A script calls into the engine through
-// the C bridge below, with the FFI:
+// thread. The scripts are assets: Scripts/Main.lua of the Game mount is cooked to
+// Game/Scripts/Main.script, and require("Game.a.b") runs Game/Scripts/a/b.script. A
+// script calls into the engine through the C bridge below, with the FFI:
 //
 //     local ffi = require("ffi")
 //     ffi.C.VM_Log("hello")

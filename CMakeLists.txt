@@ -4,6 +4,21 @@ include(CMakePackageConfigHelpers)
 
 project(Rocket LANGUAGES C CXX)
 
+# Dist is the Release that ships: built the same way, with no debug information, and stripped.
+if(CMAKE_CONFIGURATION_TYPES AND NOT "Dist" IN_LIST CMAKE_CONFIGURATION_TYPES)
+    list(APPEND CMAKE_CONFIGURATION_TYPES Dist)
+endif()
+
+foreach(LANGUAGE C CXX)
+    set(CMAKE_${LANGUAGE}_FLAGS_DIST "${CMAKE_${LANGUAGE}_FLAGS_RELEASE}")
+endforeach()
+
+foreach(KIND EXE SHARED STATIC)
+    set(CMAKE_${KIND}_LINKER_FLAGS_DIST "${CMAKE_${KIND}_LINKER_FLAGS_RELEASE}")
+endforeach()
+
+add_link_options($<$<AND:$<CONFIG:Dist>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-s>)
+
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 
 set(CMAKE_CXX_STANDARD 23)
@@ -24,7 +39,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
 endif()
 
 add_compile_definitions($<$<CONFIG:Debug>:RK_DEBUG=1>)
-add_compile_definitions($<$<CONFIG:Release>:RK_RELEASE=1>)
+add_compile_definitions($<$<CONFIG:Release,Dist>:RK_RELEASE=1>)
+add_compile_definitions($<$<CONFIG:Dist>:RK_DIST=1>)
 add_compile_definitions(ROCKET_BINARIES=\"${CMAKE_CURRENT_SOURCE_DIR}/Binaries\")
 add_compile_definitions(ROCKET_SRC=\"${CMAKE_CURRENT_SOURCE_DIR}/Source\")
 add_compile_definitions(ROCKET_CONTENT=\"${CMAKE_CURRENT_SOURCE_DIR}/Content\")

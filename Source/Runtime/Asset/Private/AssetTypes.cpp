@@ -35,21 +35,12 @@ static bool ReadFile(const std::filesystem::path& path, u64 offset, void* destin
     return read;
 }
 
-LooseAssetSource::LooseAssetSource(std::filesystem::path root)
-    : root(std::move(root))
+// Reads the manifest that is the size bytes of the file from the offset.
+static bool ReadRegistryFile(const std::filesystem::path& path, u64 offset, u64 size, AssetRegistry& registry)
 {
-}
+    std::vector<u8> data(size);
 
-bool LooseAssetSource::ReadRegistry(AssetRegistry& registry)
-{
-    const std::filesystem::path path = root / RegistryFile;
-
-    std::error_code error;
-    const u64 size = std::filesystem::file_size(path, error);
-
-    std::vector<u8> data(error ? 0 : size);
-
-    if (error || !ReadFile(path, 0, data.data(), data.size()))
+    if (!ReadFile(path, offset, data.data(), data.size()))
     {
         Log::Error("[Asset] %s cannot be read\n", path.string().c_str());
         return false;
@@ -65,6 +56,22 @@ bool LooseAssetSource::ReadRegistry(AssetRegistry& registry)
     }
 
     return true;
+}
+
+LooseAssetSource::LooseAssetSource(std::filesystem::path root)
+    : root(std::move(root))
+{
+}
+
+bool LooseAssetSource::ReadRegistry(AssetRegistry& registry)
+{
+    const std::filesystem::path path = root / RegistryFile;
+
+    // A file that is missing has no size, and then fails to open.
+    std::error_code error;
+    const u64 size = std::filesystem::file_size(path, error);
+
+    return ReadRegistryFile(path, 0, error ? 0 : size, registry);
 }
 
 u64 LooseAssetSource::GetSize(const AssetRecord& record)
@@ -83,4 +90,53 @@ bool LooseAssetSource::Read(const AssetRecord& record, u64 offset, void* destina
 std::filesystem::path LooseAssetSource::GetWatchDirectory() const
 {
     return root;
+}
+
+PackageAssetSource::PackageAssetSource(std::filesystem::path path)
+    : path(std::move(path))
+{
+}
+
+bool PackageAssetSource::ReadRegistry(AssetRegistry& registry)
+{
+    std::error_code error;
+    const u64 file_size = std::filesystem::file_size(path, error);
+    u64 manifest_size = 0;
+
+    // A size past the end of the file was not written by the cooker, so it is not allocated.
+    if (error || !ReadFile(path, 0, &manifest_size, sizeof(manifest_size)) || manifest_size > file_size - sizeof(manifest_size))
+    {
+        Log::Error("[Asset] %s cannot be read\n", path.string().c_str());
+        return false;
+    }
+
+    if (!ReadRegistryFile(path, sizeof(manifest_size), manifest_size, registry))
+    {
+        return false;
+    }
+
+    u64 offset = sizeof(manifest_size) + manifest_size;
+
+    for (const AssetRecord& record : registry.records)
+    {
+        offsets[record.id] = offset;
+        offset += record.size;
+    }
+
+    return true;
+}
+
+u64 PackageAssetSource::GetSize(const AssetRecord& record)
+{
+    return record.size;
+}
+
+bool PackageAssetSource::Read(const AssetRecord& record, u64 offset, void* destination, u64 size)
+{
+    return ReadFile(path, offsets.at(record.id) + offset, destination, size);
+}
+
+std::filesystem::path PackageAssetSource::GetWatchDirectory() const
+{
+    return {};
 }

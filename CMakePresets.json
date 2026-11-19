@@ -23,6 +23,15 @@
       "cacheVariables": {
         "ROCKET_BUILD_TESTS": true
       }
+    },
+    {
+      "name": "dist-config",
+      "displayName": "Dist Configure",
+      "description": "Configures the project in Dist mode inside the build-dist directory",
+      "binaryDir": "${sourceDir}/build-dist",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Dist"
+      }
     }
   ],
   "buildPresets": [
@@ -40,6 +49,13 @@
       "configurePreset": "tests-config",
       "configuration": "Debug",
       "targets": ["Tests"]
+    },
+    {
+      "name": "dist-build",
+      "displayName": "Dist Build",
+      "description": "Builds the project using the Dist configuration",
+      "configurePreset": "dist-config",
+      "configuration": "Dist"
     }
   ]
 }

@@ -199,8 +199,13 @@ class Output:
 @dataclass(frozen=True, slots=True)
 class CompilationTask:
     source: Path
+    mount: str
     relative: PurePosixPath
     stem: str
+
+    @property
+    def name(self) -> str:
+        return f"{self.mount}/{self.relative}"
 
 
 @dataclass(frozen=True, slots=True)

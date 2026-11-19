@@ -97,11 +97,12 @@ class DriverTests(unittest.TestCase):
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
         root = Path(self.directory.name)
-        self.source, self.output, self.cache = root / "Source", root / "Output", root / "Cache"
+        self.source, self.output, self.cache = root / "Game", root / "Output", root / "Cache"
+        self.mounts = {"Game": self.source}
         self.source.mkdir()
         (self.source / "Alpha.script.src").write_text("print(1)")
         (self.source / "Header.inc").write_text("1")
-        (self.source / "Beta.link.src").write_text("Alpha.script")
+        (self.source / "Beta.link.src").write_text("Game/Alpha.script")
         self.registry = AssetCompiler.registry[:]
         AssetCompiler.registry[:] = [_ScriptSource, _LinkSource]
 
@@ -109,8 +110,8 @@ class DriverTests(unittest.TestCase):
         AssetCompiler.registry[:] = self.registry
         self.directory.cleanup()
 
-    def cook(self) -> tuple[bool, dict[str, Status]]:
-        driver = Driver(self.source, self.output, self.cache, TARGETS["Windows-Vulkan-Development"])
+    def cook(self, package: Path | None = None) -> tuple[bool, dict[str, Status]]:
+        driver = Driver(self.mounts, self.output, self.cache, TARGETS["Windows-Vulkan-Development"], package=package)
         statuses: dict[str, Status] = {}
         driver.sink.task_finished = lambda record, replay: statuses.__setitem__(record.source, record.status)
         driver.sink.session_finished = lambda records, duration: None
@@ -118,12 +119,12 @@ class DriverTests(unittest.TestCase):
         return driver.cook(), statuses
 
     def test_compiles_once_then_only_what_changed(self) -> None:
-        self.assertEqual(self.cook(), (True, {"Alpha.script.src": Status.COMPILED, "Beta.link.src": Status.COMPILED}))
+        self.assertEqual(self.cook(), (True, {"Game/Alpha.script.src": Status.COMPILED, "Game/Beta.link.src": Status.COMPILED}))
         self.assertTrue((self.output / "Assets.manifest").is_file())
         self.assertEqual(set(self.cook()[1].values()), {Status.UP_TO_DATE})
 
         (self.source / "Header.inc").write_text("2")
-        self.assertEqual(self.cook()[1]["Alpha.script.src"], Status.UNCHANGED)
+        self.assertEqual(self.cook()[1]["Game/Alpha.script.src"], Status.UNCHANGED)
 
     def test_deleted_source_removes_output_and_fails_referrer(self) -> None:
         self.cook()
@@ -131,15 +132,40 @@ class DriverTests(unittest.TestCase):
         ok, statuses = self.cook()
 
         self.assertFalse(ok)
-        self.assertFalse((self.output / "Alpha.script").exists())
-        self.assertEqual(statuses["Beta.link.src"], Status.FAILED)
+        self.assertFalse((self.output / "Game/Alpha.script").exists())
+        self.assertEqual(statuses["Game/Beta.link.src"], Status.FAILED)
 
     def test_planning_error_keeps_outputs(self) -> None:
         self.cook()
-        (self.source / "Alpha.link.src").write_text("Beta.script")
+        (self.source / "Alpha.link.src").write_text("Game/Beta.script")
 
         self.assertFalse(self.cook()[0])
-        self.assertTrue((self.output / "Alpha.script").exists())
+        self.assertTrue((self.output / "Game/Alpha.script").exists())
+
+    def test_mounts_cook_under_their_names_and_reference_each_other(self) -> None:
+        rocket = self.source.with_name("Rocket")
+        rocket.mkdir()
+        (rocket / "Alpha.link.src").write_text("Game/Alpha.script")
+        self.mounts["Rocket"] = rocket
+
+        self.assertTrue(self.cook()[0])
+        self.assertTrue((self.output / "Game/Alpha.script").is_file())
+        self.assertTrue((self.output / "Rocket/Alpha.script").is_file())
+
+    def test_package_is_the_manifest_then_its_files(self) -> None:
+        package = self.output.with_name("Assets.pak")
+
+        self.assertTrue(self.cook(package)[0])
+
+        manifest = (self.output / "Assets.manifest").read_bytes()
+        files = b"".join((self.output / path).read_bytes() for path in ("Game/Alpha.script", "Game/Beta.script"))
+        self.assertEqual(package.read_bytes(), struct.pack("<Q", len(manifest)) + manifest + files)
+
+    def test_mount_named_twice_fails(self) -> None:
+        from .__main__ import main
+
+        mount = f"Game={self.source}"
+        self.assertEqual(main(["AssetCompilationTool", "--mount", mount, "--mount", mount, "--output", str(self.output), "--cache", str(self.cache)]), 1)
 
 
 class _TextureContext:
@@ -167,7 +193,7 @@ class TextureTests(unittest.TestCase):
         from .compilers import TextureCompilationTool
 
         context = _TextureContext(settings)
-        TextureCompilationTool().compile(CompilationTask(Path("A.png"), PurePosixPath("A.png"), "A"), context)
+        TextureCompilationTool().compile(CompilationTask(Path("A.png"), "Game", PurePosixPath("A.png"), "Game/A"), context)
         self.assertEqual(len(context.written), 1)
         return context.written[0]
 
@@ -208,7 +234,7 @@ class AudioTests(unittest.TestCase):
         from .compilers import AudioCompilationTool, AudioSettings
 
         context = _AudioContext(AudioSettings(compression=compression), channel_count, width, frames)
-        AudioCompilationTool().compile(CompilationTask(Path("A.wav"), PurePosixPath("A.wav"), "A"), context)
+        AudioCompilationTool().compile(CompilationTask(Path("A.wav"), "Game", PurePosixPath("A.wav"), "Game/A"), context)
         self.assertEqual(len(context.written), 1)
         return context.written[0]
 

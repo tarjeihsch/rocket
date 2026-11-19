@@ -753,12 +753,18 @@ public:
         asset_manager.RegisterAsset<Shader>();
         asset_manager.RegisterAsset<Material>();
         asset_manager.RegisterAsset<AudioClip>();
-        asset_manager.Mount(std::make_unique<LooseAssetSource>(CommandLine::GetProgramPath().parent_path() / ASSET_DIR));
+        const std::filesystem::path program_directory = CommandLine::GetProgramPath().parent_path();
+
+#if RK_DIST
+        asset_manager.Mount(std::make_unique<PackageAssetSource>(program_directory / ASSET_PACKAGE));
+#else
+        asset_manager.Mount(std::make_unique<LooseAssetSource>(program_directory / ASSET_DIR));
 
         if (CVarAssetWatch.Get())
         {
-            s_compiler_session = AssetCompilerSession::Start(CommandLine::GetProgramPath().parent_path() / "AssetCompilerSession.txt");
+            s_compiler_session = AssetCompilerSession::Start(program_directory / "AssetCompilerSession.txt");
         }
+#endif
 
         if (s_compiler_session != nullptr)
         {

@@ -386,6 +386,22 @@ extern "C"
         return static_cast<u32>(result);
     }
 
+    uint32_t AssetCompiler_WritePackage(const char* directory, const char* package)
+    {
+        std::string error;
+
+        const SaveResult result = AssetCompiler::SavePackage(ToPath(directory), ToPath(package), error);
+
+        if (result == SaveResult::Failed)
+        {
+            return Fail(std::move(error));
+        }
+
+        s_last_error.clear();
+
+        return static_cast<u32>(result);
+    }
+
     void* AssetCompiler_ReadSchema(const char* path, uint32_t* max_actors)
     {
         std::vector<u8> data;

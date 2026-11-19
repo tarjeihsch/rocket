@@ -209,6 +209,10 @@ def write_registry(directory: Path, paths: Sequence[str]) -> SaveResult:
     return _check(lib.AssetCompiler_WriteRegistry(_string(str(directory)), ffi.new("const char*[]", strings), len(strings)))
 
 
+def write_package(directory: Path, package: Path) -> SaveResult:
+    return _check(lib.AssetCompiler_WritePackage(_string(str(directory)), _string(str(package))))
+
+
 def load_schema(path: Path) -> Schema:
     max_actors = ffi.new("uint32_t *")
     handle = lib.AssetCompiler_ReadSchema(_string(str(path)), max_actors)

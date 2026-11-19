@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -17,10 +18,10 @@
 #include <Utils/Time.h>
 
 
-// An asset is named by HashName of its cooked path under Assets/, such as
-// "Models/Cube.model". The cooking tools hash the same path, so a cooked
-// level refers to an asset by the ID the runtime loads it under, and Graphics
-// keeps the GPU half of an asset under that same ID.
+// An asset is named by HashName of its cooked path under Assets/, which starts with
+// the mount it was cooked from, such as "Game/Models/Cube.model". The cooking tools
+// hash the same path, so a cooked level refers to an asset by the ID the runtime
+// loads it under, and Graphics keeps the GPU half of an asset under that same ID.
 using AssetId = u64;
 
 inline constexpr AssetId InvalidAssetId = 0;
@@ -142,6 +143,23 @@ public:
 
 private:
     std::filesystem::path root;
+};
+
+// The cooked folder packed into one file, as a Dist build ships it: the size of
+// Assets.manifest, the manifest, and the files it lists in its order.
+class PackageAssetSource final : public IAssetSource
+{
+public:
+    explicit PackageAssetSource(std::filesystem::path path);
+
+    bool ReadRegistry(AssetRegistry& registry) override;
+    u64 GetSize(const AssetRecord& record) override;
+    bool Read(const AssetRecord& record, u64 offset, void* destination, u64 size) override;
+    std::filesystem::path GetWatchDirectory() const override;
+
+private:
+    std::filesystem::path path;
+    std::unordered_map<AssetId, u64> offsets;
 };
 
 // Names an asset without keeping it loaded. It is a plain ID, so it can live in

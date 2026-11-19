@@ -34,26 +34,19 @@ std::unique_ptr<AssetCompilerSession> AssetCompilerSession::Start(const std::fil
         lines.push_back(std::move(line));
     }
 
-    if (lines.size() < 7)
+    // The interpreter, its PYTHONPATH, then the arguments of the cook the build ran.
+    if (lines.size() < 2)
     {
-        Log::Error("[AssetCompiler] %s has %zu lines, not at least 7\n", settings_path.string().c_str(), lines.size());
+        Log::Error("[AssetCompiler] %s has %zu lines, not at least 2\n", settings_path.string().c_str(), lines.size());
         return nullptr;
     }
 
     ProcessDesc desc;
     desc.executable = std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(lines[0].c_str())));
-    desc.arguments = { "-m", "rocket", "AssetCompilationTool", "--source", lines[2], "--output", lines[3], "--cache", lines[4], "--target", lines[5], "--watch" };
+    desc.arguments = { "-m", "rocket", "AssetCompilationTool" };
+    desc.arguments.insert(desc.arguments.end(), lines.begin() + 2, lines.end());
+    desc.arguments.push_back("--watch");
     desc.environment = { { "PYTHONPATH", lines[1] }, { "PYTHONIOENCODING", "utf-8" }, { "PYTHONUNBUFFERED", "1" } };
-
-    if (!lines[6].empty())
-    {
-        desc.arguments.insert(desc.arguments.end(), { "--schema", lines[6] });
-    }
-
-    for (size_t index = 7; index < lines.size(); ++index)
-    {
-        desc.arguments.insert(desc.arguments.end(), { "--plugin-dir", lines[index] });
-    }
 
     return std::make_unique<AssetCompilerSession>(desc);
 }
