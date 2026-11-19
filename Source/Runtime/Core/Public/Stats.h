@@ -378,7 +378,7 @@ private:
 // How a thumbnail shows the texels of its image. Color takes them as a linear color,
 // and shows red, green and blue. The others show data as it is: Signed maps -1 to 1
 // onto black to white, per channel, and Red shows red as grey. Matches
-// StatThumbnail.hlsl.
+// StatThumbnail.comp.hlsl.
 enum class StatImageView : u8
 {
     Color,

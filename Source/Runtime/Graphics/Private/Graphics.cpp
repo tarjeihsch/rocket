@@ -402,7 +402,7 @@ namespace
     // The size of each stat thumbnail texture in FindTexture, under its key.
     std::unordered_map<u64, std::pair<u32, u32>> s_thumbnail_sizes;
 
-    // Matches StatThumbnailParams in StatThumbnail.hlsl.
+    // Matches StatThumbnailParams in StatThumbnail.comp.hlsl.
     struct StatThumbnailParams
     {
         u32 source_index = 0;
@@ -2552,7 +2552,7 @@ void RequestReadback(TextureHandle texture, const RHI::GPUTextureDesc& desc)
 
 // Draws the thumbnails of the images of the image array stats shown, which the frame
 // created, after every pass, so an overlay shows them from the next frame on. Each is a
-// compute pass of StatThumbnail.hlsl, which the game cooks.
+// compute pass of StatThumbnail.comp.hlsl, which the game cooks from the Rocket mount.
 static void AddStatImagePasses(RenderGraphState& state)
 {
     RenderGraph& graph = *s_frame.graph;
@@ -2570,7 +2570,7 @@ static void AddStatImagePasses(RenderGraphState& state)
 
             if (!reported)
             {
-                Log::Printf("[Graphics] Shaders/StatThumbnail.comp is not loaded, so no image stat is drawn\n");
+                Log::Printf("[Graphics] Rocket/Shaders/StatThumbnail.comp is not loaded, so no image stat is drawn\n");
                 reported = true;
             }
 

@@ -346,8 +346,8 @@ constexpr u64 DefaultTextureKey = HashName("DefaultTexture");
 constexpr u64 DefaultNormalTextureKey = HashName("DefaultNormalTexture");
 
 // The compute shader that draws the thumbnails of image array stats, which a game that
-// shows them cooks from a file that includes Shaders/StatThumbnail.hlsl.
-constexpr u64 StatThumbnailShaderKey = HashName("Shaders/StatThumbnail.comp.shader");
+// shows them cooks from the Rocket mount.
+constexpr u64 StatThumbnailShaderKey = HashName("Rocket/Shaders/StatThumbnail.comp.shader");
 
 // The models of loaded meshes, under the IDs of their assets, which draw from the
 // geometry pools. A model is only found once the GPU has it.

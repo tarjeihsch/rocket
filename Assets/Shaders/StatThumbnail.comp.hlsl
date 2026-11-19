@@ -1,9 +1,4 @@
-#ifndef GRAPHICS_STAT_THUMBNAIL_HLSL
-#define GRAPHICS_STAT_THUMBNAIL_HLSL
-
-// The compute shader that draws the thumbnail of an image of an image array stat. A game
-// that shows image stats cooks it as Shaders/StatThumbnail.comp.hlsl, a file that only
-// includes this one.
+// The compute shader that draws the thumbnail of an image of an image array stat.
 
 // Matches StatThumbnailParams in Graphics.cpp. A mask index of STAT_NO_MASK is no mask.
 struct StatThumbnailParams
@@ -103,5 +98,3 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
 
     stat_storage[params.target_index][thread_id.xy] = float4(lerp(checker.xxx, color, coverage), 1.0);
 }
-
-#endif
