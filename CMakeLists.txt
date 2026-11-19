@@ -40,7 +40,6 @@ endif()
 
 add_compile_definitions($<$<CONFIG:Debug>:RK_DEBUG=1>)
 add_compile_definitions($<$<CONFIG:Release,Dist>:RK_RELEASE=1>)
-add_compile_definitions($<$<CONFIG:Dist>:RK_DIST=1>)
 add_compile_definitions(ROCKET_BINARIES=\"${CMAKE_CURRENT_SOURCE_DIR}/Binaries\")
 add_compile_definitions(ROCKET_SRC=\"${CMAKE_CURRENT_SOURCE_DIR}/Source\")
 add_compile_definitions(ROCKET_CONTENT=\"${CMAKE_CURRENT_SOURCE_DIR}/Content\")

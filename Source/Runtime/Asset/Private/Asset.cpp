@@ -678,6 +678,29 @@ static void TickCompilerSession(float delta_time)
     s_compiler_session->Tick();
 }
 
+void AssetManager::MountCooked(bool package)
+{
+    const std::filesystem::path program_directory = CommandLine::GetProgramPath().parent_path();
+
+    if (package)
+    {
+        Mount(std::make_unique<PackageAssetSource>(program_directory / ASSET_PACKAGE));
+        return;
+    }
+
+    Mount(std::make_unique<LooseAssetSource>(program_directory / ASSET_DIR));
+
+    if (CVarAssetWatch.Get())
+    {
+        s_compiler_session = AssetCompilerSession::Start(program_directory / "AssetCompilerSession.txt");
+    }
+
+    if (s_compiler_session != nullptr)
+    {
+        TickScheduler::Register(TickScheduler::Stage::PreSimulation, 11, "AssetCompilerSession", TickCompilerSession);
+    }
+}
+
 class AssetModule final : public IModule
 {
 public:
@@ -753,23 +776,6 @@ public:
         asset_manager.RegisterAsset<Shader>();
         asset_manager.RegisterAsset<Material>();
         asset_manager.RegisterAsset<AudioClip>();
-        const std::filesystem::path program_directory = CommandLine::GetProgramPath().parent_path();
-
-#if RK_DIST
-        asset_manager.Mount(std::make_unique<PackageAssetSource>(program_directory / ASSET_PACKAGE));
-#else
-        asset_manager.Mount(std::make_unique<LooseAssetSource>(program_directory / ASSET_DIR));
-
-        if (CVarAssetWatch.Get())
-        {
-            s_compiler_session = AssetCompilerSession::Start(program_directory / "AssetCompilerSession.txt");
-        }
-#endif
-
-        if (s_compiler_session != nullptr)
-        {
-            TickScheduler::Register(TickScheduler::Stage::PreSimulation, 11, "AssetCompilerSession", TickCompilerSession);
-        }
 
         // After the coroutines of the loads have been pumped, so a reload does not
         // start in the middle of one.

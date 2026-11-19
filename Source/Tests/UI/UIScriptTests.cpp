@@ -390,6 +390,7 @@ int main(int argc, char** argv)
     // The UI comes up before the VM, which runs the Lua of the UI when it starts.
     Module::Register(Module::GetModule("CoreModule"));
     Module::Register(Module::GetModule("AssetModule"));
+    AssetManager::Get().MountCooked(false);
     Module::Register(Module::GetModule("UIModule"));
     Module::Register(Module::GetModule("VMModule"));
 

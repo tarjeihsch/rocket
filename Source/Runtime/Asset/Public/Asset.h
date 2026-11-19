@@ -263,6 +263,12 @@ public:
     // load have to have ended before this, and are not resumed.
     void Shutdown();
 
+    // Mounts what rocket_compile_assets cooked beside the program: Assets.pak when the
+    // program's configuration packs its assets, as ROCKET_ASSET_PACKAGE tells it, or else
+    // the loose folder, which a compiler session cooks again as its sources change. The
+    // program calls it once AssetModule is up, before anything loads.
+    void MountCooked(bool package);
+
 private:
     friend class AssetModule;
 

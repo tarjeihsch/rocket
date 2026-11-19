@@ -638,6 +638,7 @@ int main(int argc, char** argv)
 
     Module::Register(Module::GetModule("CoreModule"));
     Module::Register(Module::GetModule("AssetModule"));
+    AssetManager::Get().MountCooked(false);
     Module::Register(Module::GetModule("VMModule"));
 
     CheckRunString();

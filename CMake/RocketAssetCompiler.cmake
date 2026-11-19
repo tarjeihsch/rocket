@@ -1,17 +1,25 @@
 function(rocket_compile_assets)
-    cmake_parse_arguments(ARG "" "TARGET;OUTPUT_DIR;CACHE_DIR;PLATFORM;SCHEMA_TARGET;SESSION_FILE" "MOUNTS;PLUGIN_DIRS" ${ARGN})
+    cmake_parse_arguments(ARG "" "TARGET;PROGRAM;OUTPUT_DIR;CACHE_DIR;PLATFORM;SCHEMA_TARGET;SESSION_FILE" "MOUNTS;PLUGIN_DIRS" ${ARGN})
 
     get_filename_component(ROCKET_PREFIX "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
+    # Whether the configuration packs its assets. Dist cooks for shipping into the cache,
+    # and packs what it cooked next to the output folder, as the one file it ships. The
+    # program mounts what the configuration cooked by the same expression, so the two
+    # cannot disagree, whatever configuration Rocket was built in.
+    set(PACKAGE "$<CONFIG:Dist>")
+
     if(NOT ARG_PLATFORM)
-        set(ARG_PLATFORM "$<IF:$<CONFIG:Dist>,Windows-Vulkan-Shipping,Windows-Vulkan-Development>")
+        set(ARG_PLATFORM "$<IF:${PACKAGE},Windows-Vulkan-Shipping,Windows-Vulkan-Development>")
     endif()
 
-    # Dist cooks into the cache, and packs what it cooked next to the output folder,
-    # as the one file it ships.
+    if(ARG_PROGRAM)
+        target_compile_definitions(${ARG_PROGRAM} PRIVATE ROCKET_ASSET_PACKAGE=${PACKAGE})
+    endif()
+
     set(COMPILER_ARGUMENTS
-        --output "$<IF:$<CONFIG:Dist>,${ARG_CACHE_DIR}/Cooked,${ARG_OUTPUT_DIR}>"
+        --output "$<IF:${PACKAGE},${ARG_CACHE_DIR}/Cooked,${ARG_OUTPUT_DIR}>"
         --cache "${ARG_CACHE_DIR}"
         --target "${ARG_PLATFORM}"
     )
@@ -51,16 +59,16 @@ function(rocket_compile_assets)
     endforeach()
 
     # The session runs the cook of the build again, watching, so it is the interpreter,
-    # its PYTHONPATH and the arguments of the cook. Dist has no session to hot reload.
+    # its PYTHONPATH and the arguments of the cook. A package has no session to hot reload.
     if(ARG_SESSION_FILE)
         list(JOIN COMPILER_ARGUMENTS "\n" SESSION_ARGUMENTS)
-        file(GENERATE OUTPUT "${ARG_SESSION_FILE}" CONTENT "${Python3_EXECUTABLE}\n${ROCKET_PREFIX}/python\n${SESSION_ARGUMENTS}\n" CONDITION $<NOT:$<CONFIG:Dist>>)
+        file(GENERATE OUTPUT "${ARG_SESSION_FILE}" CONTENT "${Python3_EXECUTABLE}\n${ROCKET_PREFIX}/python\n${SESSION_ARGUMENTS}\n" CONDITION $<NOT:${PACKAGE}>)
     endif()
 
     add_custom_target(${ARG_TARGET} ALL
         COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${ROCKET_PREFIX}/python
             ${Python3_EXECUTABLE} -m rocket AssetCompilationTool ${COMPILER_ARGUMENTS}
-            "$<$<CONFIG:Dist>:--package$<SEMICOLON>${ARG_OUTPUT_DIR}.pak>"
+            "$<${PACKAGE}:--package$<SEMICOLON>${ARG_OUTPUT_DIR}.pak>"
         DEPENDS ${COMPILER_DEPENDS}
         SOURCES ${ASSET_SOURCES}
         COMMENT "Compiling assets"
