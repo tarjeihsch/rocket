@@ -5,7 +5,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
-from . import compilers  # noqa: F401
+from . import compilers, projects  # noqa: F401
 from .pipeline import Tool
 from .types import CompilationError
 
