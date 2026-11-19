@@ -24,6 +24,14 @@ local PanelLayout = {
     padding = { x = 4, y = 4, z = 4, w = 4 },
 }
 local PanelBottom = 0.75
+-- The timelines have their own panel, in the room below the other stats.
+local TimelinePanelLayout = {
+    position = Position.Absolute,
+    anchor = { x = 0, y = 1 },
+    pivot = { x = 0, y = 1 },
+    offset = { x = 8, y = -8 },
+    padding = PanelLayout.padding,
+}
 local Label = { 0.8 ^ 2.2, 0.8 ^ 2.2, 0.8 ^ 2.2, 1 }
 local Colors = {
     Label,
@@ -48,7 +56,6 @@ local Formats = {
     [StatType.Cycle] = { "%.3f ms", "%.3f ms", "%.3f ms", hasCalls = true },
     [StatType.Float] = { "%.3f", "%.3f", "%.3f" },
     [StatType.Counter] = { "%d", "%.1f", "%d" },
-    [StatType.Timeline] = { "%.3f ms", "%.3f ms", "%.3f ms", hasCalls = true },
     [StatType.Memory] = { FormatBytes, FormatBytes, FormatBytes },
 }
 local function FormatValue(formatter, value)
@@ -228,13 +235,12 @@ local function prepareRows(groups, stats, shown)
                     imageArrays = imageArrays + 1
                     ImageArrays[imageArrays] = entry
                     entry.images = entry.images or {}
+                elseif entry.group == group and entry.isTimeline then
+                    timelines = timelines + 1
+                    Timelines[timelines] = entry
                 elseif entry.group == group and entry.formats ~= nil then
                     count = count + 1
                     Rows[count] = entry
-                    if entry.isTimeline then
-                        timelines = timelines + 1
-                        Timelines[timelines] = entry
-                    end
                 end
             end
         end
@@ -485,14 +491,8 @@ end
 
 -- A header per timeline with the length of its frame, then a track per thread
 -- that recorded. The IDs are pushed per timeline, as every one names its tracks
--- the same. Returns the height it took.
+-- the same.
 local function drawTimelines()
-    if TimelineCount == 0 then
-        return 0
-    end
-
-    local height = 0
-
     local frameR, frameG, frameB, frameA = SetFrameColor(unpack(TrackFrame))
     local accentR, accentG, accentB, accentA = SetAccentColor(unpack(TrackSpan))
     SetTextColor(unpack(Label))
@@ -502,8 +502,10 @@ local function drawTimelines()
         local stat = entry.stat
         local length = GetStatTimelineLength(stat)
 
-        C.UI_SetNextSize(TextSize, TextHeight)
-        C.UI_Text("")
+        if index > 1 then
+            C.UI_SetNextSize(TextSize, TextHeight)
+            C.UI_Text("")
+        end
         C.UI_SetNextSize(TextSize, TextHeight)
         C.UI_Text(format("%s  %.1f s", entry.name, length / 1000))
 
@@ -515,14 +517,10 @@ local function drawTimelines()
             C.UI_Timeline(getTrackLabel(track), SpanBuffer, count, length)
         end
         PopID()
-
-        height = height + 2 * RowHeight + tracks * TrackSize[1].value
     end
 
     SetAccentColor(accentR, accentG, accentB, accentA)
     SetFrameColor(frameR, frameG, frameB, frameA)
-
-    return height
 end
 
 function Update()
@@ -545,7 +543,6 @@ function Update()
 
     BeginPanel("StatsOverlay", PanelLayout)
     room = room - drawGroups(room)
-    room = room - drawTimelines()
     if TableCount > 0 then
         room = room - drawTables(room)
     end
@@ -553,6 +550,12 @@ function Update()
         drawImageArrays(room)
     end
     EndPanel()
+
+    if TimelineCount > 0 then
+        BeginPanel("StatsTimelines", TimelinePanelLayout)
+        drawTimelines()
+        EndPanel()
+    end
 
     SetWindowColor(windowR, windowG, windowB, windowA)
     SetTextColor(textR, textG, textB, textA)
