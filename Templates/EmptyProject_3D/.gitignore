@@ -1,0 +1,33 @@
+# Ignore all files by default, but scan all directories.
+*
+
+# Do not ignore git files in the root of the repo.
+!/.git*
+
+!/Assets/
+!/Config/
+!/Source/
+!/Plugins/
+!/CMake/
+
+# Do not ignore source, asset, config and plugins dirs.
+!/Assets/**
+!/Config/**
+!/Source/**
+!/Plugins/**
+
+# Do not ignore README.md, CMakeLists.txt or CMakePresets.json
+!AGENTS.md
+!CLAUDE.md
+!README.md
+!assets_examples.md
+!CMakeLists.txt
+!CMakePresets.json
+!.clangd
+!.clang-format
+!Dockerfile
+!setup.sh
+
+# Python tool caches.
+__pycache__/
+*.pyc

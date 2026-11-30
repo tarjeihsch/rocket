@@ -1,0 +1,45 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 27
+  },
+  "configurePresets": [
+    {
+      "name": "debug-config",
+      "displayName": "Debug Configure",
+      "description": "Configures the project in Debug mode inside the build directory",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_PREFIX_PATH": "{{RocketPrefix}}"
+      }
+    },
+    {
+      "name": "dist-config",
+      "displayName": "Dist Configure",
+      "description": "Configures the project in Dist mode inside the build-dist directory",
+      "inherits": "debug-config",
+      "binaryDir": "${sourceDir}/build-dist",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Dist"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "debug-build",
+      "displayName": "Debug Build",
+      "description": "Builds the project using the Debug configuration",
+      "configurePreset": "debug-config",
+      "configuration": "Debug"
+    },
+    {
+      "name": "dist-build",
+      "displayName": "Dist Build",
+      "description": "Builds the project using the Dist configuration",
+      "configurePreset": "dist-config",
+      "configuration": "Dist"
+    }
+  ]
+}

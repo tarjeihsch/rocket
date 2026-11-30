@@ -9,6 +9,7 @@
 !/Source/
 !/Plugins/
 !/CMake/
+!/Templates/
 !/Website/
 !/Binaries/
 /Binaries/*
@@ -21,6 +22,7 @@
 !/Source/**
 !/Plugins/**
 !/CMake/**
+!/Templates/**
 !/Website/**
 
 # Do not ignore README.md, CMakeLists.txt or CMakePresets.json

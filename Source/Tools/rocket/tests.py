@@ -14,7 +14,7 @@ from PIL import Image
 
 from . import native
 from .pipeline import AssetCompiler, CompilationContext, Driver, Rules, explain, load_rules
-from .projects import TEMPLATE, create_project
+from .projects import TEMPLATES, available_templates, create_project
 from .types import TARGETS, AssetKind, AudioCompression, BitmapFlags, BitmapFormat, CacheKey, CompilationError, CompilationTask, Output, Reason, Status
 from .utils import encode_colors, generate_tangents, parse_json, read_glb
 
@@ -180,24 +180,35 @@ class ProjectTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.directory.cleanup()
 
-    def test_copies_the_template_with_the_name_and_prefix(self) -> None:
-        create_project(self.output, "MyGame", Path("C:/Rocket"))
+    def test_copies_each_template_with_the_name_and_prefix(self) -> None:
+        templates = available_templates()
+        self.assertTrue(TEMPLATES.is_dir())
+        self.assertTrue(templates)
 
-        self.assertEqual(sorted(path.relative_to(self.output).as_posix() for path in self.output.rglob("*") if path.is_file()),
-                         sorted(path.relative_to(TEMPLATE).as_posix() for path in TEMPLATE.rglob("*") if path.is_file()))
-        self.assertIn("project(MyGame CXX)", (self.output / "CMakeLists.txt").read_text())
-        self.assertIn('"CMAKE_PREFIX_PATH": "C:/Rocket"', (self.output / "CMakePresets.json").read_text())
-        self.assertFalse(any("{{" in path.read_text() for path in self.output.rglob("*") if path.is_file()))
+        for template_name, template_root in templates.items():
+            output = self.output / template_name
+            create_project(output, "MyGame", Path("C:/Rocket"), template_name)
 
-    def test_bad_name_and_used_folder_fail(self) -> None:
+            self.assertEqual(sorted(path.relative_to(output).as_posix() for path in output.rglob("*") if path.is_file()),
+                             sorted(path.relative_to(template_root).as_posix() for path in template_root.rglob("*") if path.is_file()))
+            self.assertIn("project(MyGame CXX)", (output / "CMakeLists.txt").read_text())
+            self.assertIn('"CMAKE_PREFIX_PATH": "C:/Rocket"', (output / "CMakePresets.json").read_text())
+            self.assertFalse(any("{{" in path.read_text() for path in output.rglob("*") if path.is_file()))
+
+    def test_bad_name_template_and_used_folder_fail(self) -> None:
+        template = next(iter(available_templates()))
+
         with self.assertRaises(CompilationError):
-            create_project(self.output, "1Game", Path("C:/Rocket"))
+            create_project(self.output, "1Game", Path("C:/Rocket"), template)
+
+        with self.assertRaises(CompilationError):
+            create_project(self.output, "MyGame", Path("C:/Rocket"), "MissingTemplate")
 
         self.output.mkdir()
         (self.output / "Kept.txt").write_text("")
 
         with self.assertRaises(CompilationError):
-            create_project(self.output, "MyGame", Path("C:/Rocket"))
+            create_project(self.output, "MyGame", Path("C:/Rocket"), template)
 
 
 class _TextureContext:
