@@ -1,11 +1,30 @@
 ## Prerequisites
 
-- **CMake**: Cross-platform build system. [Download CMake](https://cmake.org/download/)
+- **Python 3.12 or newer**: Installs CMake and Ninja, and cooks the assets.
+- **A compiler** on `PATH`: MinGW, Clang or GCC, on both Linux and Windows.
 
 ## Building
 
 Targeting C++20.
-Compilers: MinGW, Clang and GCC on both Linux and Windows.
+
+Install CMake, Ninja and the cooking tools into a virtual environment, which puts them on `PATH` while it is active:
+
+```
+python -m venv .venv
+.venv\Scripts\Activate.ps1      # Windows (PowerShell)
+source .venv/bin/activate       # Linux
+python -m pip install -r Source/Tools/requirements.txt
+```
+
+Activate the environment again in every new terminal before building.
+
+Then configure and build one configuration, `debug-workflow`, `release-workflow` or `dist-workflow`:
+
+```
+cmake --workflow --preset debug-workflow
+```
+
+Every configuration builds inside `Build`.
 
 ## Cooking
 

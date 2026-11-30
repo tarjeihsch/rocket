@@ -1,61 +1,22 @@
 {
-  "version": 6,
-  "cmakeMinimumRequired": {
-    "major": 3,
-    "minor": 25
-  },
-  "configurePresets": [
-    {
-      "name": "debug-config",
-      "displayName": "Debug Configure",
-      "description": "Configures the project in Debug mode inside the build directory",
-      "binaryDir": "${sourceDir}/build",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
-      }
+    "version": 6,
+    "cmakeMinimumRequired": {
+        "major": 3,
+        "minor": 25
     },
-    {
-      "name": "tests-config",
-      "displayName": "Tests Configure",
-      "description": "Configures the project with the tests inside the build-tests directory",
-      "inherits": "debug-config",
-      "binaryDir": "${sourceDir}/build-tests",
-      "cacheVariables": {
-        "ROCKET_BUILD_TESTS": true
-      }
-    },
-    {
-      "name": "dist-config",
-      "displayName": "Dist Configure",
-      "description": "Configures the project in Dist mode inside the build-dist directory",
-      "binaryDir": "${sourceDir}/build-dist",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Dist"
-      }
-    }
-  ],
-  "buildPresets": [
-    {
-      "name": "debug-build",
-      "displayName": "Debug Build",
-      "description": "Builds the project using the Debug configuration",
-      "configurePreset": "debug-config",
-      "configuration": "Debug"
-    },
-    {
-      "name": "tests-build",
-      "displayName": "Tests Build",
-      "description": "Builds the tests using the Debug configuration",
-      "configurePreset": "tests-config",
-      "configuration": "Debug",
-      "targets": ["Tests"]
-    },
-    {
-      "name": "dist-build",
-      "displayName": "Dist Build",
-      "description": "Builds the project using the Dist configuration",
-      "configurePreset": "dist-config",
-      "configuration": "Dist"
-    }
-  ]
+    "configurePresets": [
+        {
+            "name": "config",
+            "displayName": "Configure Preset",
+            "description": "Configures the project for every configuration with Ninja Multi-Config inside the build directory",
+            "generator": "Ninja Multi-Config",
+            "architecture": { "value": "x64", "strategy": "external" },
+            "binaryDir": "${sourceDir}/Build"
+        }
+    ],
+    "buildPresets": [
+        { "name": "build-debug", "configurePreset": "config", "configuration": "Debug" },
+        { "name": "build-release", "configurePreset": "config", "configuration": "Release" },
+        { "name": "build-dist", "configurePreset": "config", "configuration": "Dist" }
+    ]
 }

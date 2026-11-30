@@ -37,8 +37,6 @@ target_include_directories(Asset
         ${CMAKE_CURRENT_SOURCE_DIR}/Private
 )
 
-# The loaders read types Graphics and Audio declare, and hand their data to those modules,
-# but no public header names those types beyond a forward declaration.
 target_link_libraries(Asset
     PUBLIC
         Rocket::Core
