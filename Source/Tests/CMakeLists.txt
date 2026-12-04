@@ -25,8 +25,11 @@ add_test(NAME AssetCompiler COMMAND AssetCompilerTest)
 add_subdirectory(Audio)
 add_test(NAME Audio COMMAND AudioTest)
 
+add_subdirectory(ProjectCreation)
+add_test(NAME ProjectCreation COMMAND ProjectCreationTest)
+
 add_custom_target(Tests)
-add_dependencies(Tests RHIBackendTest RHIComputeTest RHIUserBufferTest CoreTest GraphicsTest VMTest ECSTest ECSScriptTest PlatformTest UIScriptTest AssetCompilerTest AudioTest)
+add_dependencies(Tests RHIBackendTest RHIComputeTest RHIUserBufferTest CoreTest GraphicsTest VMTest ECSTest ECSScriptTest PlatformTest UIScriptTest AssetCompilerTest AudioTest ProjectCreationTest)
 if(ROCKET_ENABLE_VULKAN)
     add_dependencies(Tests RHIHeadlessTest)
 endif()

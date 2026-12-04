@@ -12,7 +12,8 @@ namespace CommandLine
     // Keeps a copy of the arguments, so the caller's may go once it returns.
     CORE_API void Init(int argc, const char* const* argv);
 
-    // Absolute path of the running executable when the launcher supplied one.
+    // Absolute path of the running executable, as the system reports it, or the first
+    // argument made absolute where the system cannot tell.
     std::filesystem::path GetProgramPath();
 
     // True when name appears after the program name.

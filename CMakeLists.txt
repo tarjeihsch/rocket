@@ -70,6 +70,7 @@ add_subdirectory(Source/Runtime/Physics)
 add_subdirectory(Source/Runtime/VM)
 add_subdirectory(Source/Runtime/ECS)
 add_subdirectory(Source/Developer/AssetCompiler)
+add_subdirectory(Source/Developer/ProjectCreationTool)
 
 if(ROCKET_BUILD_TESTS)
     enable_testing()
@@ -78,7 +79,7 @@ endif()
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set_target_properties(glfw PROPERTIES FOLDER "ThirdParty/glfw")
-set_target_properties(RocketAssetCompiler PROPERTIES FOLDER "Developer")
+set_target_properties(RocketAssetCompiler ProjectCreation ProjectCreationTool PROPERTIES FOLDER "Developer")
 
 set(ROCKET_EXPORT_LIBS
     Core
@@ -130,6 +131,7 @@ install(TARGETS RocketAssetCompiler
     LIBRARY DESTINATION bin
     ARCHIVE DESTINATION lib/$<CONFIG>
 )
+install(TARGETS ProjectCreationTool RUNTIME DESTINATION bin)
 install(DIRECTORY Binaries/ThirdParty/ DESTINATION bin/ThirdParty)
 install(DIRECTORY Templates/ DESTINATION Templates)
 install(FILES Source/Developer/AssetCompiler/Public/AssetCompiler.h Source/Developer/AssetCompiler/Public/AssetCompilerTypes.h DESTINATION python/rocket)
