@@ -3,6 +3,7 @@
 #include <coroutine>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -15,6 +16,7 @@
 #include <CoreTypes.h>
 #include <Delegate.h>
 #include <Jobs/Task.h>
+#include <Utils/File.h>
 #include <Utils/Time.h>
 
 
@@ -137,6 +139,40 @@ void SerializeAssetPayload(Archive& archive, T& asset)
         archive << asset;
     }
 }
+
+// The assets a cooked asset needs loaded before it, and the ones it streams while in use.
+struct Links
+{
+    std::vector<AssetId> dependencies;
+    std::vector<AssetId> streamed_dependencies;
+};
+
+// Writes a cooked asset: its header, its payload, then its bulk data. The file is replaced
+// whole, so a reader never meets it half written, and left alone when it holds the same bytes.
+template<typename T>
+SaveResult SaveAsset(const std::filesystem::path& path, T& asset, const Links& links = {}, std::span<const u8> bulk = {})
+{
+    AssetHeader header;
+    header.magic = T::AssetMagic;
+    header.version = T::AssetVersion;
+    header.bulk_size = bulk.size();
+    header.dependencies = links.dependencies;
+    header.streamed_dependencies = links.streamed_dependencies;
+
+    std::vector<u8> data;
+    MemoryWriter writer(data);
+    writer << header;
+    SerializeAssetPayload(writer, asset);
+    data.insert(data.end(), bulk.begin(), bulk.end());
+
+    return SaveFileAtomic(path, data);
+}
+
+// Indexes the cooked files under the directory in Assets.manifest, each with the ID, type,
+// size, hash and links its header gives. Refuses two paths with one ID, a dependency that
+// was not cooked and a dependency cycle, which the runtime would meet as the wrong asset or
+// a load that never finishes.
+SaveResult SaveRegistry(const std::filesystem::path& directory, std::span<const std::string> paths, std::string& error);
 
 // Where the cooked files of the manifest come from: the loose folder a build cooks
 // into, or a package of them. The manager reads every asset through one, and the

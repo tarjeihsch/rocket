@@ -84,13 +84,22 @@ bool CommandLine::HasArg(const char* name)
 
 std::string_view CommandLine::GetArgValue(const char* name)
 {
+    const std::vector<std::string_view> values = GetArgValues(name);
+
+    return values.empty() ? std::string_view() : values.front();
+}
+
+std::vector<std::string_view> CommandLine::GetArgValues(const char* name)
+{
+    std::vector<std::string_view> values;
+
     for (size_t index = 1; index + 1 < s_arguments.size(); ++index)
     {
         if (s_arguments[index] == name)
         {
-            return s_arguments[index + 1];
+            values.push_back(s_arguments[index + 1]);
         }
     }
 
-    return {};
+    return values;
 }

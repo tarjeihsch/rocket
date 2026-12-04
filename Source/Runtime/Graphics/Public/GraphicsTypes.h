@@ -280,8 +280,7 @@ struct DispatchCommand
 
 // CPU-side image: the asset a texture is uploaded from.
 // How the texels of a bitmap are stored. Every cooked bitmap is block compressed
-// except a font atlas, whose distances block compression would break. Mirrored by
-// BitmapFormat in the assets module of the rocket package.
+// except a font atlas, whose distances block compression would break.
 enum class BitmapFormat : u32
 {
     // Four bytes per texel.
@@ -295,8 +294,7 @@ enum class BitmapFormat : u32
     BC7 = 2
 };
 
-// How a loaded bitmap is kept, set per asset when it is cooked. Mirrored by
-// BitmapFlags in the assets module of the rocket package.
+// How a loaded bitmap is kept, set per asset when it is cooked.
 enum class BitmapFlags : u32
 {
     None = 0,
@@ -312,7 +310,7 @@ inline bool HasBitmapFlags(BitmapFlags flags, BitmapFlags wanted)
     return (static_cast<u32>(flags) & static_cast<u32>(wanted)) == static_cast<u32>(wanted);
 }
 
-// A cooked bitmap, whose texels follow in the bulk section. AssetCompiler_WriteBitmap
+// A cooked bitmap, whose texels follow in the bulk section. AssetCompiler::WriteBitmap
 // writes the same fields.
 struct Bitmap
 {
@@ -397,8 +395,7 @@ inline std::span<const u8> GetBitmapMipTexels(const Bitmap& bitmap, u32 mip)
 }
 
 // How a material map's texels are read: sRGB color is decoded to linear by the
-// sampler, and linear data such as normals is read as stored. Mirrored by
-// ColorSpace in the assets module of the rocket package.
+// sampler, and linear data such as normals is read as stored.
 enum class ColorSpace : u8
 {
     Linear = 0,
@@ -430,7 +427,7 @@ struct MaterialMap
 };
 
 // A glTF metallic-roughness material. A cooked material is this struct as laid
-// out in memory, so it loads with one copy. AssetCompiler_WriteMaterial writes the same
+// out in memory, so it loads with one copy. AssetCompiler::WriteMaterial writes the same
 // layout.
 struct Material
 {
@@ -648,7 +645,7 @@ struct Mesh
     u32 index_count;
     BulkData geometry;
 
-    // The layout AssetCompiler_WriteMesh writes: the bounds, the vertex and index counts and
+    // The layout AssetCompiler::WriteMesh writes: the bounds, the vertex and index counts and
     // the range of the geometry, then the submeshes and the material slots as
     // arrays of Submesh and MaterialSlot.
     friend Archive& operator<<(Archive& archive, Mesh& mesh)
@@ -777,7 +774,7 @@ inline constexpr u32 FontFirstGlyph = 32;
 inline constexpr u32 FontGlyphCount = 95;
 
 // A cooked font is this struct as laid out in memory, so it loads with one copy.
-// AssetCompiler_WriteFont writes the same layout.
+// AssetCompiler::WriteFont writes the same layout.
 struct Font
 {
     // 'FONT' read as a little-endian u32: the header of a cooked font.

@@ -53,6 +53,11 @@ add_subdirectory(Source/ThirdParty/luajit EXCLUDE_FROM_ALL)
 add_subdirectory(Source/ThirdParty/zstd EXCLUDE_FROM_ALL)
 add_subdirectory(Source/ThirdParty/vulkan EXCLUDE_FROM_ALL)
 
+# Before the modules, which add the tests that live beside their code.
+if(ROCKET_BUILD_TESTS)
+    enable_testing()
+endif()
+
 add_subdirectory(Source/Runtime/Core)
 add_subdirectory(Source/Runtime/Platform)
 if(ROCKET_ENABLE_VULKAN)
@@ -73,13 +78,12 @@ add_subdirectory(Source/Developer/AssetCompiler)
 add_subdirectory(Source/Developer/ProjectCreationTool)
 
 if(ROCKET_BUILD_TESTS)
-    enable_testing()
     add_subdirectory(Source/Tests)
 endif()
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set_target_properties(glfw PROPERTIES FOLDER "ThirdParty/glfw")
-set_target_properties(RocketAssetCompiler ProjectCreation ProjectCreationTool PROPERTIES FOLDER "Developer")
+set_target_properties(RocketAssetCompilationTool ProjectCreationTool PROPERTIES FOLDER "Developer")
 
 set(ROCKET_EXPORT_LIBS
     Core
@@ -126,17 +130,9 @@ install(FILES
     DESTINATION cmake
 )
 
-install(TARGETS RocketAssetCompiler
-    RUNTIME DESTINATION bin
-    LIBRARY DESTINATION bin
-    ARCHIVE DESTINATION lib/$<CONFIG>
-)
-install(TARGETS ProjectCreationTool RUNTIME DESTINATION bin)
+install(TARGETS RocketAssetCompilationTool ProjectCreationTool RUNTIME DESTINATION bin)
 install(DIRECTORY Binaries/ThirdParty/ DESTINATION bin/ThirdParty)
 install(DIRECTORY Templates/ DESTINATION Templates)
-install(FILES Source/Developer/AssetCompiler/Public/AssetCompiler.h Source/Developer/AssetCompiler/Public/AssetCompilerTypes.h DESTINATION python/rocket)
-install(DIRECTORY Source/Tools/rocket DESTINATION python PATTERN "__pycache__" EXCLUDE PATTERN "tests.py" EXCLUDE)
-install(FILES Source/Tools/requirements.txt DESTINATION python)
 
 foreach(module IN LISTS ROCKET_EXPORT_LIBS)
     install(DIRECTORY Source/Runtime/${module}/Public/

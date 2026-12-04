@@ -19,14 +19,8 @@ add_test(NAME Platform COMMAND PlatformTest)
 add_subdirectory(UI)
 add_test(NAME UI COMMAND UIScriptTest)
 
-add_subdirectory(AssetCompiler)
-add_test(NAME AssetCompiler COMMAND AssetCompilerTest)
-
 add_subdirectory(Audio)
 add_test(NAME Audio COMMAND AudioTest)
-
-add_subdirectory(ProjectCreation)
-add_test(NAME ProjectCreation COMMAND ProjectCreationTest)
 
 add_custom_target(Tests)
 add_dependencies(Tests RHIBackendTest RHIComputeTest RHIUserBufferTest CoreTest GraphicsTest VMTest ECSTest ECSScriptTest PlatformTest UIScriptTest AssetCompilerTest AudioTest ProjectCreationTest)

@@ -1,5 +1,0 @@
-cffi>=2.0
-cmake>=3.25
-ninja
-numpy
-Pillow

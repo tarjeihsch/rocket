@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <numbers>
 #include <span>
@@ -13,19 +14,15 @@
 #include <thread>
 #include <vector>
 
-#define ASSET_COMPILER_API
-extern "C"
-{
-#include <AssetCompiler.h>
-}
-
 #include <Asset.h>
+#include <AssetTypes.h>
 #include <Audio.h>
 #include <CommandLine.h>
 #include <CVar.h>
 #include <Log.h>
 #include <Module.h>
 #include <TickScheduler.h>
+#include <Utils/File.h>
 #include <VM.h>
 
 // Everything that was logged, to see that nothing failed an ensure. A failed ensure only logs
@@ -77,18 +74,37 @@ static void WriteClips()
         { "MusicPcm.audio", 300000, 2, AudioCompression::None },
     };
 
-    std::vector<const char*> paths;
+    std::vector<std::string> paths;
 
+    // Each clip with its samples as they are or encoded as QOA.
     for (const ClipSource& source : clips)
     {
         const std::vector<int16_t> samples = MakeTone(source.frame_count, source.channel_count);
-        const AssetCompilerAudioClip clip = { 48000, source.channel_count, source.frame_count, static_cast<uint32_t>(source.compression), samples.data() };
+        const bool qoa = source.compression == AudioCompression::Qoa;
+        std::vector<u8> bulk(qoa ? GetQoaSize(source.frame_count, source.channel_count) : samples.size() * sizeof(int16_t));
 
-        assert(AssetCompiler_WriteAudioClip((s_asset_dir / source.path).string().c_str(), &clip, nullptr) != 0);
+        if (qoa)
+        {
+            EncodeQoa(samples, source.channel_count, bulk);
+        }
+        else
+        {
+            std::memcpy(bulk.data(), samples.data(), bulk.size());
+        }
+
+        AudioClip clip;
+        clip.sample_rate = 48000;
+        clip.channel_count = source.channel_count;
+        clip.frame_count = source.frame_count;
+        clip.compression = source.compression;
+        clip.samples = { 0, bulk.size() };
+
+        assert(SaveAsset(s_asset_dir / source.path, clip, {}, bulk) != SaveResult::Failed);
         paths.push_back(source.path);
     }
 
-    assert(AssetCompiler_WriteRegistry(s_asset_dir.string().c_str(), paths.data(), static_cast<uint32_t>(paths.size())) != 0);
+    std::string error;
+    assert(SaveRegistry(s_asset_dir, paths, error) != SaveResult::Failed);
 }
 
 // Runs frames until the condition holds, or until a few seconds have gone by, and returns

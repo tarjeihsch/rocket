@@ -1,8 +1,8 @@
 function(rocket_compile_assets)
-    cmake_parse_arguments(ARG "" "TARGET;PROGRAM;OUTPUT_DIR;CACHE_DIR;PLATFORM;SCHEMA_TARGET;SESSION_FILE" "MOUNTS;PLUGIN_DIRS" ${ARGN})
+    cmake_parse_arguments(ARG "" "TARGET;PROGRAM;OUTPUT_DIR;CACHE_DIR;PLATFORM;SCHEMA_TARGET;SESSION_FILE" "MOUNTS" ${ARGN})
 
     get_filename_component(ROCKET_PREFIX "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
-    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    set(COMPILER "${ROCKET_PREFIX}/bin/RocketAssetCompilationTool${CMAKE_EXECUTABLE_SUFFIX}")
 
     # Whether the configuration packs its assets. Dist cooks for shipping into the cache,
     # and packs what it cooked next to the output folder, as the one file it ships. The
@@ -54,20 +54,15 @@ function(rocket_compile_assets)
         list(APPEND COMPILER_DEPENDS "${SCHEMA_FILE}")
     endif()
 
-    foreach(PLUGIN_DIR IN LISTS ARG_PLUGIN_DIRS)
-        list(APPEND COMPILER_ARGUMENTS --plugin-dir "${PLUGIN_DIR}")
-    endforeach()
-
-    # The session runs the cook of the build again, watching, so it is the interpreter,
-    # its PYTHONPATH and the arguments of the cook. A package has no session to hot reload.
+    # The session runs the cook of the build again, watching, so it is the compiler and the
+    # arguments of the cook. A package has no session to hot reload.
     if(ARG_SESSION_FILE)
         list(JOIN COMPILER_ARGUMENTS "\n" SESSION_ARGUMENTS)
-        file(GENERATE OUTPUT "${ARG_SESSION_FILE}" CONTENT "${Python3_EXECUTABLE}\n${ROCKET_PREFIX}/python\n${SESSION_ARGUMENTS}\n" CONDITION $<NOT:${PACKAGE}>)
+        file(GENERATE OUTPUT "${ARG_SESSION_FILE}" CONTENT "${COMPILER}\n${SESSION_ARGUMENTS}\n" CONDITION $<NOT:${PACKAGE}>)
     endif()
 
     add_custom_target(${ARG_TARGET} ALL
-        COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${ROCKET_PREFIX}/python
-            ${Python3_EXECUTABLE} -m rocket AssetCompilationTool ${COMPILER_ARGUMENTS}
+        COMMAND "${COMPILER}" ${COMPILER_ARGUMENTS}
             "$<${PACKAGE}:--package$<SEMICOLON>${ARG_OUTPUT_DIR}.pak>"
         DEPENDS ${COMPILER_DEPENDS}
         SOURCES ${ASSET_SOURCES}

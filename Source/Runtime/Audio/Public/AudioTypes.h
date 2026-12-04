@@ -32,7 +32,7 @@ enum class AudioCompression : u32
 };
 
 // A cooked clip, whose samples follow in the bulk section, interleaved by channel.
-// AssetCompiler_WriteAudioClip writes the same fields.
+// AssetCompiler::WriteAudioClip writes the same fields.
 struct AudioClip
 {
     // 'AUDC' read as a little-endian u32: the header of a cooked clip.

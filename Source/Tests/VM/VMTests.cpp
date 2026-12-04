@@ -54,48 +54,12 @@ static CVar<float> s_cvar_value("vm_value", 1.0f);
 
 static std::filesystem::path s_asset_dir;
 
-// Writes a script the way AssetCompiler_WriteScript does: the asset header, then the path of the
-// source and the source. The file is written aside and renamed into place, so a reader
-// never meets it half written.
+// A cooked script named after the source it would be cooked from.
 static void WriteScript(std::string_view path, std::string_view source)
 {
-    std::vector<u8> data;
-    MemoryWriter writer(data);
+    Script script{ std::filesystem::path(path).replace_extension(".lua").generic_string(), std::string(source) };
 
-    u32 magic = Script::AssetMagic;
-    u32 version = Script::AssetVersion;
-    u64 bulk_size = 0;
-    std::vector<AssetId> dependencies;
-    std::vector<AssetId> streamed;
-    std::string name = std::filesystem::path(path).replace_extension(".lua").generic_string();
-    std::string text(source);
-    writer << magic << version << bulk_size << dependencies << streamed << name << text;
-
-    const std::filesystem::path file = s_asset_dir / path;
-    const std::filesystem::path temporary = file.string() + ".tmp";
-
-    std::filesystem::create_directories(file.parent_path());
-    SaveFile(temporary.string().c_str(), data);
-    std::filesystem::rename(temporary, file);
-}
-
-// Writes the registry the way AssetCompiler_WriteRegistry does.
-static void WriteManifest(std::vector<std::string> paths)
-{
-    AssetRegistry registry;
-
-    for (std::string& path : paths)
-    {
-        AssetRecord& record = registry.records.emplace_back();
-        record.id = HashName(path);
-        record.path = path;
-    }
-
-    std::vector<u8> data;
-    MemoryWriter writer(data);
-    writer << registry;
-
-    SaveFile((s_asset_dir / "Assets.manifest").string().c_str(), data);
+    assert(SaveAsset(s_asset_dir / path, script) != SaveResult::Failed);
 }
 
 static ScriptHandle FindScript(std::string_view path)
@@ -612,7 +576,7 @@ int main(int argc, char** argv)
     WriteScript("Game/Scripts/LifeB.script", "function Shutdown() require('ffi').C.VM_RunCommand('vm_report shutdownb') end");
     WriteScript("Game/Scripts/LifeFail.script", "function Init() error('init boom') end function Shutdown() error('shutdown boom') end");
     WriteScript("Game/Scripts/LifeBroken.script", "error('chunk boom') function Init() require('ffi').C.VM_RunCommand('vm_report initbroken') end function Shutdown() require('ffi').C.VM_RunCommand('vm_report shutdownbroken') end");
-    WriteManifest({
+    const std::string scripts[] = {
         "Game/Scripts/Plain.script",
         "Game/Scripts/PlainAsync.script",
         "Game/Scripts/Pre.script",
@@ -632,7 +596,9 @@ int main(int argc, char** argv)
         "Game/Scripts/Failing.script",
         "Game/Scripts/First.script",
         "Game/Scripts/Second.script"
-    });
+    };
+    std::string manifest_error;
+    assert(SaveRegistry(s_asset_dir, scripts, manifest_error) != SaveResult::Failed);
 
     Log::SetSink(CaptureLog);
 

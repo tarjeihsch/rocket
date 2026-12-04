@@ -159,7 +159,7 @@ template<typename T>
 inline ComponentSet<T> g_components;
 
 /**
- * A cooked level: the image of the ECS that AssetCompiler_WriteLevel writes. Loading it keeps the
+ * A cooked level: the image of the ECS that AssetCompiler::WriteLevel writes. Loading it keeps the
  * image; ECS::SpawnLevel copies the image into the components with ECS::Serialize, which
  * makes the level the current one.
  */

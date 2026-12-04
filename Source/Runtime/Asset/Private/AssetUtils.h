@@ -16,9 +16,8 @@
 class AssetCompilerSession
 {
 public:
-    // Reads the settings CMake writes beside the executable, one per line: the Python
-    // executable, the package directory, the source, output and cache directories, the
-    // target, the schema, and any plugin directories. Returns null without that file.
+    // Reads the settings CMake writes beside the executable, one per line: the asset
+    // compiler, then the arguments of the cook the build ran. Returns null without that file.
     static std::unique_ptr<AssetCompilerSession> Start(const std::filesystem::path& settings_path);
 
     explicit AssetCompilerSession(const ProcessDesc& desc);

@@ -331,7 +331,7 @@ void AssetManager::Mount(std::unique_ptr<IAssetSource> source)
         return;
     }
 
-    // AssetCompiler_WriteRegistry refuses two paths with the same ID, so every record has
+    // SaveRegistry refuses two paths with the same ID, so every record has
     // an entry of its own.
     for (AssetRecord& record : registry.records)
     {
@@ -485,7 +485,7 @@ void AssetManager::StartLoad(AssetEntry& entry)
 void AssetManager::Flush(AssetEntry& entry)
 {
     // The steps of a load are jobs, so this thread runs jobs while it waits for the
-    // load to finish. AssetCompiler_WriteRegistry refuses dependency cycles, which would leave
+    // load to finish. SaveRegistry refuses dependency cycles, which would leave
     // loads waiting on each other instead.
     JobSystem::Get().HelpUntil([](const void* context)
     {
@@ -595,7 +595,7 @@ IAssetLoader* AssetManager::ReadHeader(Archive& archive, std::vector<AssetEntry*
     }
 
     // A dependency is pinned before it starts loading, so UnloadUnused cannot
-    // free it while this asset still waits on the others. AssetCompiler_WriteRegistry
+    // free it while this asset still waits on the others. SaveRegistry
     // refuses a dependency that was not cooked, so the manifest lists each one.
     for (AssetId dependency_id : header.dependencies)
     {

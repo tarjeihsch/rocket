@@ -129,25 +129,6 @@ struct TestPlain
 
 static std::filesystem::path s_asset_dir;
 
-// Writes the registry the way AssetCompiler_WriteRegistry does.
-static void WriteManifest(std::vector<std::string> paths)
-{
-    AssetRegistry registry;
-
-    for (std::string& path : paths)
-    {
-        AssetRecord& record = registry.records.emplace_back();
-        record.id = HashName(path);
-        record.path = path;
-    }
-
-    std::vector<u8> data;
-    MemoryWriter writer(data);
-    writer << registry;
-
-    SaveFile((s_asset_dir / "Assets.manifest").string().c_str(), data);
-}
-
 // Empties the ECS, which releases the components it holds, and starts the count of
 // released bodies again. The components of a test are the ones it adds.
 static void ResetECS()
@@ -471,8 +452,8 @@ int main(int argc, char** argv)
     s_asset_dir = CommandLine::GetProgramPath().parent_path() / "Assets";
 
     // The asset manager mounts the manifest at start, and the test cooks an empty one.
-    std::filesystem::create_directories(s_asset_dir);
-    WriteManifest({});
+    std::string manifest_error;
+    assert(SaveRegistry(s_asset_dir, {}, manifest_error) != SaveResult::Failed);
 
     Log::SetSink(CaptureLog);
 
