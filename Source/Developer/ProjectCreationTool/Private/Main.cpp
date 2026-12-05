@@ -37,9 +37,7 @@ int main(int argc, char** argv)
 {
     CommandLine::Init(argc, argv);
 
-    // The tool is installed to <prefix>/bin.
-    const std::filesystem::path prefix = CommandLine::GetProgramPath().parent_path().parent_path();
-    const std::filesystem::path templates = prefix / "Templates";
+    const std::filesystem::path templates = RK_PATH_TEMPLATES;
     const std::map<std::string, std::filesystem::path> available = ProjectCreation::AvailableTemplates(templates);
 
     if (CommandLine::HasArg("--help") || CommandLine::HasArg("-h"))
@@ -53,14 +51,6 @@ int main(int argc, char** argv)
 
         Log::Printf("\n");
         return 0;
-    }
-
-    std::error_code code;
-
-    if (!std::filesystem::is_regular_file(prefix / "cmake" / "RocketConfig.cmake", code))
-    {
-        Log::Error("error: %s is not an installed Rocket, which the project builds against\n", prefix.string().c_str());
-        return 1;
     }
 
     if (available.empty())
@@ -82,12 +72,13 @@ int main(int argc, char** argv)
 
     std::string error;
 
-    if (!ProjectCreation::CreateProject(output, name, prefix, templates, template_name, error))
+    if (!ProjectCreation::CreateProject(output, name, RK_PATH_ROOT, templates, template_name, error))
     {
         Log::Error("error: %s\n", error.c_str());
         return 1;
     }
 
+    std::error_code code;
     Log::Printf("Created %s from %s in %s\n", name.c_str(), template_name.c_str(), std::filesystem::absolute(output, code).string().c_str());
     return 0;
 }

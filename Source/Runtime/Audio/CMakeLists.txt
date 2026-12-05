@@ -31,7 +31,6 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/Private" PREFIX "Private" FILES $
 target_include_directories(Audio
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Public>
-        $<INSTALL_INTERFACE:include/Audio>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/Private
 )

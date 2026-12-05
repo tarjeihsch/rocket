@@ -32,7 +32,6 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/Private" PREFIX "Private" FILES $
 target_include_directories(ECS
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Public>
-        $<INSTALL_INTERFACE:include/ECS>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/Private
 )

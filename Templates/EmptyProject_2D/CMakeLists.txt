@@ -18,9 +18,8 @@ add_link_options($<$<AND:$<CONFIG:Dist>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-s>)
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
-# Rocket is installed in one configuration, built with the release runtime, which every
-# configuration of the game links. MSVC cannot mix it with the debug runtime.
-set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+# Rocket is built with the game, in the same configuration, so they share the runtime.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -36,7 +35,14 @@ if(MSVC)
     add_compile_options(/MP)
 endif()
 
-find_package(Rocket REQUIRED)
+# Rocket is built with the game, from the Rocket checkout the game was created from.
+set(ROCKET_ROOT "" CACHE PATH "The Rocket checkout the game builds with")
+
+if(NOT EXISTS "${ROCKET_ROOT}/CMakeLists.txt")
+    message(FATAL_ERROR "ROCKET_ROOT is '${ROCKET_ROOT}', which is not a Rocket checkout. Set it with -DROCKET_ROOT=<path>.")
+endif()
+
+add_subdirectory(${ROCKET_ROOT} Rocket EXCLUDE_FROM_ALL)
 
 # Builds the game as Game.dll, which Main loads and the editor hooks onto. Off, it is a
 # static library that Main links in whole.
@@ -45,7 +51,15 @@ option(GAME_BUILD_SHARED "Build the game as a shared library" OFF)
 # The Rocket libraries the game is made of. Their modules are found by name, so the
 # program they are linked into, Game.dll or Main, links them in whole.
 set(ROCKET_LIBRARIES Rocket::Core Rocket::Platform Rocket::RHI Rocket::Asset Rocket::Graphics Rocket::Physics Rocket::Audio Rocket::VM Rocket::ECS)
-list(JOIN ROCKET_LIBRARIES "," ROCKET_WHOLE_ARCHIVE)
+
+# Rocket::Core and the rest are aliases, which LINK_LIBRARY_OVERRIDE does not match, so it
+# names the targets they alias.
+set(ROCKET_TARGETS "")
+foreach(LIBRARY IN LISTS ROCKET_LIBRARIES)
+    get_target_property(ROCKET_TARGET ${LIBRARY} ALIASED_TARGET)
+    list(APPEND ROCKET_TARGETS ${ROCKET_TARGET})
+endforeach()
+list(JOIN ROCKET_TARGETS "," ROCKET_WHOLE_ARCHIVE)
 set(ROCKET_WHOLE_ARCHIVE "WHOLE_ARCHIVE,${ROCKET_WHOLE_ARCHIVE}")
 
 add_subdirectory(Source/Runtime/Game)
@@ -60,7 +74,7 @@ endif()
 rocket_compile_assets(
     TARGET Assets
     PROGRAM Main
-    MOUNTS "Game=${CMAKE_SOURCE_DIR}/Assets" "Rocket=${ROCKET_ASSETS_DIR}"
+    MOUNTS "Game=${CMAKE_SOURCE_DIR}/Assets" "Rocket=${ROCKET_ROOT}/Assets"
     OUTPUT_DIR "${CMAKE_BINARY_DIR}/Binaries/$<CONFIG>/Assets"
     CACHE_DIR "${CMAKE_BINARY_DIR}/Saved/AssetCompiler/$<CONFIG>"
     SCHEMA_TARGET Main

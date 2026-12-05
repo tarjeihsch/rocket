@@ -46,7 +46,6 @@ source_group(TREE "${BOX3D_DIR}" PREFIX "box3d" FILES ${BOX3D_SOURCES} ${BOX3D_H
 target_include_directories(Physics
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Public>
-        $<INSTALL_INTERFACE:include/Physics>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/Private
         ${BOX3D_DIR}/include

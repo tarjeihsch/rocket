@@ -43,15 +43,13 @@ int main(int argc, char** argv)
         return 0;
     }
 
-    // The tool is installed to <prefix>/bin, beside the external tools it runs.
-    const std::filesystem::path prefix = CommandLine::GetProgramPath().parent_path().parent_path();
     AssetCompiler::CookSettings settings;
     settings.output = AssetCompiler::ToPath(CommandLine::GetArgValue("--output"));
     settings.cache = AssetCompiler::ToPath(CommandLine::GetArgValue("--cache"));
     settings.package = AssetCompiler::ToPath(CommandLine::GetArgValue("--package"));
     settings.schema = AssetCompiler::ToPath(CommandLine::GetArgValue("--schema"));
-    settings.tools = prefix / "bin" / "ThirdParty";
-    settings.shader_includes = prefix / "include" / "Graphics";
+    settings.tools = std::filesystem::path(RK_PATH_BINARIES) / "ThirdParty";
+    settings.shader_includes = std::filesystem::path(RK_PATH_SOURCE) / "Runtime" / "Graphics" / "Public";
     settings.force = CommandLine::HasArg("--force");
 
     for (const std::string_view mount : CommandLine::GetArgValues("--mount"))

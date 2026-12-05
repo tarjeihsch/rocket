@@ -16,7 +16,6 @@ set(PROJECT_CREATION_TARGETS ProjectCreationTool)
 if(ROCKET_BUILD_TESTS)
     add_executable(ProjectCreationTest ${PROJECT_CREATION_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/Tests/Main.cpp)
     target_compile_definitions(ProjectCreationTest PRIVATE
-        ROCKET_TEMPLATES="${Rocket_SOURCE_DIR}/Templates"
         PROJECT_CREATION_TEST_DIRECTORY="$<TARGET_FILE_DIR:ProjectCreationTest>/ProjectCreationTestOutput"
     )
     add_test(NAME ProjectCreation COMMAND ProjectCreationTest)

@@ -1,7 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
 
-include(CMakePackageConfigHelpers)
-
 project(Rocket LANGUAGES C CXX)
 
 # Dist is the Release that ships: built the same way, with no debug information, and stripped.
@@ -40,9 +38,22 @@ endif()
 
 add_compile_definitions($<$<CONFIG:Debug>:RK_DEBUG=1>)
 add_compile_definitions($<$<CONFIG:Release,Dist>:RK_RELEASE=1>)
-add_compile_definitions(ROCKET_BINARIES=\"${CMAKE_CURRENT_SOURCE_DIR}/Binaries\")
-add_compile_definitions(ROCKET_SRC=\"${CMAKE_CURRENT_SOURCE_DIR}/Source\")
-add_compile_definitions(ROCKET_CONTENT=\"${CMAKE_CURRENT_SOURCE_DIR}/Content\")
+
+# Rocket is used where it is built, which a game reaches with add_subdirectory(<root>), so
+# these are paths into this checkout.
+set(RK_PATH_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
+set(RK_PATH_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+set(RK_PATH_TEMPLATES "${CMAKE_CURRENT_SOURCE_DIR}/Templates")
+set(RK_PATH_BINARIES "${CMAKE_CURRENT_SOURCE_DIR}/Binaries")
+set(RK_PATH_ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/Assets")
+
+add_compile_definitions(
+    "RK_PATH_ROOT=\"${RK_PATH_ROOT}\""
+    "RK_PATH_SOURCE=\"${RK_PATH_SOURCE}\""
+    "RK_PATH_TEMPLATES=\"${RK_PATH_TEMPLATES}\""
+    "RK_PATH_BINARIES=\"${RK_PATH_BINARIES}\""
+    "RK_PATH_ASSETS=\"${RK_PATH_ASSETS}\""
+)
 
 option(ROCKET_ENABLE_VULKAN "Build the Vulkan RHI backend" ON)
 option(ROCKET_ENABLE_D3D12 "Build the D3D12 RHI backend" OFF)
@@ -85,67 +96,5 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set_target_properties(glfw PROPERTIES FOLDER "ThirdParty/glfw")
 set_target_properties(RocketAssetCompilationTool ProjectCreationTool PROPERTIES FOLDER "Developer")
 
-set(ROCKET_EXPORT_LIBS
-    Core
-    Platform
-    RHI
-	Geometry
-    Graphics
-    Audio
-    Asset
-    Physics
-    VM
-    ECS
-)
-
-if(ROCKET_ENABLE_VULKAN)
-    list(APPEND ROCKET_EXPORT_LIBS VulkanRHI)
-endif()
-if(ROCKET_ENABLE_D3D12)
-    list(APPEND ROCKET_EXPORT_LIBS D3D12RHI)
-endif()
-
-configure_package_config_file(
-    ${CMAKE_CURRENT_SOURCE_DIR}/CMake/RocketConfig.cmake.in
-    ${CMAKE_CURRENT_BINARY_DIR}/RocketConfig.cmake
-    INSTALL_DESTINATION cmake
-)
-
-install(TARGETS ${ROCKET_EXPORT_LIBS} glfw luajit zstd
-    EXPORT RocketTargets
-    ARCHIVE DESTINATION lib/$<CONFIG>
-    LIBRARY DESTINATION lib/$<CONFIG>
-    RUNTIME DESTINATION bin
-)
-
-install(EXPORT RocketTargets
-    FILE RocketTargets.cmake
-    NAMESPACE Rocket::
-    DESTINATION cmake
-)
-
-install(FILES
-    ${CMAKE_CURRENT_BINARY_DIR}/RocketConfig.cmake
-    CMake/RocketAssetCompiler.cmake
-    DESTINATION cmake
-)
-
-install(TARGETS RocketAssetCompilationTool ProjectCreationTool RUNTIME DESTINATION bin)
-install(DIRECTORY Binaries/ThirdParty/ DESTINATION bin/ThirdParty)
-install(DIRECTORY Templates/ DESTINATION Templates)
-
-foreach(module IN LISTS ROCKET_EXPORT_LIBS)
-    install(DIRECTORY Source/Runtime/${module}/Public/
-        DESTINATION include/${module}
-        FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp" PATTERN "*.hlsl")
-endforeach()
-
-configure_file(
-    ${CMAKE_CURRENT_SOURCE_DIR}/CMake/RocketConfig.h.in
-    ${CMAKE_CURRENT_BINARY_DIR}/Generated/RocketConfig.h
-    @ONLY
-)
-
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/Generated/RocketConfig.h
-    DESTINATION include/Rocket
-)
+# rocket_compile_assets(), which a game that adds Rocket calls to cook its assets.
+include(${CMAKE_CURRENT_SOURCE_DIR}/CMake/RocketAssetCompiler.cmake)

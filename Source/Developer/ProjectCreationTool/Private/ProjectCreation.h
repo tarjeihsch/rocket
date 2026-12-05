@@ -11,11 +11,11 @@ namespace ProjectCreation
     std::map<std::string, std::filesystem::path> AvailableTemplates(const std::filesystem::path& templates);
 
     // Copies the template into the output folder, which must be empty or new, and replaces
-    // {{Name}} with the name and {{RocketPrefix}} with the prefix in every text file. Files
+    // {{Name}} with the name and {{RocketRoot}} with the Rocket root in every text file. Files
     // keep their bytes otherwise, so their line endings stay those of the template.
     bool CreateProject(const std::filesystem::path& output,
                        std::string_view name,
-                       const std::filesystem::path& prefix,
+                       const std::filesystem::path& rocket_root,
                        const std::filesystem::path& templates,
                        std::string_view template_name,
                        std::string& error);

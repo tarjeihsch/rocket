@@ -69,7 +69,7 @@ std::map<std::string, std::filesystem::path> ProjectCreation::AvailableTemplates
 
 bool ProjectCreation::CreateProject(const std::filesystem::path& output,
                                     std::string_view name,
-                                    const std::filesystem::path& prefix,
+                                    const std::filesystem::path& rocket_root,
                                     const std::filesystem::path& templates,
                                     std::string_view template_name,
                                     std::string& error)
@@ -111,7 +111,7 @@ bool ProjectCreation::CreateProject(const std::filesystem::path& output,
     }
 
     const std::filesystem::path& source_root = found->second;
-    const std::string rocket_prefix = prefix.generic_string();
+    const std::string root = rocket_root.generic_string();
     std::error_code iteration;
 
     for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(source_root, iteration))
@@ -132,7 +132,7 @@ bool ProjectCreation::CreateProject(const std::filesystem::path& output,
         if (IsText(data))
         {
             ReplaceAll(data, "{{Name}}", name);
-            ReplaceAll(data, "{{RocketPrefix}}", rocket_prefix);
+            ReplaceAll(data, "{{RocketRoot}}", root);
         }
 
         const std::filesystem::path target = output / std::filesystem::relative(entry.path(), source_root);
