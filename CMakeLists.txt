@@ -94,7 +94,38 @@ endif()
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set_target_properties(glfw PROPERTIES FOLDER "ThirdParty/glfw")
-set_target_properties(RocketAssetCompilationTool ProjectCreationTool PROPERTIES FOLDER "Developer")
+
+# Puts every target of Rocket under the Rocket folder, so a game that adds Rocket keeps its
+# own targets apart in an IDE that shows folders. A target with no folder of its own takes
+# the one its directory is in under Source: Runtime, Developer or Tests.
+function(rocket_set_folders directory)
+    get_property(targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
+
+    foreach(target IN LISTS targets)
+        get_target_property(folder ${target} FOLDER)
+
+        if(NOT folder)
+            file(RELATIVE_PATH folder "${RK_PATH_SOURCE}" "${directory}")
+            string(REGEX REPLACE "/.*" "" folder "${folder}")
+        endif()
+
+        if(folder)
+            set(folder "Rocket/${folder}")
+        else()
+            set(folder "Rocket")
+        endif()
+
+        set_target_properties(${target} PROPERTIES FOLDER "${folder}")
+    endforeach()
+
+    get_property(subdirectories DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)
+
+    foreach(subdirectory IN LISTS subdirectories)
+        rocket_set_folders("${subdirectory}")
+    endforeach()
+endfunction()
+
+rocket_set_folders("${CMAKE_CURRENT_SOURCE_DIR}")
 
 # rocket_compile_assets(), which a game that adds Rocket calls to cook its assets.
 include(${CMAKE_CURRENT_SOURCE_DIR}/CMake/RocketAssetCompiler.cmake)
