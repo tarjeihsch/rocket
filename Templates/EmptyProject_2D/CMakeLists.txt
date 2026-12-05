@@ -62,6 +62,10 @@ endforeach()
 list(JOIN ROCKET_TARGETS "," ROCKET_WHOLE_ARCHIVE)
 set(ROCKET_WHOLE_ARCHIVE "WHOLE_ARCHIVE,${ROCKET_WHOLE_ARCHIVE}")
 
+# The game's targets, from here on, go under the Game folder, apart from Rocket's, in an IDE
+# that shows folders.
+set(CMAKE_FOLDER Game)
+
 add_subdirectory(Source/Runtime/Game)
 add_subdirectory(Source/Runtime/Main)
 
