@@ -20,14 +20,19 @@ file(GLOB_RECURSE UI_PRIVATE_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/*.cpp
 )
 
+file(GLOB UI_SHADERS ${RK_PATH_ASSETS}/Shaders/UI/*.hlsl)
+
 target_sources(UI PRIVATE
     ${UI_PUBLIC_HEADERS}
     ${UI_PRIVATE_HEADERS}
     ${UI_PRIVATE_SOURCES}
+    ${UI_SHADERS}
 )
 
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/Public"  PREFIX "Public"  FILES ${UI_PUBLIC_HEADERS})
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/Private" PREFIX "Private" FILES ${UI_PRIVATE_HEADERS} ${UI_PRIVATE_SOURCES})
+source_group(TREE "${RK_PATH_ASSETS}/Shaders/UI" PREFIX "Shaders" FILES ${UI_SHADERS})
+set_source_files_properties(${UI_SHADERS} PROPERTIES HEADER_FILE_ONLY ON)
 
 target_include_directories(UI
     PUBLIC
@@ -41,6 +46,8 @@ target_link_libraries(UI
         Rocket::Core
         Rocket::Platform
         Rocket::Graphics
+    PRIVATE
+        Rocket::Asset
 )
 
 set_target_properties(UI PROPERTIES POSITION_INDEPENDENT_CODE ON)

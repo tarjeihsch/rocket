@@ -1,6 +1,7 @@
 #include "UI.h"
 
 #include <algorithm>
+#include <bit>
 #include <Assertion.h>
 #include <cfloat>
 #include <cmath>
@@ -8,9 +9,12 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <string_view>
 
+#include <Asset.h>
 #include <Graphics.h>
+#include <GraphicsUtils.h>
 #include <Hash.h>
 #include <Input/Input.hpp>
 #include <Math/MathUtils.h>
@@ -1590,7 +1594,127 @@ UI_API void UI_PopID()
 }
 }
 
-// Begins and ends the frames of the UI around the Simulation stage.
+static constexpr u64 UIVertexShaderKey = HashName("Rocket/Shaders/UI/UI.vert.shader");
+static constexpr u64 UIFragmentShaderKey = HashName("Rocket/Shaders/UI/UI.frag.shader");
+
+static constexpr u64 UIShaderKeys[] = { UIVertexShaderKey, UIFragmentShaderKey };
+static bool s_shaders_requested[std::size(UIShaderKeys)] = {};
+
+static void RequestUIShaders()
+{
+    for (size_t index = 0; index < std::size(UIShaderKeys); ++index)
+    {
+        if (!s_shaders_requested[index] && AssetManager::Get().Exists(UIShaderKeys[index]))
+        {
+            AssetManager::Get().Pin(UIShaderKeys[index]);
+            AssetManager::Get().LoadInBackground(UIShaderKeys[index]);
+            s_shaders_requested[index] = true;
+        }
+    }
+}
+
+static Vector4i ClampScissor(const Vector4i& scissor, const Vector2i& extent)
+{
+    const i32 left = std::clamp(scissor.x, 0, extent.x);
+    const i32 top = std::clamp(scissor.y, 0, extent.y);
+    const i32 right = std::clamp(scissor.x + scissor.z, left, extent.x);
+    const i32 bottom = std::clamp(scissor.y + scissor.w, top, extent.y);
+
+    return Vector4i(left, top, right - left, bottom - top);
+}
+
+// Lets go of the UI shaders, before the asset manager shuts down.
+static void ReleaseUIShaders()
+{
+    for (size_t index = 0; index < std::size(UIShaderKeys); ++index)
+    {
+        if (s_shaders_requested[index])
+        {
+            AssetManager::Get().Unpin(UIShaderKeys[index]);
+            s_shaders_requested[index] = false;
+        }
+    }
+}
+
+// Draws the screen UI of the last layout over the back buffer, in a pass after those the
+// earlier listeners of OnRecordFrame added.
+static void RecordUI(RenderGraph& graph)
+{
+    RequestUIShaders();
+
+    const UIContext& context = g_ui_context;
+
+    if (context.batches.empty())
+    {
+        return;
+    }
+
+    GraphicsPipelineKey key;
+    key.vertex_shader = UIVertexShaderKey;
+    key.fragment_shader = UIFragmentShaderKey;
+    key.cull = RHI::GPUCullMode::None;
+    key.blend = BlendMode::Alpha;
+    key.depth_test = false;
+    key.depth_write = false;
+    key.color_formats[0] = BackBufferFormat;
+
+    const GraphicsPipelineHandle pipeline = GetPipeline(key);
+
+    if (!pipeline.IsValid())
+    {
+        return;
+    }
+
+    // The quads of the world roots follow those of the batches, which are all the screen draws.
+    const UIDrawBatch& last = context.batches.back();
+    const u32 quad_count = last.first_quad + last.quad_count;
+
+    if (quad_count == 0)
+    {
+        return;
+    }
+
+    const BufferSlice quads = GetFrameUploadBuffer().Upload(context.quads.data(), quad_count * static_cast<u32>(sizeof(UIQuadData)));
+
+    const Vector2i extent = GetViewport().extent;
+    const ShaderBufferReference inverse_extent = PackReference(
+        std::bit_cast<u32>(1.0f / static_cast<float>(extent.x)),
+        std::bit_cast<u32>(1.0f / static_cast<float>(extent.y)));
+
+    RenderPassDesc desc;
+    desc.info = { "UI", false };
+    desc.color_attachments[0] = { graph.GetBackBuffer(), RHI::GPULoadOp::Load, RHI::GPUStoreOp::Store };
+    desc.color_attachment_count = 1;
+    desc.width = static_cast<u32>(extent.x);
+    desc.height = static_cast<u32>(extent.y);
+
+    graph.AddRenderPass(desc, [pipeline, quads, inverse_extent, extent, batches = context.batches](RenderPassContext& pass)
+    {
+        for (const UIDrawBatch& batch : batches)
+        {
+            const Vector4i scissor = ClampScissor(batch.scissor, extent);
+
+            if (batch.quad_count == 0 || scissor.z == 0 || scissor.w == 0)
+            {
+                continue;
+            }
+
+            BufferSlice first = quads;
+            first.offset += batch.first_quad * static_cast<u32>(sizeof(UIQuadData));
+
+            DrawCommand command;
+            command.pipeline = pipeline;
+            command.vertex_count = 6;
+            command.instance_count = batch.quad_count;
+            command.scissor = scissor;
+
+            pass.GetDrawList().Add(command, UserBuffer{ { MakeBufferReference(first), inverse_extent } });
+        }
+    });
+}
+
+// Begins and ends the frames of the UI around the Simulation stage, and draws the screen UI
+// over what the modules registered before it drew.
 class UIModule final : public IModule
 {
 public:
@@ -1600,13 +1724,21 @@ public:
     {
         TickScheduler::Register(TickScheduler::Stage::PreSimulation, 15, "UINewFrame", TickUINewFrame);
         TickScheduler::Register(TickScheduler::Stage::PostSimulation, 10, "UIEndFrame", TickUIEndFrame);
+
+        record_ui = OnRecordFrame.Add(RecordUI);
     }
 
     void Shutdown() override
     {
+        OnRecordFrame.Remove(record_ui);
+        ReleaseUIShaders();
+
         TickScheduler::Unregister("UIEndFrame");
         TickScheduler::Unregister("UINewFrame");
     }
+
+private:
+    DelegateHandle record_ui;
 };
 
 DECLARE_MODULE(UIModule);
