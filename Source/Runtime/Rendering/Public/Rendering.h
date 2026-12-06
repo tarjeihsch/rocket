@@ -11,12 +11,12 @@
 
 namespace Rendering
 {
-    InstanceHandle CreateInstance(u64 model, const Matrix4x4& transform, const InstanceParams& params = {});
+    InstanceHandle CreateInstance(u64 mesh, const Matrix4x4& transform, const InstanceParams& params = {});
     void DestroyInstance(InstanceHandle instance);
     bool IsValid(InstanceHandle instance);
 
     void SetTransform(InstanceHandle instance, const Matrix4x4& transform);
-    void SetModel(InstanceHandle instance, u64 model);
+    void SetMesh(InstanceHandle instance, u64 mesh);
     void SetMaterial(InstanceHandle instance, u32 slot, u64 material);
     void SetVisible(InstanceHandle instance, bool visible);
     void SetCastShadows(InstanceHandle instance, bool cast_shadows);
@@ -51,7 +51,7 @@ namespace Rendering
 // Rotations are four floats as w, x, y, z.
 extern "C"
 {
-    RENDERING_API uint32_t Rendering_CreateInstance(uint64_t model, const float* position, const float* rotation, const float* scale);
+    RENDERING_API uint32_t Rendering_CreateInstance(uint64_t mesh, const float* position, const float* rotation, const float* scale);
     RENDERING_API void Rendering_DestroyInstance(uint32_t instance);
     RENDERING_API void Rendering_SetTransform(uint32_t instance, const float* position, const float* rotation, const float* scale);
     RENDERING_API void Rendering_SetMaterial(uint32_t instance, uint32_t slot, uint64_t material);

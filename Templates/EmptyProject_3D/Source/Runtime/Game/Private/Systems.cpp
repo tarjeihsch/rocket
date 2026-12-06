@@ -51,7 +51,7 @@ void RenderSystem(float)
 	ECS::ForEach<Renderable>([](ActorID actor, Renderable& renderable)
 	{
 		Rendering::SetTransform(renderable.handle, GetWorldMatrix(actor));
-		Rendering::SetModel(renderable.handle, renderable.model);
+		Rendering::SetMesh(renderable.handle, renderable.mesh);
 		Rendering::SetMaterial(renderable.handle, 0, renderable.material);
 		Rendering::SetVisible(renderable.handle, renderable.visible);
 		Rendering::SetCastShadows(renderable.handle, renderable.cast_shadows);

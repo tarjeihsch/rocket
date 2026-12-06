@@ -19,7 +19,7 @@ struct Transform
 
 struct Renderable
 {
-	u64 model = 0;
+	u64 mesh = 0;
 	u64 material = 0;
 	bool visible = true;
 	bool cast_shadows = true;
@@ -77,7 +77,7 @@ struct ComponentMetadata<Renderable>
 	static constexpr std::string_view ComponentName = "mesh_renderer";
 
 	static constexpr auto members = std::tuple{
-		ComponentField{ "model", &Renderable::model },
+		ComponentField{ "mesh", &Renderable::mesh },
 		ComponentField{ "material", &Renderable::material },
 		ComponentField{ "visible", &Renderable::visible },
 		ComponentField{ "cast_shadows", &Renderable::cast_shadows },

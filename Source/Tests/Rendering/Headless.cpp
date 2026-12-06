@@ -279,7 +279,7 @@ int main()
     AssetManager::Get().MountCooked(false);
     Module::Register(Module::GetModule("RenderingModule"));
 
-    assert(RunBlocking(CreateModel(QuadKey, PrimitiveBuilder().BuildQuad()), JobLane::Main));
+    assert(RunBlocking(CreateMesh(QuadKey, PrimitiveBuilder().BuildQuad()), JobLane::Main));
 
     const ViewHandle view = CreateView(MakeViewParams());
     assert(IsValid(view));
@@ -290,7 +290,7 @@ int main()
     CheckEmissive(view);
 
     DestroyView(view);
-    UnloadModel(QuadKey);
+    DestroyMesh(QuadKey);
 
     Module::Unregister(Module::GetModule("RenderingModule"));
     Module::Unregister(Module::GetModule("AssetModule"));

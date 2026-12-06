@@ -32,18 +32,18 @@ namespace Rendering
         return instance;
     }
 
-    void BuildDrawRecords(const Model& model, u32 instance, std::span<const u32> slot_materials, std::vector<GPUDrawRecord>& records)
+    void BuildDrawRecords(const Mesh& mesh, u32 instance, std::span<const u32> slot_materials, std::vector<GPUDrawRecord>& records)
     {
-        for (const Submesh& submesh : model.submeshes)
+        for (const Submesh& submesh : mesh.submeshes)
         {
             const Vector3 center = (submesh.aabb.min + submesh.aabb.max) * 0.5f;
             const Vector3 extent = (submesh.aabb.max - submesh.aabb.min) * 0.5f;
 
             GPUDrawRecord record;
             record.instance = instance;
-            record.first_index = static_cast<u32>(model.indices.offset) + submesh.first_index;
+            record.first_index = static_cast<u32>(mesh.allocation.indices.offset) + submesh.first_index;
             record.index_count = submesh.index_count;
-            record.vertex_offset = static_cast<i32>(model.vertices.offset);
+            record.vertex_offset = static_cast<i32>(mesh.allocation.vertices.offset);
             record.center = Vector3f(static_cast<float>(center.x), static_cast<float>(center.y), static_cast<float>(center.z));
             record.extent = Vector3f(static_cast<float>(extent.x), static_cast<float>(extent.y), static_cast<float>(extent.z));
             record.material = submesh.material_slot < slot_materials.size() ? slot_materials[submesh.material_slot] : 0;

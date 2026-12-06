@@ -7,13 +7,13 @@ local Camera = Component("camera")
 
 local LightType = { Directional = 0, Point = 1, Spot = 2 }
 
-local BoxModel = 0
+local BoxMesh = 0
 
 local function BuildBox(name)
     local builder = C.Graphics_CreatePrimitiveBuilder()
-    local model = C.Graphics_PrimitiveBuilderBuildBox(builder, name)
+    local mesh = C.Graphics_PrimitiveBuilderBuildBox(builder, name)
     C.Graphics_DestroyPrimitiveBuilder(builder)
-    return model
+    return mesh
 end
 
 -- Quaternion.FromEulerAngles(pitch, yaw, 0) of the engine: the yaw about Y after the pitch about X.
@@ -42,7 +42,7 @@ local function SpawnBox(position, yaw, scale, material)
     AddTransform(actor, position, 0, yaw, scale)
 
     local renderer = AddComponent(actor, MeshRenderer)
-    renderer.model = BoxModel
+    renderer.mesh = BoxMesh
     renderer.material = C.Asset_Find(material)
 end
 
@@ -68,7 +68,7 @@ end
 
 -- A ground, a few boxes, the sun, a warm point light, and a camera.
 function Init()
-    BoxModel = BuildBox("Game/Box")
+    BoxMesh = BuildBox("Game/Box")
 
     SpawnBox({ 0, -0.1, 0 }, 0, { 40, 0.2, 40 }, "Game/Materials/Ground.material")
     SpawnBox({ 0, 0.5, 0 }, 0.3, { 1, 1, 1 }, "Game/Materials/Red.material")

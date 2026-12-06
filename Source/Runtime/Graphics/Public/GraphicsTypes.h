@@ -393,69 +393,6 @@ inline std::span<const u8> GetBitmapMipTexels(const Bitmap& bitmap, u32 mip)
     return offset + size <= bitmap.cpu_texels.size() ? std::span<const u8>(bitmap.cpu_texels).subspan(offset, size) : std::span<const u8>();
 }
 
-// How a material map's texels are read: sRGB color is decoded to linear by the
-// sampler, and linear data such as normals is read as stored.
-enum class ColorSpace : u8
-{
-    Linear = 0,
-    SRGB = 1
-};
-
-// The parameters of a material as the G-buffer shader reads them: the head of
-// MaterialData in Common/Types.hlsl, so the std430 rules apply.
-struct MaterialParameters
-{
-    Vector4 base_color;
-    Vector3 emissive;
-    float metallic;
-    float roughness;
-    float normal_scale;
-    float occlusion_strength;
-    u32 padding;
-};
-
-// A texture a material samples, the UV set it samples it with, how often it repeats
-// over one unit of that set, and how its texels are read. A bitmap of 0 samples the
-// default texture of the map.
-struct MaterialMap
-{
-    u64 bitmap;
-    float uv_scale;
-    u8 uv_set;
-    ColorSpace color_space;
-};
-
-// A glTF metallic-roughness material. A cooked material is this struct as laid
-// out in memory, so it loads with one copy. AssetCompiler::WriteMaterial writes the same
-// layout.
-struct Material
-{
-    // 'MATL' read as a little-endian u32: the header of a cooked material.
-    static constexpr u32 AssetMagic = 0x4C54414Du;
-    static constexpr u32 AssetVersion = 3;
-    static constexpr std::string_view AssetName = "Material";
-
-    MaterialParameters parameters;
-
-    MaterialMap base_color_map;
-
-    // Roughness in green and metallic in blue.
-    MaterialMap metallic_roughness_map;
-    MaterialMap normal_map;
-
-    // Occlusion in red.
-    MaterialMap occlusion_map;
-    MaterialMap emissive_map;
-};
-
-static_assert(sizeof(MaterialParameters) == 48);
-static_assert(sizeof(MaterialMap) == 16);
-static_assert(sizeof(Material) == 128);
-
-// What a slot without a material, and an instance without a parent, draws with: a
-// white dielectric with no maps.
-extern const Material DefaultMaterial;
-
 enum class ShaderStage : u8
 {
     Vertex,
@@ -615,12 +552,22 @@ struct MaterialSlot
     u64 material;
 };
 
+// Where the vertices and indices of a mesh lie in the geometry pools: the offset is the
+// first one, the size how many.
+struct MeshAllocation
+{
+    BlockAllocator::Block vertices;
+    BlockAllocator::Block indices;
+};
+
 /**
- * CPU-side triangle mesh data.
+ * A triangle mesh, built at runtime or loaded as an asset.
  *
- * The same mesh representation is used for models and transient UI geometry.
+ * Once Graphics has its geometry in the shared pools, the mesh is resident: FindMesh gives it
+ * with its allocation and without its CPU geometry. The shaders read the vertex pool through
+ * its device address (vertex pulling), and every mesh draws from the one index pool.
  * UI vertices store their texture coordinates in the normal.xyz slot so their
- * byte layout remains identical to model vertices.
+ * byte layout remains identical to mesh vertices.
  */
 struct Mesh
 {
@@ -640,9 +587,16 @@ struct Mesh
 
     // The vertices of a mesh asset, followed by its indices, which load straight
     // into the upload ring.
-    u32 vertex_count;
-    u32 index_count;
+    u32 vertex_count = 0;
+    u32 index_count = 0;
     BulkData geometry;
+
+    MeshAllocation allocation;
+
+    bool IsResident() const
+    {
+        return allocation.vertices.IsValid();
+    }
 
     // The layout AssetCompiler::WriteMesh writes: the bounds, the vertex and index counts and
     // the range of the geometry, then the submeshes and the material slots as
@@ -662,34 +616,12 @@ struct Mesh
     }
 };
 
-/**
- * GPU-resident counterpart of a Mesh asset.
- *
- * The vertices and indices live in the shared geometry pools, so every model
- * can be drawn from one index buffer. The vertex pool is addressed by the
- * shaders through its buffer device address (vertex pulling); the submeshes are
- * kept so drawing and culling do not need the CPU mesh.
- */
-struct Model
-{
-    // Its vertices and indices in the pools: the offset is the first one, the size how many.
-    BlockAllocator::Block vertices;
-    BlockAllocator::Block indices;
-
-    AABB aabb;
-
-    std::vector<Submesh> submeshes;
-
-    // The asset ID of the material of each slot of the mesh, 0 for DefaultMaterial.
-    std::vector<u64> materials;
-};
-
-// An instance of a model in the top level acceleration structure. The custom
+// An instance of a mesh in the top level acceleration structure. The custom
 // index is read back from a hit by a shader, and has 24 bits.
 struct TopLevelInstance
 {
     Matrix4x4f transform;
-    u64 model = 0;
+    u64 mesh = 0;
     u32 custom_index = 0;
 };
 

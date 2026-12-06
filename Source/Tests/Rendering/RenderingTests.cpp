@@ -51,10 +51,10 @@ namespace
 
     void CheckDrawRecords()
     {
-        Model model;
-        model.vertices = { 100, 24, 0 };
-        model.indices = { 500, 72, 0 };
-        model.submeshes =
+        Mesh mesh;
+        mesh.allocation.vertices = { 100, 24, 0 };
+        mesh.allocation.indices = { 500, 72, 0 };
+        mesh.submeshes =
         {
             { 0, 36, { Vector3(-1.0f, -1.0f, -1.0f), Vector3(1.0f, 1.0f, 1.0f) }, 1 },
             { 36, 36, { Vector3(0.0f, 2.0f, 4.0f), Vector3(2.0f, 4.0f, 8.0f) }, 0 }
@@ -62,7 +62,7 @@ namespace
 
         const u32 materials[] = { 7, 9 };
         std::vector<GPUDrawRecord> records;
-        BuildDrawRecords(model, 3, materials, records);
+        BuildDrawRecords(mesh, 3, materials, records);
 
         assert(records.size() == 2);
         assert(records[0].instance == 3 && records[0].first_index == 500 && records[0].index_count == 36);

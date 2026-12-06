@@ -425,11 +425,12 @@ ComputePipelineHandle GetComputePipeline(u64 compute_shader);
 void UnloadTexture(u64 key);
 const Texture2D* FindTexture(u64 key);
 
-// The keys of the 1x1 textures a material map without a bitmap samples, which
-// are loaded before any frame. White leaves the factor of the map as it is, and
-// the normal is flat in tangent space.
+// A 1x1 white texture, loaded before any frame, for what samples a texture it does not have.
 constexpr u64 DefaultTextureKey = HashName("DefaultTexture");
-constexpr u64 DefaultNormalTextureKey = HashName("DefaultNormalTexture");
+
+// Uploads the bitmap, with its texels in cpu_texels, as the texture under the key, which
+// FindTexture finds once the GPU has it. A texture already under the key is replaced.
+Task<bool> CreateTexture(u64 key, Bitmap bitmap);
 
 // The compute shader that draws the thumbnails of image array stats, which a game that
 // shows them cooks from the Rocket mount.
@@ -463,9 +464,13 @@ using FullscreenPassCallback = std::move_only_function<UserBuffer(RenderPassCont
 // even while the shaders are not loaded, and draws nothing until they are.
 void AddFullscreenPass(RenderGraph& graph, const FullscreenPassDesc& desc, FullscreenPassCallback fill);
 
-Task<bool> CreateModel(u64 key, Mesh mesh);
-void UnloadModel(u64 key);
-const Model* FindModel(u64 key);
+// Uploads the geometry of the mesh to the pools under the key. A mesh already under the key,
+// created or cooked, is replaced.
+Task<bool> CreateMesh(u64 key, Mesh mesh);
+void DestroyMesh(u64 key);
+
+// The resident mesh under the key, or null while the GPU does not have it.
+const Mesh* FindMesh(u64 key);
 
 // The fonts of loaded font assets, under the IDs of their assets.
 const Font* FindFont(u64 key);

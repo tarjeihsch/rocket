@@ -41,7 +41,6 @@ target_link_libraries(Asset
         Rocket::Core
         Rocket::RHI
     PRIVATE
-        Rocket::Graphics
         Rocket::Audio
         zstd
 )

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <Application.h>
+#include <Asset.h>
 #include <Common/RHI.h>
 #include <Jobs/JobResume.h>
 #include <Jobs/JobSystem.h>
@@ -472,7 +473,7 @@ namespace
     std::unordered_map<u64, std::unique_ptr<RHI::GPUShader>> s_shaders;
 
     std::unordered_map<u64, Texture2D> s_textures;
-    std::unordered_map<u64, Model> s_models;
+    std::unordered_map<u64, Mesh> s_meshes;
     std::unordered_map<u64, Font> s_fonts;
 
     // The instances a top level structure is built from in a frame, and the size of
@@ -492,7 +493,7 @@ namespace
 
     struct AccelerationStructures
     {
-        // The bottom level structure of each model under its key, and the keys of the
+        // The bottom level structure of each mesh under its key, and the keys of the
         // ones the next frame builds.
         std::unordered_map<u64, StructureStorage> bottom_levels;
         std::vector<u64> pending;
@@ -526,22 +527,22 @@ namespace
         return storage;
     }
 
-    // The builder of the geometry of the model in the geometry pools, one for each
+    // The builder of the geometry of the mesh in the geometry pools, one for each
     // submesh. It holds the addresses of the pools, so it is made when it is used.
-    std::unique_ptr<RHI::GPUAccelerationStructureBuilder> CreateBottomLevelBuilder(const Model& model)
+    std::unique_ptr<RHI::GPUAccelerationStructureBuilder> CreateBottomLevelBuilder(const Mesh& mesh)
     {
         std::unique_ptr<RHI::GPUAccelerationStructureBuilder> builder(RHI::GetRHI()->CreateAccelerationStructureBuilder(RHI::GPUAccelerationStructureType::BottomLevel));
 
-        for (const Submesh& submesh : model.submeshes)
+        for (const Submesh& submesh : mesh.submeshes)
         {
             RHI::GPUAccelerationStructureTriangles triangles;
             triangles.vertex_buffer = s_vertex_pool.GetBuffer();
-            triangles.vertex_offset = model.vertices.offset * sizeof(Vertex);
+            triangles.vertex_offset = mesh.allocation.vertices.offset * sizeof(Vertex);
             triangles.vertex_format = RHI::GPUFormat::RGB32_FLOAT;
             triangles.vertex_stride = sizeof(Vertex);
-            triangles.vertex_count = static_cast<u32>(model.vertices.size);
+            triangles.vertex_count = static_cast<u32>(mesh.allocation.vertices.size);
             triangles.index_buffer = s_index_pool.GetBuffer();
-            triangles.index_offset = (model.indices.offset + submesh.first_index) * sizeof(u32);
+            triangles.index_offset = (mesh.allocation.indices.offset + submesh.first_index) * sizeof(u32);
             triangles.index_count = submesh.index_count;
 
             builder->AddTriangles(triangles);
@@ -550,10 +551,10 @@ namespace
         return builder;
     }
 
-    // Creates the bottom level structure of the model, which the next frame builds.
+    // Creates the bottom level structure of the mesh, which the next frame builds.
     void CreateBottomLevel(u64 key)
     {
-        s_acceleration_structures.bottom_levels[key] = CreateStructureStorage(RHI::GPUAccelerationStructureType::BottomLevel, CreateBottomLevelBuilder(s_models.at(key))->GetSizes(), "BLAS");
+        s_acceleration_structures.bottom_levels[key] = CreateStructureStorage(RHI::GPUAccelerationStructureType::BottomLevel, CreateBottomLevelBuilder(s_meshes.at(key))->GetSizes(), "BLAS");
         s_acceleration_structures.pending.push_back(key);
     }
 
@@ -985,7 +986,6 @@ namespace
     const RHI::GPUShader* FindShader(u64 id)
     {
         const auto existing = s_shaders.find(id);
-        ensure(existing != s_shaders.end(), "The shader %016llx is not loaded", id);
 
         return existing != s_shaders.end() ? existing->second.get() : nullptr;
     }
@@ -1844,7 +1844,7 @@ void RenderGraph::AddCopyPass(
     state->passes.push_back(std::move(pass));
 }
 
-// Builds the bottom level structures of the models loaded since the last frame, one
+// Builds the bottom level structures of the meshes loaded since the last frame, one
 // after the other in the scratch memory of the largest.
 static void AddBottomLevelBuildPass(RenderGraph& graph)
 {
@@ -1875,7 +1875,7 @@ static void AddBottomLevelBuildPass(RenderGraph& graph)
         {
             StructureStorage& bottom_level = s_acceleration_structures.bottom_levels.at(key);
 
-            command_list->BuildAccelerationStructure(CreateBottomLevelBuilder(s_models.at(key)).get(), bottom_level.structure.get(), scratch_buffer);
+            command_list->BuildAccelerationStructure(CreateBottomLevelBuilder(s_meshes.at(key)).get(), bottom_level.structure.get(), scratch_buffer);
 
             // The next build reuses the scratch memory, and the top level build and
             // the passes that trace read the structure.
@@ -1910,7 +1910,7 @@ TopLevelAS RenderGraph::BuildTopLevelAS(std::span<const TopLevelInstance> instan
     {
         RHI::GPUAccelerationStructureInstance native_instance;
         native_instance.custom_index = instance.custom_index;
-        native_instance.blas = s_acceleration_structures.bottom_levels.at(instance.model).structure.get();
+        native_instance.blas = s_acceleration_structures.bottom_levels.at(instance.mesh).structure.get();
 
         // The matrix has its translation in the last row, and the native one in the
         // last column.
@@ -2379,8 +2379,28 @@ void SetBackBufferExtent(Vector2i extent)
     s_frame.swapchain_stale = true;
 }
 
+// Graphics' own shaders, requested once the mount lists them. Asset shuts down first and
+// unloads them, pinned or not, so they are never unpinned.
+static constexpr u64 GraphicsShaderKeys[] = { FullscreenVertexShaderKey, StatThumbnailShaderKey };
+static bool s_shaders_requested[std::size(GraphicsShaderKeys)] = {};
+
+static void RequestGraphicsShaders()
+{
+    for (size_t index = 0; index < std::size(GraphicsShaderKeys); ++index)
+    {
+        if (!s_shaders_requested[index] && AssetManager::Get().Exists(GraphicsShaderKeys[index]))
+        {
+            AssetManager::Get().Pin(GraphicsShaderKeys[index]);
+            AssetManager::Get().LoadInBackground(GraphicsShaderKeys[index]);
+            s_shaders_requested[index] = true;
+        }
+    }
+}
+
 bool BeginFrame()
 {
+    RequestGraphicsShaders();
+
     if (s_frame.swapchain_stale)
     {
         // A minimized window, or an extent of zero, has nothing to draw to. The swapchain
@@ -3062,6 +3082,16 @@ static Task<bool> EndTextureUpload(u64 key, const Bitmap& bitmap, TextureUpload 
     co_return RegisterTexture2D(&entry);
 }
 
+Task<bool> CreateTexture(u64 key, Bitmap bitmap)
+{
+    bitmap.texels.size = bitmap.cpu_texels.size();
+
+    TextureUpload texture_upload = co_await BeginTextureUpload(bitmap);
+    memcpy(texture_upload.texels, bitmap.cpu_texels.data(), bitmap.cpu_texels.size());
+
+    co_return co_await EndTextureUpload(key, bitmap, std::move(texture_upload));
+}
+
 void UnloadTexture(u64 key)
 {
     const auto existing = s_textures.find(key);
@@ -3089,33 +3119,31 @@ const Texture2D* FindTexture(u64 key)
     return existing != s_textures.end() ? &existing->second : nullptr;
 }
 
-static Model AllocateModel(const Mesh& mesh, u32 vertex_count, u32 index_count)
+static Mesh AllocateMesh(const Mesh& mesh, u32 vertex_count, u32 index_count)
 {
-    Model model;
-    model.vertices = s_vertex_pool.Allocate(vertex_count);
-    model.indices = s_index_pool.Allocate(index_count);
-    model.aabb = mesh.aabb;
-    model.submeshes = mesh.submeshes;
+    Mesh resident;
+    resident.submeshes = mesh.submeshes;
+    resident.material_slots = mesh.material_slots;
+    resident.aabb = mesh.aabb;
+    resident.vertex_count = vertex_count;
+    resident.index_count = index_count;
+    resident.allocation.vertices = s_vertex_pool.Allocate(vertex_count);
+    resident.allocation.indices = s_index_pool.Allocate(index_count);
 
-    for (const MaterialSlot& slot : mesh.material_slots)
-    {
-        model.materials.push_back(slot.material);
-    }
-
-    return model;
+    return resident;
 }
 
 // The block holds the vertices, then the indices.
-static Task<void> UploadModel(u64 key, Model model, Upload* upload, u32 vertex_count, u32 index_count)
+static Task<void> UploadMesh(u64 key, Mesh mesh, Upload* upload)
 {
-    const u64 vertex_size = static_cast<u64>(vertex_count) * sizeof(Vertex);
-    const u64 index_size = static_cast<u64>(index_count) * sizeof(u32);
+    const u64 vertex_size = static_cast<u64>(mesh.vertex_count) * sizeof(Vertex);
+    const u64 index_size = static_cast<u64>(mesh.index_count) * sizeof(u32);
 
     // The pools are shared by both queues, so the copies need no handover. The
     // frame waiting for the fence is what orders its draws after them.
     RHI::GPUCommandList* command_list = co_await RecordUpload{ *upload };
-    command_list->CopyBufferToBuffer(s_upload_queue.ring_buffer.get(), s_vertex_pool.GetBuffer(), vertex_size, upload->offset, model.vertices.offset * sizeof(Vertex));
-    command_list->CopyBufferToBuffer(s_upload_queue.ring_buffer.get(), s_index_pool.GetBuffer(), index_size, upload->offset + vertex_size, model.indices.offset * sizeof(u32));
+    command_list->CopyBufferToBuffer(s_upload_queue.ring_buffer.get(), s_vertex_pool.GetBuffer(), vertex_size, upload->offset, mesh.allocation.vertices.offset * sizeof(Vertex));
+    command_list->CopyBufferToBuffer(s_upload_queue.ring_buffer.get(), s_index_pool.GetBuffer(), index_size, upload->offset + vertex_size, mesh.allocation.indices.offset * sizeof(u32));
 
     co_await WaitForUpload{ upload->value };
 
@@ -3123,11 +3151,10 @@ static Task<void> UploadModel(u64 key, Model model, Upload* upload, u32 vertex_c
     // this upload.
     s_upload_queue.acquire_value = s_upload_queue.fence->GetCompletedValue();
 
-    // A model already loaded under the key gives back its ranges of the pools
-    // before it is replaced, once the GPU is done reading them.
-    UnloadModel(key);
+    // A mesh already under the key gives back its ranges of the pools before it is replaced.
+    DestroyMesh(key);
 
-    s_models.emplace(key, std::move(model));
+    s_meshes.emplace(key, std::move(mesh));
 
     if (RHI::GetRHI()->GetAdapater().raytracing_support)
     {
@@ -3135,44 +3162,31 @@ static Task<void> UploadModel(u64 key, Model model, Upload* upload, u32 vertex_c
     }
 }
 
-static Task<void> LoadModel(u64 key, const Mesh& mesh, const BulkReader& bulk)
-{
-    Model model = AllocateModel(mesh, mesh.vertex_count, mesh.index_count);
-
-    Upload* upload = co_await AllocateUpload(mesh.geometry.size);
-    co_await bulk.Read(mesh.geometry, s_upload_queue.ring_data + upload->offset);
-
-    co_await UploadModel(key, std::move(model), upload, mesh.vertex_count, mesh.index_count);
-}
-
-Task<bool> CreateModel(u64 key, Mesh mesh)
+Task<bool> CreateMesh(u64 key, Mesh mesh)
 {
     if (mesh.vertices.empty() || mesh.faces.empty())
     {
         co_return false;
     }
 
-    const u32 vertex_count = static_cast<u32>(mesh.vertices.size());
-    const u32 index_count = static_cast<u32>(mesh.faces.size() * 3);
+    Mesh resident = AllocateMesh(mesh, static_cast<u32>(mesh.vertices.size()), static_cast<u32>(mesh.faces.size() * 3));
 
-    Model model = AllocateModel(mesh, vertex_count, index_count);
-
-    const u64 vertex_size = static_cast<u64>(vertex_count) * sizeof(Vertex);
-    const u64 index_size = static_cast<u64>(index_count) * sizeof(u32);
+    const u64 vertex_size = static_cast<u64>(resident.vertex_count) * sizeof(Vertex);
+    const u64 index_size = static_cast<u64>(resident.index_count) * sizeof(u32);
 
     Upload* upload = co_await AllocateUpload(vertex_size + index_size);
     memcpy(s_upload_queue.ring_data + upload->offset, mesh.vertices.data(), vertex_size);
     memcpy(s_upload_queue.ring_data + upload->offset + vertex_size, mesh.faces.data(), index_size);
 
-    co_await UploadModel(key, std::move(model), upload, vertex_count, index_count);
+    co_await UploadMesh(key, std::move(resident), upload);
 
     co_return true;
 }
 
-void UnloadModel(u64 key)
+void DestroyMesh(u64 key)
 {
-    const auto existing = s_models.find(key);
-    if (existing == s_models.end())
+    const auto existing = s_meshes.find(key);
+    if (existing == s_meshes.end())
     {
         return;
     }
@@ -3182,10 +3196,10 @@ void UnloadModel(u64 key)
     s_acceleration_structures.bottom_levels.erase(key);
     std::erase(s_acceleration_structures.pending, key);
 
-    s_vertex_pool.Free(existing->second.vertices);
-    s_index_pool.Free(existing->second.indices);
+    s_vertex_pool.Free(existing->second.allocation.vertices);
+    s_index_pool.Free(existing->second.allocation.indices);
 
-    s_models.erase(existing);
+    s_meshes.erase(existing);
 }
 
 
@@ -3314,6 +3328,8 @@ void ShutdownGraphics()
 {
     RHI::GetRHI()->WaitIdle();
 
+    std::ranges::fill(s_shaders_requested, false);
+
     // No frame reads anything any more, and the releases may free resources of the pools,
     // which have to go before the pools do.
     s_deferred_releases.RunAll();
@@ -3348,7 +3364,7 @@ void ShutdownGraphics()
     s_readback = ReadbackState();
     s_thumbnail_sizes.clear();
     s_acceleration_structures = AccelerationStructures();
-    s_models.clear();
+    s_meshes.clear();
     s_textures.clear();
 
     // The stats leave the registry here, while it is still alive.
@@ -3367,11 +3383,11 @@ void ShutdownGraphics()
     s_memory_pools = MemoryPools();
 }
 
-const Model* FindModel(u64 key)
+const Mesh* FindMesh(u64 key)
 {
-    const auto existing = s_models.find(key);
+    const auto existing = s_meshes.find(key);
 
-    return existing != s_models.end() ? &existing->second : nullptr;
+    return existing != s_meshes.end() ? &existing->second : nullptr;
 }
 
 Task<bool> Bitmap::OnLoaded(u64 id, Bitmap& bitmap, const BulkReader& bulk)
@@ -3408,7 +3424,13 @@ void Bitmap::OnUnloaded(u64 id)
 
 Task<bool> Mesh::OnLoaded(u64 id, Mesh& mesh, const BulkReader& bulk)
 {
-    co_await LoadModel(id, mesh, bulk);
+    Mesh resident = AllocateMesh(mesh, mesh.vertex_count, mesh.index_count);
+    mesh.allocation = resident.allocation;
+
+    Upload* upload = co_await AllocateUpload(mesh.geometry.size);
+    co_await bulk.Read(mesh.geometry, s_upload_queue.ring_data + upload->offset);
+
+    co_await UploadMesh(id, std::move(resident), upload);
 
     Log::Printf("[Asset] Loaded %s on the GPU\n", bulk.path.c_str());
 
@@ -3417,7 +3439,7 @@ Task<bool> Mesh::OnLoaded(u64 id, Mesh& mesh, const BulkReader& bulk)
 
 void Mesh::OnUnloaded(u64 id)
 {
-    UnloadModel(id);
+    DestroyMesh(id);
 }
 
 Task<bool> Font::OnLoaded(u64 id, Font& font, const BulkReader& bulk)
@@ -3692,27 +3714,20 @@ public:
             RHI::GetRHI()->SetAccelerationStructure(s_acceleration_structures.top_level_index, s_acceleration_structures.top_level.structure.get());
         }
 
-        // White leaves a material's factor as it is, and the flat normal points straight
-        // out of the surface in tangent space. Their one texel is written into the
-        // ring where a bitmap asset reads its texels from the file.
-        Bitmap bitmap;
-        bitmap.width = 1;
-        bitmap.height = 1;
-        bitmap.format = BitmapFormat::RGBA8;
-        bitmap.mip_count = 1;
-        bitmap.texels.size = 4;
+        AssetManager& asset_manager = AssetManager::Get();
+        asset_manager.RegisterAsset<Mesh>();
+        asset_manager.RegisterAsset<Bitmap>();
+        asset_manager.RegisterAsset<Font>();
+        asset_manager.RegisterAsset<Shader>();
 
-        const u8 white[] = { 255, 255, 255, 255 };
-        const u8 flat_normal[] = { 128, 128, 255, 255 };
+        Bitmap white;
+        white.width = 1;
+        white.height = 1;
+        white.format = BitmapFormat::RGBA8;
+        white.mip_count = 1;
+        white.cpu_texels = { 255, 255, 255, 255 };
 
-        // The defaults are loaded before any frame, so every material finds them.
-        TextureUpload white_upload = RunBlocking(BeginTextureUpload(bitmap), JobLane::Main);
-        memcpy(white_upload.texels, white, sizeof(white));
-        RunBlocking(EndTextureUpload(DefaultTextureKey, bitmap, std::move(white_upload)), JobLane::Main);
-
-        TextureUpload flat_normal_upload = RunBlocking(BeginTextureUpload(bitmap), JobLane::Main);
-        memcpy(flat_normal_upload.texels, flat_normal, sizeof(flat_normal));
-        RunBlocking(EndTextureUpload(DefaultNormalTextureKey, bitmap, std::move(flat_normal_upload)), JobLane::Main);
+        RunBlocking(CreateTexture(DefaultTextureKey, std::move(white)), JobLane::Main);
 
         TickScheduler::Register(TickScheduler::Stage::Render, 0, "RenderFrame", TickRenderFrame);
     }
@@ -3730,7 +3745,7 @@ DECLARE_MODULE(GraphicsModule);
 static_assert(sizeof(Vertex) == 60 && sizeof(Color32) == 4);
 static_assert(offsetof(Vertex, normal) == 12 && offsetof(Vertex, color) == 24 && offsetof(Vertex, uv0) == 28 && offsetof(Vertex, uv1) == 36 && offsetof(Vertex, tangent) == 44);
 
-static uint64_t BuildModel(Mesh mesh, const char* name)
+static uint64_t BuildMesh(Mesh mesh, const char* name)
 {
     if (name == nullptr || mesh.vertices.empty() || mesh.faces.empty())
     {
@@ -3738,7 +3753,7 @@ static uint64_t BuildModel(Mesh mesh, const char* name)
     }
 
     const u64 key = HashName(name);
-    Spawn(CreateModel(key, std::move(mesh)), JobLane::Main);
+    Spawn(CreateMesh(key, std::move(mesh)), JobLane::Main);
     return key;
 }
 
@@ -3837,7 +3852,7 @@ GRAPHICS_API void Graphics_MeshBuilderClear(MeshBuilder* builder)
 
 GRAPHICS_API uint64_t Graphics_MeshBuilderBuild(const MeshBuilder* builder, const char* name)
 {
-    return BuildModel(builder->Build(), name);
+    return BuildMesh(builder->Build(), name);
 }
 
 GRAPHICS_API PrimitiveBuilder* Graphics_CreatePrimitiveBuilder()
@@ -3862,16 +3877,16 @@ GRAPHICS_API void Graphics_PrimitiveBuilderSetExtent(PrimitiveBuilder* builder, 
 
 GRAPHICS_API uint64_t Graphics_PrimitiveBuilderBuildTriangle(const PrimitiveBuilder* builder, const char* name)
 {
-    return BuildModel(builder->BuildTriangle(), name);
+    return BuildMesh(builder->BuildTriangle(), name);
 }
 
 GRAPHICS_API uint64_t Graphics_PrimitiveBuilderBuildQuad(const PrimitiveBuilder* builder, const char* name)
 {
-    return BuildModel(builder->BuildQuad(), name);
+    return BuildMesh(builder->BuildQuad(), name);
 }
 
 GRAPHICS_API uint64_t Graphics_PrimitiveBuilderBuildBox(const PrimitiveBuilder* builder, const char* name)
 {
-    return BuildModel(builder->BuildBox(), name);
+    return BuildMesh(builder->BuildBox(), name);
 }
 }

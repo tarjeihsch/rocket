@@ -9,6 +9,7 @@
 #include <Asset.h>
 #include <Graphics.h>
 #include <GraphicsUtils.h>
+#include <Jobs/Task.h>
 #include <Log.h>
 #include <Math/MathUtils.h>
 #include <Module.h>
@@ -208,20 +209,20 @@ namespace Rendering
         }
     }
 
-    static void PinModel(u64 model)
+    static void PinMesh(u64 mesh)
     {
-        if (IsCooked(model))
+        if (IsCooked(mesh))
         {
-            AssetManager::Get().Pin(model);
-            AssetManager::Get().LoadInBackground(model);
+            AssetManager::Get().Pin(mesh);
+            AssetManager::Get().LoadInBackground(mesh);
         }
     }
 
-    static void UnpinModel(u64 model)
+    static void UnpinMesh(u64 mesh)
     {
-        if (IsCooked(model))
+        if (IsCooked(mesh))
         {
-            AssetManager::Get().Unpin(model);
+            AssetManager::Get().Unpin(mesh);
         }
     }
 
@@ -249,7 +250,7 @@ namespace Rendering
 
         g_rendering_scene.instances.ForEach([](u32, InstanceRecord& record)
         {
-            UnpinModel(record.model);
+            UnpinMesh(record.mesh);
         });
 
         for (const auto& [asset, entry] : g_rendering_scene.materials)
@@ -279,12 +280,12 @@ namespace Rendering
         g_rendering_scene.environment = {};
     }
 
-    // Draw records of an instance whose model is resident, or a place on the pending list.
+    // Draw records of an instance whose mesh is resident, or a place on the pending list.
     static void BuildInstanceDraws(u32 id, InstanceRecord& record)
     {
-        const Model* model = FindModel(record.model);
+        const Mesh* mesh = FindMesh(record.mesh);
 
-        if (model == nullptr)
+        if (mesh == nullptr)
         {
             if (!record.pending)
             {
@@ -298,20 +299,20 @@ namespace Rendering
         record.pending = false;
 
         std::vector<u32> slot_materials;
-        slot_materials.reserve(model->materials.size());
+        slot_materials.reserve(mesh->material_slots.size());
 
-        for (u32 slot = 0; slot < model->materials.size(); ++slot)
+        for (u32 slot = 0; slot < mesh->material_slots.size(); ++slot)
         {
             const u64 asset = slot < record.material_overrides.size() && record.material_overrides[slot] != 0
                 ? record.material_overrides[slot]
-                : model->materials[slot];
+                : mesh->material_slots[slot].material;
 
             record.materials.push_back(asset);
             slot_materials.push_back(AcquireMaterial(asset));
         }
 
         std::vector<GPUDrawRecord> records;
-        BuildDrawRecords(*model, static_cast<u32>(record.gpu_instance.offset), slot_materials, records);
+        BuildDrawRecords(*mesh, static_cast<u32>(record.gpu_instance.offset), slot_materials, records);
 
         if (records.empty())
         {
@@ -371,7 +372,7 @@ namespace Rendering
                 return true;
             }
 
-            if (FindModel(record->model) == nullptr)
+            if (FindMesh(record->mesh) == nullptr)
             {
                 return false;
             }
@@ -410,7 +411,7 @@ namespace Rendering
         return std::ranges::all_of(ShaderKeys, [](u64 key) { return AssetManager::Get().GetState(key) == AssetState::Loaded; });
     }
 
-    InstanceHandle CreateInstance(u64 model, const Matrix4x4& transform, const InstanceParams& params)
+    InstanceHandle CreateInstance(u64 mesh, const Matrix4x4& transform, const InstanceParams& params)
     {
         Scene& scene = g_rendering_scene;
 
@@ -420,7 +421,7 @@ namespace Rendering
         }
 
         InstanceRecord record;
-        record.model = model;
+        record.mesh = mesh;
         record.transform = transform;
         record.params = params;
         record.gpu_instance = scene.instance_pool.Allocate(1);
@@ -436,7 +437,7 @@ namespace Rendering
 
         InstanceRecord& stored = *scene.instances.Find(id);
 
-        PinModel(model);
+        PinMesh(mesh);
         MarkInstanceDirty(id, stored);
         BuildInstanceDraws(id, stored);
 
@@ -454,7 +455,7 @@ namespace Rendering
         }
 
         ReleaseInstanceDraws(*record);
-        UnpinModel(record->model);
+        UnpinMesh(record->mesh);
 
         DeferRelease([block = record->gpu_instance]
         {
@@ -481,21 +482,21 @@ namespace Rendering
         }
     }
 
-    void SetModel(InstanceHandle instance, u64 model)
+    void SetMesh(InstanceHandle instance, u64 mesh)
     {
         InstanceRecord* record = g_rendering_scene.instances.Find(instance.id);
 
-        if (record == nullptr || record->model == model)
+        if (record == nullptr || record->mesh == mesh)
         {
             return;
         }
 
         ReleaseInstanceDraws(*record);
-        UnpinModel(record->model);
+        UnpinMesh(record->mesh);
 
-        record->model = model;
+        record->mesh = mesh;
 
-        PinModel(model);
+        PinMesh(mesh);
         BuildInstanceDraws(instance.id, *record);
     }
 
@@ -1151,6 +1152,18 @@ public:
 
     void Init() override
     {
+        AssetManager::Get().RegisterAsset<Material>();
+
+        // A normal map a material does not have samples a normal flat in tangent space.
+        Bitmap flat_normal;
+        flat_normal.width = 1;
+        flat_normal.height = 1;
+        flat_normal.format = BitmapFormat::RGBA8;
+        flat_normal.mip_count = 1;
+        flat_normal.cpu_texels = { 128, 128, 255, 255 };
+
+        RunBlocking(CreateTexture(Rendering::DefaultNormalTextureKey, std::move(flat_normal)), JobLane::Main);
+
         Rendering::InitializeScene();
 
         for (const u64 key : Rendering::ShaderKeys)
@@ -1181,6 +1194,8 @@ public:
         }
 
         Rendering::ShutdownScene();
+
+        UnloadTexture(Rendering::DefaultNormalTextureKey);
     }
 
 private:
@@ -1202,9 +1217,9 @@ namespace
 
 extern "C"
 {
-RENDERING_API uint32_t Rendering_CreateInstance(uint64_t model, const float* position, const float* rotation, const float* scale)
+RENDERING_API uint32_t Rendering_CreateInstance(uint64_t mesh, const float* position, const float* rotation, const float* scale)
 {
-    return Rendering::CreateInstance(model, MakeTransform(position, rotation, scale)).id;
+    return Rendering::CreateInstance(mesh, MakeTransform(position, rotation, scale)).id;
 }
 
 RENDERING_API void Rendering_DestroyInstance(uint32_t instance)

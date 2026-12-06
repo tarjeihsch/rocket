@@ -21,6 +21,7 @@
 #include <ECSTypes.h>
 #include <ECSUtils.h>
 #include <GraphicsTypes.h>
+#include <RenderingTypes.h>
 #include <Hash.h>
 #include <Utils/File.h>
 #include <VMTypes.h>

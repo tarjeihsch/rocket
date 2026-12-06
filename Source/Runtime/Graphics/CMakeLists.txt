@@ -43,6 +43,7 @@ target_link_libraries(Graphics
         Rocket::RHI
     PRIVATE
         Rocket::RHI
+        Rocket::Asset
 )
 
 set_target_properties(Graphics PROPERTIES POSITION_INDEPENDENT_CODE ON)

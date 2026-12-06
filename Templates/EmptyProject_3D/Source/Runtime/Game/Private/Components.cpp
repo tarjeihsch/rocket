@@ -11,7 +11,7 @@ void ComponentMetadata<Renderable>::OnCreate(ActorID, Renderable& renderer)
 	params.visible = renderer.visible;
 	params.cast_shadows = renderer.cast_shadows;
 
-	renderer.handle = Rendering::CreateInstance(renderer.model, Matrix4x4::Identity(), params);
+	renderer.handle = Rendering::CreateInstance(renderer.mesh, Matrix4x4::Identity(), params);
 	Rendering::SetMaterial(renderer.handle, 0, renderer.material);
 }
 

@@ -1,4 +1,4 @@
-#include "GraphicsTypes.h"
+#include "RenderingTypes.h"
 
 const Material DefaultMaterial =
 {

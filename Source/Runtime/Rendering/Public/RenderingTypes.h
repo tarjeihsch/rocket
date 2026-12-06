@@ -15,6 +15,69 @@
 
 #include "RenderingMacros.h"
 
+// How a material map's texels are read: sRGB color is decoded to linear by the
+// sampler, and linear data such as normals is read as stored.
+enum class ColorSpace : u8
+{
+    Linear = 0,
+    SRGB = 1
+};
+
+// The parameters of a material as the G-buffer shader reads them, so the
+// std430 rules apply.
+struct MaterialParameters
+{
+    Vector4 base_color;
+    Vector3 emissive;
+    float metallic;
+    float roughness;
+    float normal_scale;
+    float occlusion_strength;
+    u32 padding;
+};
+
+// A texture a material samples, the UV set it samples it with, how often it repeats
+// over one unit of that set, and how its texels are read. A bitmap of 0 samples the
+// default texture of the map.
+struct MaterialMap
+{
+    u64 bitmap;
+    float uv_scale;
+    u8 uv_set;
+    ColorSpace color_space;
+};
+
+// A glTF metallic-roughness material. A cooked material is this struct as laid
+// out in memory, so it loads with one copy. AssetCompiler::WriteMaterial writes the same
+// layout.
+struct Material
+{
+    // 'MATL' read as a little-endian u32: the header of a cooked material.
+    static constexpr u32 AssetMagic = 0x4C54414Du;
+    static constexpr u32 AssetVersion = 3;
+    static constexpr std::string_view AssetName = "Material";
+
+    MaterialParameters parameters;
+
+    MaterialMap base_color_map;
+
+    // Roughness in green and metallic in blue.
+    MaterialMap metallic_roughness_map;
+    MaterialMap normal_map;
+
+    // Occlusion in red.
+    MaterialMap occlusion_map;
+    MaterialMap emissive_map;
+};
+
+static_assert(sizeof(MaterialParameters) == 48);
+static_assert(sizeof(MaterialMap) == 16);
+static_assert(sizeof(Material) == 128);
+
+// What a slot without a material, and an instance without a parent, draws with: a
+// white dielectric with no maps.
+extern const Material DefaultMaterial;
+
 namespace Rendering
 {
     inline constexpr u32 DefaultLayer = 1u << 0;
@@ -407,11 +470,11 @@ namespace Rendering
 
     struct InstanceRecord
     {
-        u64 model = 0;
+        u64 mesh = 0;
         Matrix4x4 transform = Matrix4x4::Identity();
         InstanceParams params;
 
-        // Per material slot, 0 where the model's own material is drawn.
+        // Per material slot, 0 where the mesh's own material is drawn.
         std::vector<u64> material_overrides;
 
         // The materials the draw records hold, by asset ID.
@@ -420,7 +483,7 @@ namespace Rendering
         BlockAllocator::Block gpu_instance;
         BlockAllocator::Block draw_records;
 
-        // Waiting for its model to become resident.
+        // Waiting for its mesh to become resident.
         bool pending = false;
         bool dirty = false;
     };
@@ -491,6 +554,10 @@ namespace Rendering
         bool initialized = false;
     };
 
+    // The 1x1 flat normal a material's normal map samples when it has no bitmap, which the module
+    // creates as it starts.
+    constexpr u64 DefaultNormalTextureKey = HashName("DefaultNormalTexture");
+
     // The shaders of the passes, which load with the module.
     constexpr u64 CullingShaderKey = HashName("Rocket/Shaders/Rendering/Culling.comp.shader");
     constexpr u64 GBufferVertexShaderKey = HashName("Rocket/Shaders/Rendering/GBuffer.vert.shader");
@@ -506,7 +573,6 @@ namespace Rendering
         GBufferFragmentShaderKey,
         LightingShaderKey,
         SkyShaderKey,
-        FullscreenVertexShaderKey,
         TonemapFragmentShaderKey
     };
 

@@ -15,7 +15,6 @@
 #include <AudioTypes.h>
 #include <CommandLine.h>
 #include <CVar.h>
-#include <GraphicsTypes.h>
 #include <Jobs/JobSystem.h>
 #include <Log.h>
 #include <Module.h>
@@ -770,11 +769,6 @@ public:
     {
         AssetManager& asset_manager = AssetManager::Get();
 
-        asset_manager.RegisterAsset<Mesh>();
-        asset_manager.RegisterAsset<Bitmap>();
-        asset_manager.RegisterAsset<Font>();
-        asset_manager.RegisterAsset<Shader>();
-        asset_manager.RegisterAsset<Material>();
         asset_manager.RegisterAsset<AudioClip>();
 
         // After the coroutines of the loads have been pumped, so a reload does not

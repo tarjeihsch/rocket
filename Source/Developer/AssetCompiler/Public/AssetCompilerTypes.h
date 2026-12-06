@@ -16,6 +16,7 @@
 #include <AudioTypes.h>
 #include <ECSTypes.h>
 #include <GraphicsTypes.h>
+#include <RenderingTypes.h>
 #include <VMTypes.h>
 
 namespace AssetCompiler

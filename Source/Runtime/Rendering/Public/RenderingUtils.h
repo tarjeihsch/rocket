@@ -13,7 +13,7 @@
 namespace Rendering
 {
     GPUInstance MakeGPUInstance(const Matrix4x4& transform, const InstanceParams& params);
-    void BuildDrawRecords(const Model& model, u32 instance, std::span<const u32> slot_materials, std::vector<GPUDrawRecord>& records);
+    void BuildDrawRecords(const Mesh& mesh, u32 instance, std::span<const u32> slot_materials, std::vector<GPUDrawRecord>& records);
     bool ResolveMaterial(const Material& material, const TextureLookup& find_texture, GPUMaterial& resolved);
     FrustumPlanes ComputeFrustumPlanes(const Matrix4x4& view_projection);
     bool IntersectsFrustum(const FrustumPlanes& planes, const Vector3f& center, const Vector3f& extent);

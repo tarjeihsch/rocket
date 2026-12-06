@@ -186,20 +186,20 @@ namespace
         readback.Reset();
     }
 
-    void CheckRuntimeModel()
+    void CheckRuntimeMesh()
     {
         constexpr u64 key = HashName("HeadlessBox");
 
-        assert(RunBlocking(CreateModel(key, PrimitiveBuilder().BuildBox()), JobLane::Main));
+        assert(RunBlocking(CreateMesh(key, PrimitiveBuilder().BuildBox()), JobLane::Main));
 
-        const Model* model = FindModel(key);
-        assert(model != nullptr);
-        assert(model->submeshes.size() == 1 && model->submeshes[0].index_count == 36);
-        assert(model->materials.size() == 1 && model->materials[0] == 0);
-        assert(model->vertices.size >= 24 && model->indices.size >= 36);
+        const Mesh* mesh = FindMesh(key);
+        assert(mesh != nullptr && mesh->IsResident() && mesh->vertices.empty());
+        assert(mesh->submeshes.size() == 1 && mesh->submeshes[0].index_count == 36);
+        assert(mesh->material_slots.size() == 1 && mesh->material_slots[0].material == 0);
+        assert(mesh->allocation.vertices.size >= 24 && mesh->allocation.indices.size >= 36);
 
-        UnloadModel(key);
-        assert(FindModel(key) == nullptr);
+        DestroyMesh(key);
+        assert(FindMesh(key) == nullptr);
     }
 }
 
@@ -219,7 +219,7 @@ int main()
     CheckFrames(16, 8);
     CheckScheduledFrames();
     CheckBufferReadback();
-    CheckRuntimeModel();
+    CheckRuntimeMesh();
 
     Module::Unregister(Module::GetModule("GraphicsModule"));
     Module::Unregister(Module::GetModule("RHIModule"));
