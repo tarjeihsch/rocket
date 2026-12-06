@@ -50,7 +50,7 @@ option(GAME_BUILD_SHARED "Build the game as a shared library" OFF)
 
 # The Rocket libraries the game is made of. Their modules are found by name, so the
 # program they are linked into, Game.dll or Main, links them in whole.
-set(ROCKET_LIBRARIES Rocket::Core Rocket::Platform Rocket::RHI Rocket::Asset Rocket::Graphics Rocket::Rendering Rocket::Physics Rocket::Audio Rocket::VM Rocket::ECS)
+set(ROCKET_LIBRARIES Rocket::Core Rocket::Platform Rocket::RHI Rocket::Asset Rocket::Graphics Rocket::Rendering Rocket::UI Rocket::Physics Rocket::Audio Rocket::VM Rocket::ECS)
 
 # Rocket::Core and the rest are aliases, which LINK_LIBRARY_OVERRIDE does not match, so it
 # names the targets they alias.

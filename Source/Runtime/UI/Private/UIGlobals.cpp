@@ -1,4 +1,4 @@
-#include "UI/UIGlobals.h"
+#include "UIGlobals.h"
 
 UIContext g_ui_context;
 

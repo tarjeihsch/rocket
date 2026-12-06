@@ -17,8 +17,8 @@
 #include <Hash.h>
 #include <Log.h>
 #include <Module.h>
-#include <UI/UI.h>
-#include <UI/UIGlobals.h>
+#include <UI.h>
+#include <UIGlobals.h>
 #include <VM.h>
 
 // Everything that was logged, to see that no ensure failed. A failed ensure only logs in a

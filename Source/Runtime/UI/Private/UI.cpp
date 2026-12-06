@@ -1,4 +1,4 @@
-#include "UI/UI.h"
+#include "UI.h"
 
 #include <algorithm>
 #include <Assertion.h>
@@ -17,8 +17,8 @@
 #include <Module.h>
 #include <TickScheduler.h>
 
-#include "UI/UIGlobals.h"
-#include "UI/UIUtils.h"
+#include "UIGlobals.h"
+#include "UIUtils.h"
 
 // The buttons whose press belongs to the context it began over.
 static constexpr Button MouseButtons[] = { Button::Left, Button::Middle, Button::Right };
