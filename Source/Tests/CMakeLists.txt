@@ -5,6 +5,7 @@ add_test(NAME Core COMMAND CoreTest)
 
 add_subdirectory(Graphics)
 add_test(NAME Graphics COMMAND GraphicsTest)
+add_test(NAME GraphicsBoundary COMMAND ${CMAKE_COMMAND} "-DROOTS=${RK_PATH_SOURCE}/Runtime/Rendering" -P ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/Boundary.cmake)
 
 add_subdirectory(VM)
 add_test(NAME VM COMMAND VMTest)

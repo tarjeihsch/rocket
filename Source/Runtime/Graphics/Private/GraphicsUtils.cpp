@@ -164,6 +164,13 @@ ShaderBufferReference MakeBufferReference(const BufferSlice& slice)
     return reference;
 }
 
+ShaderBufferReference PackReference(u32 first, u32 second)
+{
+    ShaderBufferReference reference;
+    reference.descriptor = { first, second };
+    return reference;
+}
+
 UploadBuffer::~UploadBuffer()
 {
     Reset();

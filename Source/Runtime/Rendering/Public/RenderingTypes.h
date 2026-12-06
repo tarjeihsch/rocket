@@ -497,7 +497,6 @@ namespace Rendering
     constexpr u64 GBufferFragmentShaderKey = HashName("Rocket/Shaders/Rendering/GBuffer.frag.shader");
     constexpr u64 LightingShaderKey = HashName("Rocket/Shaders/Rendering/Lighting.comp.shader");
     constexpr u64 SkyShaderKey = HashName("Rocket/Shaders/Rendering/Sky.comp.shader");
-    constexpr u64 FullscreenVertexShaderKey = HashName("Rocket/Shaders/Rendering/Fullscreen.vert.shader");
     constexpr u64 TonemapFragmentShaderKey = HashName("Rocket/Shaders/Rendering/Tonemap.frag.shader");
 
     inline constexpr u64 ShaderKeys[] =

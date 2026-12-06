@@ -9,6 +9,8 @@
 
 #include <cassert>
 #include <cstdio>
+#include <cstring>
+#include <span>
 #include <vector>
 
 namespace
@@ -121,6 +123,69 @@ namespace
         }
     }
 
+    // Fills two buffers with values of the frame and reads parts of both back, which arrive in the
+    // order they were requested, CONCURRENT_FRAME_COUNT frames later.
+    void CheckBufferReadback()
+    {
+        BufferReadback readback;
+        readback.Initialize(12, "HeadlessReadback");
+
+        u64 latest_frame = ~0ull;
+        std::vector<u8> latest;
+
+        for (u32 index = 0; index < MaxFrames && latest_frame == ~0ull; ++index)
+        {
+            assert(BeginFrame());
+
+            RenderGraph& graph = RenderGraph::Get();
+            const u32 value = static_cast<u32>(GetFrameCounter());
+
+            const BufferHandle first = graph.CreateBuffer("ReadbackFirst", RHI::GPUBufferDesc::DefaultBuffer(16, RHI::GPUBufferFlag::Storage));
+            const BufferHandle second = graph.CreateBuffer("ReadbackSecond", RHI::GPUBufferDesc::DefaultBuffer(16, RHI::GPUBufferFlag::Storage));
+
+            const BufferUse uses[] =
+            {
+                { first, RHI::GPUAccessType::TransferDst, ResourceUsage::Write },
+                { second, RHI::GPUAccessType::TransferDst, ResourceUsage::Write }
+            };
+
+            PassDesc desc;
+            desc.info = { "FillReadbackSources" };
+            desc.buffers = uses;
+
+            graph.AddCopyPass(desc, [first, second, value](CopyPassContext& context)
+            {
+                context.FillBuffer(first, 0, 16, value);
+                context.FillBuffer(second, 0, 16, ~value);
+            });
+
+            assert(readback.Request(graph, first, 4, 8));
+            assert(readback.Request(graph, second, 12, 4));
+            assert(!readback.Request(graph, second, 0, 4));
+
+            u64 frame = 0;
+            const std::span<const u8> bytes = readback.GetLatest(frame);
+
+            if (!bytes.empty())
+            {
+                latest_frame = frame;
+                latest.assign(bytes.begin(), bytes.end());
+            }
+
+            assert(EndFrame());
+        }
+
+        assert(latest_frame != ~0ull && latest.size() == 12);
+
+        u32 words[3] = {};
+        std::memcpy(words, latest.data(), sizeof(words));
+
+        const u32 value = static_cast<u32>(latest_frame);
+        assert(words[0] == value && words[1] == value && words[2] == ~value);
+
+        readback.Reset();
+    }
+
     void CheckRuntimeModel()
     {
         constexpr u64 key = HashName("HeadlessBox");
@@ -153,6 +218,7 @@ int main()
     CheckFrames(64, 32);
     CheckFrames(16, 8);
     CheckScheduledFrames();
+    CheckBufferReadback();
     CheckRuntimeModel();
 
     Module::Unregister(Module::GetModule("GraphicsModule"));

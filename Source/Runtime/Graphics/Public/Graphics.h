@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <span>
@@ -16,6 +17,7 @@
 
 struct RenderGraphState;
 class RenderGraph;
+class BufferPoolBase;
 class UploadBuffer;
 class MeshBuilder;
 class PrimitiveBuilder;
@@ -46,17 +48,22 @@ private:
     std::vector<ShaderBufferReference> references;
 };
 
+// What the passes of Graphics itself reach past the contexts with. Defined in Graphics.cpp.
+struct GraphicsAccess;
+
 class RenderPassContext
 {
 public:
-    RHI::GPUCommandList* GetCommandList() const;
     DrawList& GetDrawList();
 
+    // The buffer as push data reads it, from the offset in bytes.
+    ShaderBufferReference GetReference(BufferHandle buffer, u64 offset = 0) const;
+
     const Texture2D& GetTexture(TextureHandle texture) const;
-    RHI::GPUBuffer* GetBuffer(BufferHandle buffer) const;
 
 private:
     friend class RenderGraph;
+    friend struct GraphicsAccess;
 
     RenderPassContext(
         RenderGraph& graph,
@@ -71,17 +78,17 @@ private:
 class ComputePassContext
 {
 public:
-    RHI::GPUCommandList* GetCommandList() const;
-
     void Dispatch(
         const DispatchCommand& command,
         const UserBuffer& user_buffer);
 
+    ShaderBufferReference GetReference(BufferHandle buffer, u64 offset = 0) const;
+
     const Texture2D& GetTexture(TextureHandle texture) const;
-    RHI::GPUBuffer* GetBuffer(BufferHandle buffer) const;
 
 private:
     friend class RenderGraph;
+    friend struct GraphicsAccess;
 
     ComputePassContext(
         RenderGraph& graph,
@@ -94,13 +101,19 @@ private:
 class CopyPassContext
 {
 public:
-    RHI::GPUCommandList* GetCommandList() const;
+    // Writes the value into every 4 bytes of the range. The offset and size are multiples of 4.
+    void FillBuffer(BufferHandle buffer, u64 offset, u64 size, u32 value);
 
-    const Texture2D& GetTexture(TextureHandle texture) const;
-    RHI::GPUBuffer* GetBuffer(BufferHandle buffer) const;
+    void CopyBuffer(
+        BufferHandle source,
+        BufferHandle target,
+        u64 size,
+        u64 source_offset = 0,
+        u64 target_offset = 0);
 
 private:
     friend class RenderGraph;
+    friend struct GraphicsAccess;
 
     CopyPassContext(
         RenderGraph& graph,
@@ -154,6 +167,13 @@ public:
         RHI::GPUAccessType initial_access,
         RHI::GPUAccessType final_access);
 
+    // The buffer of the pool as it is this frame, as growing the pool moves it.
+    BufferHandle ImportBuffer(
+        std::string_view name,
+        const BufferPoolBase& pool,
+        RHI::GPUAccessType initial_access,
+        RHI::GPUAccessType final_access);
+
     void AddRenderPass(
         const RenderPassDesc& desc,
         RenderPassCallback callback);
@@ -169,6 +189,11 @@ public:
     // Imported on first use in a frame. EndFrame presents it either way.
     TextureHandle GetBackBuffer();
 
+    // The shared pools the vertices and indices of the models are in, imported on first use in a
+    // frame. Shaders pull vertices from the vertex pool through its reference.
+    BufferHandle GetVertexPool();
+    BufferHandle GetIndexPool();
+
     // Builds the top level acceleration structure of the models the instances name,
     // which have to be loaded, once a frame, and builds the bottom level structures
     // of the models loaded since. Only with RHI::GPUAdapter::raytracing_support.
@@ -182,11 +207,13 @@ private:
     friend class RenderPassContext;
     friend class ComputePassContext;
     friend class CopyPassContext;
+    friend struct GraphicsAccess;
 
     void Execute();
 
     const Texture2D& ResolveTexture(TextureHandle texture) const;
     RHI::GPUBuffer* ResolveBuffer(BufferHandle buffer) const;
+    ShaderBufferReference ResolveReference(BufferHandle buffer, u64 offset) const;
 
     std::unique_ptr<RenderGraphState> state;
 };
@@ -194,6 +221,9 @@ private:
 bool BeginFrame();
 bool EndFrame();
 UploadBuffer& GetFrameUploadBuffer();
+
+// The number of the frame being recorded, which counts up from 0.
+u64 GetFrameCounter();
 
 // Broadcast by the graphics tick between BeginFrame and EndFrame, to add the passes of the frame.
 extern MulticastDelegate<void(RenderGraph&)> OnRecordFrame;
@@ -330,6 +360,51 @@ void RequestReadback(TextureHandle texture, const RHI::GPUTextureDesc& desc);
 // that requested it comes round again, CONCURRENT_FRAME_COUNT frames later.
 bool GetLatestReadback(TextureReadback& readback);
 
+// Bytes of graph buffers, copied to the CPU in the frames that request them. The bytes of a frame
+// arrive as its slot comes round again, CONCURRENT_FRAME_COUNT frames later. Call it on the thread
+// that runs the frames.
+class BufferReadback
+{
+public:
+    BufferReadback() = default;
+    ~BufferReadback();
+
+    BufferReadback(const BufferReadback&) = delete;
+    BufferReadback& operator=(const BufferReadback&) = delete;
+
+    // Room for capacity bytes in a frame.
+    void Initialize(u64 capacity, std::string_view name);
+
+    // Frees the buffers once no frame in flight copies into them, and forgets what they held.
+    void Reset();
+
+    // Adds a pass that copies size bytes of the buffer from the offset, after what this frame
+    // requested before. False when they do not fit in what is left of the frame's capacity.
+    bool Request(RenderGraph& graph, BufferHandle source, u64 source_offset, u64 size);
+
+    // The bytes of the newest frame the GPU has finished copying, in the order they were requested,
+    // and the number of that frame. Empty until one has finished.
+    std::span<const u8> GetLatest(u64& frame);
+
+private:
+    struct Slot
+    {
+        std::unique_ptr<RHI::GPUBuffer> buffer;
+        u64 frame = ~0ull;
+        u64 size = 0;
+    };
+
+    void Retire();
+
+    std::array<Slot, RHI::CONCURRENT_FRAME_COUNT> slots;
+    std::vector<u8> latest;
+    u64 latest_frame = ~0ull;
+    u64 capacity = 0;
+    std::string name;
+    BufferHandle imported;
+    u64 imported_frame = ~0ull;
+};
+
 void ShutdownGraphics();
 
 RHI::GPUSwapchain* GetSwapchain();
@@ -342,8 +417,8 @@ Viewport GetViewport();
 // buffers have.
 void SetBackBufferExtent(Vector2i extent);
 
-const GraphicsPipeline& GetPipeline(const GraphicsPipelineKey& key);
-const ComputePipeline& GetComputePipeline(u64 compute_shader);
+GraphicsPipelineHandle GetPipeline(const GraphicsPipelineKey& key);
+ComputePipelineHandle GetComputePipeline(u64 compute_shader);
 
 // The textures of loaded bitmaps, under the IDs of their assets. A texture is only
 // found once the GPU has it.
@@ -360,6 +435,34 @@ constexpr u64 DefaultNormalTextureKey = HashName("DefaultNormalTexture");
 // shows them cooks from the Rocket mount.
 constexpr u64 StatThumbnailShaderKey = HashName("Rocket/Shaders/StatThumbnail.comp.shader");
 
+// One triangle that covers the target, which AddFullscreenPass draws with.
+constexpr u64 FullscreenVertexShaderKey = HashName("Rocket/Shaders/Fullscreen.vert.shader");
+
+struct FullscreenPassDesc
+{
+    PassInfo info;
+
+    TextureHandle target;
+    RHI::GPUFormat target_format = RHI::GPUFormat::Unknown;
+    RHI::GPULoadOp load_op = RHI::GPULoadOp::DontCare;
+    BlendMode blend = BlendMode::Opaque;
+
+    u64 fragment_shader = 0;
+
+    std::span<const TextureUse> textures;
+    std::span<const BufferUse> buffers;
+
+    u32 width = 0;
+    u32 height = 0;
+};
+
+// Gives the push data of a fullscreen draw as the pass records.
+using FullscreenPassCallback = std::move_only_function<UserBuffer(RenderPassContext&)>;
+
+// Adds a pass that draws one triangle over the target with the fragment shader. The pass is added
+// even while the shaders are not loaded, and draws nothing until they are.
+void AddFullscreenPass(RenderGraph& graph, const FullscreenPassDesc& desc, FullscreenPassCallback fill);
+
 Task<bool> CreateModel(u64 key, Mesh mesh);
 void UnloadModel(u64 key);
 const Model* FindModel(u64 key);
@@ -367,8 +470,6 @@ const Model* FindModel(u64 key);
 // The fonts of loaded font assets, under the IDs of their assets.
 const Font* FindFont(u64 key);
 
-u64 GetIndexPoolAddress();
-u64 GetVertexPoolAddress();
 
 // Marks a function of the C bridge as exported from the executable, so that the FFI of
 // a script or the editor finds it by name.

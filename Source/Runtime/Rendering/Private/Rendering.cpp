@@ -146,7 +146,7 @@ namespace Rendering
         template<typename T>
         BufferHandle ImportPool(RenderGraph& graph, std::string_view name, BufferPool<T>& pool, u64& zeroed)
         {
-            const BufferHandle handle = graph.ImportBuffer(name, pool.GetBuffer(), RHI::GPUAccessType::General, RHI::GPUAccessType::General);
+            const BufferHandle handle = graph.ImportBuffer(name, pool, RHI::GPUAccessType::General, RHI::GPUAccessType::General);
             const u64 capacity = pool.GetCapacity();
 
             if (capacity > zeroed)
@@ -161,7 +161,7 @@ namespace Rendering
 
                 graph.AddCopyPass(desc, [handle, offset, size](CopyPassContext& context)
                 {
-                    context.GetCommandList()->FillBuffer(context.GetBuffer(handle), size, offset, 0);
+                    context.FillBuffer(handle, offset, size, 0);
                 });
 
                 zeroed = capacity;
@@ -246,8 +246,6 @@ namespace Rendering
         {
             return;
         }
-
-        RHI::GetRHI()->WaitIdle();
 
         g_rendering_scene.instances.ForEach([](u32, InstanceRecord& record)
         {
@@ -355,7 +353,7 @@ namespace Rendering
     // Brings the GPU scene up to date and imports it into the graph, once a frame.
     static const SceneBuffers& UpdateScene(RenderGraph& graph)
     {
-        const u64 frame = RHI::GetFrameCounter();
+        const u64 frame = GetFrameCounter();
 
         if (g_rendering_scene.uploaded_frame == frame)
         {
@@ -701,21 +699,6 @@ namespace Rendering
         };
     }
 
-    static ShaderBufferReference Address(const RHI::GPUBuffer* buffer)
-    {
-        ShaderBufferReference reference;
-        reference.address = buffer->GetVirtualAddress();
-        return reference;
-    }
-
-    // Two values that ride in one slot of the push constants.
-    static ShaderBufferReference Pack(u32 first, u32 second)
-    {
-        ShaderBufferReference reference;
-        reference.descriptor = { first, second };
-        return reference;
-    }
-
     static std::string GetName(std::string_view name, const ViewState& view)
     {
         return std::string(name) + view.suffix;
@@ -836,9 +819,9 @@ namespace Rendering
     static void AddCullingPass(RenderGraph& graph, const ViewState& view)
     {
         const u32 record_count = view.scene.draw_record_count;
-        const RHI::GPUComputePipeline* pipeline = GetComputePipeline(CullingShaderKey).pipeline.get();
+        const ComputePipelineHandle pipeline = GetComputePipeline(CullingShaderKey);
 
-        if (record_count == 0 || pipeline == nullptr)
+        if (record_count == 0 || !pipeline.IsValid())
         {
             return;
         }
@@ -851,7 +834,7 @@ namespace Rendering
 
         graph.AddCopyPass(reset, [count = view.draw_count](CopyPassContext& context)
         {
-            context.GetCommandList()->FillBuffer(context.GetBuffer(count), sizeof(u32), 0, 0);
+            context.FillBuffer(count, 0, sizeof(u32), 0);
         });
 
         const BufferUse uses[] =
@@ -872,14 +855,14 @@ namespace Rendering
             push.references =
             {
                 view.data,
-                Address(context.GetBuffer(view.scene.instances)),
-                Address(context.GetBuffer(view.scene.draw_records)),
-                Address(context.GetBuffer(view.draw_args)),
-                Address(context.GetBuffer(view.draw_count)),
-                Pack(record_count, 0)
+                context.GetReference(view.scene.instances),
+                context.GetReference(view.scene.draw_records),
+                context.GetReference(view.draw_args),
+                context.GetReference(view.draw_count),
+                PackReference(record_count, 0)
             };
 
-            context.Dispatch({ pipeline, (record_count + CullingGroupSize - 1) / CullingGroupSize, 1, 1 }, push);
+            context.Dispatch({ pipeline, GetGroupCount(record_count, CullingGroupSize), 1, 1 }, push);
         });
     }
 
@@ -895,9 +878,11 @@ namespace Rendering
         key.color_format_count = 4;
         key.depth_format = SceneDepthFormat;
 
-        const RHI::GPUGraphicsPipeline* pipeline = GetPipeline(key).pipeline.get();
+        const GraphicsPipelineHandle pipeline = GetPipeline(key);
         const u32 record_count = view.scene.draw_record_count;
-        const bool draws = pipeline != nullptr && record_count > 0 && view.draw_args.IsValid();
+        const bool draws = pipeline.IsValid() && record_count > 0 && view.draw_args.IsValid();
+        const BufferHandle vertex_pool = graph.GetVertexPool();
+        const BufferHandle index_pool = graph.GetIndexPool();
 
         RenderPassDesc desc;
         desc.info = { "GBuffer" };
@@ -919,13 +904,15 @@ namespace Rendering
             { view.scene.instances, RHI::GPUAccessType::VertexShaderRead, ResourceUsage::Read },
             { view.scene.draw_records, RHI::GPUAccessType::VertexShaderRead, ResourceUsage::Read },
             { view.scene.materials, RHI::GPUAccessType::FragmentShaderRead, ResourceUsage::Read },
+            { vertex_pool, RHI::GPUAccessType::VertexShaderRead, ResourceUsage::Read },
+            { index_pool, RHI::GPUAccessType::IndexRead, ResourceUsage::Read },
             { view.draw_args, RHI::GPUAccessType::IndirectArgument, ResourceUsage::Read },
             { view.draw_count, RHI::GPUAccessType::IndirectArgument, ResourceUsage::Read }
         };
 
-        desc.buffers = std::span<const BufferUse>(uses, draws ? 5 : 3);
+        desc.buffers = std::span<const BufferUse>(uses, draws ? 7 : 3);
 
-        graph.AddRenderPass(desc, [view, pipeline, record_count, draws](RenderPassContext& context)
+        graph.AddRenderPass(desc, [view, pipeline, record_count, draws, vertex_pool, index_pool](RenderPassContext& context)
         {
             if (!draws)
             {
@@ -936,16 +923,17 @@ namespace Rendering
             push.references =
             {
                 view.data,
-                ShaderBufferReference{ GetVertexPoolAddress() },
-                Address(context.GetBuffer(view.scene.instances)),
-                Address(context.GetBuffer(view.scene.draw_records)),
-                Address(context.GetBuffer(view.scene.materials))
+                context.GetReference(vertex_pool),
+                context.GetReference(view.scene.instances),
+                context.GetReference(view.scene.draw_records),
+                context.GetReference(view.scene.materials)
             };
 
             DrawCommand command;
             command.pipeline = pipeline;
-            command.indirect_buffer = context.GetBuffer(view.draw_args);
-            command.count_buffer = context.GetBuffer(view.draw_count);
+            command.index_buffer = index_pool;
+            command.indirect_buffer = view.draw_args;
+            command.count_buffer = view.draw_count;
             command.max_draw_count = record_count;
 
             context.GetDrawList().Add(command, push);
@@ -955,9 +943,9 @@ namespace Rendering
     // Direct light from every light, and ambient light from the environment, added to SceneColor.
     static void AddLightingPass(RenderGraph& graph, const ViewState& view, const SceneTextures& textures)
     {
-        const RHI::GPUComputePipeline* pipeline = GetComputePipeline(LightingShaderKey).pipeline.get();
+        const ComputePipelineHandle pipeline = GetComputePipeline(LightingShaderKey);
 
-        if (pipeline == nullptr)
+        if (!pipeline.IsValid())
         {
             return;
         }
@@ -984,21 +972,21 @@ namespace Rendering
             {
                 view.data,
                 lights,
-                Pack(context.GetTexture(textures.gbuffer_a).texture_index, context.GetTexture(textures.gbuffer_b).texture_index),
-                Pack(context.GetTexture(textures.gbuffer_c).texture_index, context.GetTexture(textures.depth).texture_index),
-                Pack(context.GetTexture(textures.scene_color).rw_texture_indices[0], 0)
+                PackReference(context.GetTexture(textures.gbuffer_a).texture_index, context.GetTexture(textures.gbuffer_b).texture_index),
+                PackReference(context.GetTexture(textures.gbuffer_c).texture_index, context.GetTexture(textures.depth).texture_index),
+                PackReference(context.GetTexture(textures.scene_color).rw_texture_indices[0], 0)
             };
 
-            context.Dispatch({ pipeline, (view.width + TileSize - 1) / TileSize, (view.height + TileSize - 1) / TileSize, 1 }, push);
+            context.Dispatch({ pipeline, GetGroupCount(view.width, TileSize), GetGroupCount(view.height, TileSize), 1 }, push);
         });
     }
 
     // The environment where nothing was drawn.
     static void AddSkyPass(RenderGraph& graph, const ViewState& view, const SceneTextures& textures)
     {
-        const RHI::GPUComputePipeline* pipeline = GetComputePipeline(SkyShaderKey).pipeline.get();
+        const ComputePipelineHandle pipeline = GetComputePipeline(SkyShaderKey);
 
-        if (pipeline == nullptr)
+        if (!pipeline.IsValid())
         {
             return;
         }
@@ -1019,40 +1007,31 @@ namespace Rendering
             push.references =
             {
                 view.data,
-                Pack(context.GetTexture(textures.depth).texture_index, context.GetTexture(textures.scene_color).rw_texture_indices[0])
+                PackReference(context.GetTexture(textures.depth).texture_index, context.GetTexture(textures.scene_color).rw_texture_indices[0])
             };
 
-            context.Dispatch({ pipeline, (view.width + TileSize - 1) / TileSize, (view.height + TileSize - 1) / TileSize, 1 }, push);
+            context.Dispatch({ pipeline, GetGroupCount(view.width, TileSize), GetGroupCount(view.height, TileSize), 1 }, push);
         });
     }
 
-    // Exposure, then AgX, into the view's target, whose sRGB format encodes the result.
+    // Exposure, then AgX, into the view's target, whose sRGB format encodes the result. A texture
+    // view's target is the graph's own, which nothing in the frame may read.
     static void AddTonemapPass(RenderGraph& graph, const ViewState& view, const SceneTextures& textures)
     {
-        GraphicsPipelineKey key;
-        key.vertex_shader = FullscreenVertexShaderKey;
-        key.fragment_shader = TonemapFragmentShaderKey;
-        key.cull = RHI::GPUCullMode::None;
-        key.depth_test = false;
-        key.depth_write = false;
-        key.color_formats[0] = ViewTargetFormat;
-
-        const RHI::GPUGraphicsPipeline* pipeline = GetPipeline(key).pipeline.get();
-
         const TextureUse uses[] = { { textures.scene_color, RHI::GPUTextureLayout::ShaderReadOnly, ResourceUsage::Read } };
 
-        // A texture view's target is the graph's own, which nothing in the frame may read.
-        RenderPassDesc desc;
+        FullscreenPassDesc desc;
         desc.info = { "Tonemap", true };
+        desc.target = textures.target;
+        desc.target_format = ViewTargetFormat;
+        desc.fragment_shader = TonemapFragmentShaderKey;
+        desc.textures = uses;
         desc.width = view.width;
         desc.height = view.height;
-        desc.color_attachments[0] = { textures.target, RHI::GPULoadOp::DontCare, RHI::GPUStoreOp::Store };
-        desc.color_attachment_count = 1;
-        desc.textures = uses;
 
         const bool texture_view = view.params.target == ViewTarget::Texture;
 
-        graph.AddRenderPass(desc, [view, textures, pipeline, texture_view](RenderPassContext& context)
+        AddFullscreenPass(graph, desc, [view, textures, texture_view](RenderPassContext& context)
         {
             if (texture_view)
             {
@@ -1062,19 +1041,7 @@ namespace Rendering
                 }
             }
 
-            if (pipeline == nullptr)
-            {
-                return;
-            }
-
-            UserBuffer push;
-            push.references = { view.data, Pack(context.GetTexture(textures.scene_color).texture_index, 0) };
-
-            DrawCommand command;
-            command.pipeline = pipeline;
-            command.vertex_count = 3;
-
-            context.GetDrawList().Add(command, push);
+            return UserBuffer{ { view.data, PackReference(context.GetTexture(textures.scene_color).texture_index, 0) } };
         });
     }
 

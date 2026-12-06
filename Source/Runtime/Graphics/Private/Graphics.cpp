@@ -451,6 +451,22 @@ namespace
         return static_cast<float>(RHI::GetRHI()->GetMemoryPoolUsage(pool) / (1024.0 * 1024.0));
     }
 
+    struct GraphicsPipeline
+    {
+        std::unique_ptr<RHI::GPUGraphicsPipeline> pipeline;
+    };
+
+    struct ComputePipeline
+    {
+        std::unique_ptr<RHI::GPUComputePipeline> pipeline;
+    };
+
+    struct PipelineCache
+    {
+        std::unordered_map<GraphicsPipelineKey, GraphicsPipeline, GraphicsPipelineKeyHash> entries;
+        std::unordered_map<u64, ComputePipeline> compute_entries;
+    };
+
     PipelineCache s_pipeline_cache;
 
     std::unordered_map<u64, std::unique_ptr<RHI::GPUShader>> s_shaders;
@@ -1132,6 +1148,8 @@ struct RenderGraphState
     RHI::GPUCommandList* command_list = nullptr;
 
     TextureHandle back_buffer;
+    BufferHandle vertex_pool;
+    BufferHandle index_pool;
 
     std::vector<TextureResource> textures;
     std::vector<BufferResource> buffers;
@@ -1142,6 +1160,26 @@ UploadBuffer& GetFrameUploadBuffer()
 {
     return s_frame_upload.buffer;
 }
+
+u64 GetFrameCounter()
+{
+    return RHI::GetFrameCounter();
+}
+
+struct GraphicsAccess
+{
+    template <typename Context>
+    static RHI::GPUCommandList* GetCommandList(Context& context)
+    {
+        return context.command_list;
+    }
+
+    template <typename Context>
+    static RHI::GPUBuffer* GetBuffer(Context& context, BufferHandle buffer)
+    {
+        return context.graph->ResolveBuffer(buffer);
+    }
+};
 
 void DeferRelease(std::move_only_function<void()> release)
 {
@@ -1247,7 +1285,7 @@ void AddBufferUploadPass(BufferHandle buffer, u64 budget, std::vector<u64>& copi
     {
         for (const Copy& copy : copies)
         {
-            context.GetCommandList()->CopyBufferToBuffer(staging, context.GetBuffer(buffer), copy.size, copy.source, copy.target);
+            GraphicsAccess::GetCommandList(context)->CopyBufferToBuffer(staging, GraphicsAccess::GetBuffer(context, buffer), copy.size, copy.source, copy.target);
         }
     });
 }
@@ -1306,24 +1344,19 @@ RenderPassContext::RenderPassContext(
 {
 }
 
-RHI::GPUCommandList* RenderPassContext::GetCommandList() const
-{
-    return command_list;
-}
-
 DrawList& RenderPassContext::GetDrawList()
 {
     return *draw_list;
 }
 
+ShaderBufferReference RenderPassContext::GetReference(BufferHandle buffer, u64 offset) const
+{
+    return graph->ResolveReference(buffer, offset);
+}
+
 const Texture2D& RenderPassContext::GetTexture(TextureHandle texture) const
 {
     return graph->ResolveTexture(texture);
-}
-
-RHI::GPUBuffer* RenderPassContext::GetBuffer(BufferHandle buffer) const
-{
-    return graph->ResolveBuffer(buffer);
 }
 
 ComputePassContext::ComputePassContext(
@@ -1334,18 +1367,18 @@ ComputePassContext::ComputePassContext(
 {
 }
 
-RHI::GPUCommandList* ComputePassContext::GetCommandList() const
-{
-    return command_list;
-}
-
 void ComputePassContext::Dispatch(
     const DispatchCommand& command,
     const UserBuffer& user_buffer)
 {
     ensure(user_buffer.references.size() <= MaxUserBufferEntries);
 
-    command_list->SetComputePipeline(command.pipeline);
+    if (!command.pipeline.IsValid())
+    {
+        return;
+    }
+
+    command_list->SetComputePipeline(command.pipeline.pipeline);
 
     if (!user_buffer.references.empty())
     {
@@ -1360,14 +1393,14 @@ void ComputePassContext::Dispatch(
         command.group_count_z);
 }
 
+ShaderBufferReference ComputePassContext::GetReference(BufferHandle buffer, u64 offset) const
+{
+    return graph->ResolveReference(buffer, offset);
+}
+
 const Texture2D& ComputePassContext::GetTexture(TextureHandle texture) const
 {
     return graph->ResolveTexture(texture);
-}
-
-RHI::GPUBuffer* ComputePassContext::GetBuffer(BufferHandle buffer) const
-{
-    return graph->ResolveBuffer(buffer);
 }
 
 CopyPassContext::CopyPassContext(
@@ -1378,19 +1411,16 @@ CopyPassContext::CopyPassContext(
 {
 }
 
-RHI::GPUCommandList* CopyPassContext::GetCommandList() const
+void CopyPassContext::FillBuffer(BufferHandle buffer, u64 offset, u64 size, u32 value)
 {
-    return command_list;
+    ensure((offset & 3) == 0 && (size & 3) == 0);
+
+    command_list->FillBuffer(graph->ResolveBuffer(buffer), size, offset, value);
 }
 
-const Texture2D& CopyPassContext::GetTexture(TextureHandle texture) const
+void CopyPassContext::CopyBuffer(BufferHandle source, BufferHandle target, u64 size, u64 source_offset, u64 target_offset)
 {
-    return graph->ResolveTexture(texture);
-}
-
-RHI::GPUBuffer* CopyPassContext::GetBuffer(BufferHandle buffer) const
-{
-    return graph->ResolveBuffer(buffer);
+    command_list->CopyBufferToBuffer(graph->ResolveBuffer(source), graph->ResolveBuffer(target), size, source_offset, target_offset);
 }
 
 RenderGraph& RenderGraph::Get()
@@ -1409,6 +1439,8 @@ void RenderGraph::Reset()
 {
     state->passes.clear();
     state->back_buffer = {};
+    state->vertex_pool = {};
+    state->index_pool = {};
 
     for (TextureResource& texture : state->textures)
     {
@@ -1712,6 +1744,37 @@ BufferHandle RenderGraph::ImportBuffer(
     return handle;
 }
 
+BufferHandle RenderGraph::ImportBuffer(
+    std::string_view name,
+    const BufferPoolBase& pool,
+    RHI::GPUAccessType initial_access,
+    RHI::GPUAccessType final_access)
+{
+    return ImportBuffer(name, pool.GetBuffer(), initial_access, final_access);
+}
+
+// The pools are written by the transfer queue, which the frame waits for, so they are General
+// between frames.
+BufferHandle RenderGraph::GetVertexPool()
+{
+    if (!state->vertex_pool.IsValid())
+    {
+        state->vertex_pool = ImportBuffer("VertexPool", s_vertex_pool, RHI::GPUAccessType::General, RHI::GPUAccessType::General);
+    }
+
+    return state->vertex_pool;
+}
+
+BufferHandle RenderGraph::GetIndexPool()
+{
+    if (!state->index_pool.IsValid())
+    {
+        state->index_pool = ImportBuffer("IndexPool", s_index_pool, RHI::GPUAccessType::General, RHI::GPUAccessType::General);
+    }
+
+    return state->index_pool;
+}
+
 void RenderGraph::AddRenderPass(
     const RenderPassDesc& desc,
     RenderPassCallback callback)
@@ -1805,8 +1868,8 @@ static void AddBottomLevelBuildPass(RenderGraph& graph)
 
     graph.AddComputePass(pass_desc, [scratch](ComputePassContext& context)
     {
-        RHI::GPUCommandList* command_list = context.GetCommandList();
-        RHI::GPUBuffer* scratch_buffer = context.GetBuffer(scratch);
+        RHI::GPUCommandList* command_list = GraphicsAccess::GetCommandList(context);
+        RHI::GPUBuffer* scratch_buffer = GraphicsAccess::GetBuffer(context, scratch);
 
         for (const u64 key : s_acceleration_structures.pending)
         {
@@ -1878,7 +1941,7 @@ TopLevelAS RenderGraph::BuildTopLevelAS(std::span<const TopLevelInstance> instan
     {
         s_acceleration_structures.top_level_builder->SetInstances(s_acceleration_structures.instance_buffer.get(), instance_offset, instance_count);
 
-        context.GetCommandList()->BuildAccelerationStructure(s_acceleration_structures.top_level_builder.get(), s_acceleration_structures.top_level.structure.get(), context.GetBuffer(scratch));
+        GraphicsAccess::GetCommandList(context)->BuildAccelerationStructure(s_acceleration_structures.top_level_builder.get(), s_acceleration_structures.top_level.structure.get(), GraphicsAccess::GetBuffer(context, scratch));
     });
 
     return { top_level, s_acceleration_structures.top_level_index };
@@ -2087,14 +2150,27 @@ void RenderGraph::Execute()
             Vector4i bound_scissor(0, 0, static_cast<i32>(pass.render_desc.width), static_cast<i32>(pass.render_desc.height));
             const RHI::GPUBuffer* bound_index_buffer = nullptr;
 
+            const auto declared = [&pass](BufferHandle buffer)
+            {
+                return std::ranges::any_of(pass.buffers, [buffer](const BufferUse& use) { return use.buffer == buffer; });
+            };
+
             for (const DrawList::Entry& entry : pass.draw_list.entries)
             {
                 const DrawCommand& command = entry.command;
 
-                if (command.pipeline != bound_pipeline)
+                if (!command.pipeline.IsValid())
                 {
-                    state->command_list->SetGraphicsPipeline(command.pipeline);
-                    bound_pipeline = command.pipeline;
+                    continue;
+                }
+
+                ensure(!command.index_buffer.IsValid() || declared(command.index_buffer), "A draw's index buffer is one its pass declares");
+                ensure(!command.indirect_buffer.IsValid() || (declared(command.indirect_buffer) && declared(command.count_buffer) && command.index_buffer.IsValid()), "An indirect draw is indexed, and its pass declares its buffers");
+
+                if (command.pipeline.pipeline != bound_pipeline)
+                {
+                    state->command_list->SetGraphicsPipeline(command.pipeline.pipeline);
+                    bound_pipeline = command.pipeline.pipeline;
                 }
 
                 const Vector4i scissor = command.scissor.z > 0
@@ -2114,38 +2190,32 @@ void RenderGraph::Execute()
                         static_cast<u32>(entry.reference_count * sizeof(ShaderBufferReference)));
                 }
 
-                if (command.indirect_buffer != nullptr)
+                const RHI::GPUBuffer* index_buffer = command.index_buffer.IsValid() ? ResolveBuffer(command.index_buffer) : nullptr;
+
+                if (index_buffer != nullptr && index_buffer != bound_index_buffer)
+                {
+                    state->command_list->SetIndexBuffer(index_buffer, 0);
+                    bound_index_buffer = index_buffer;
+                }
+
+                if (command.indirect_buffer.IsValid())
                 {
                     // The GPU sizes indirect draws, so only their call is counted here.
                     ADD_COUNTER_STAT(BatchDrawCalls, 1);
 
-                    const RHI::GPUBuffer* index_buffer = command.index_buffer != nullptr ? command.index_buffer : s_index_pool.GetBuffer();
-
-                    if (index_buffer != bound_index_buffer)
-                    {
-                        state->command_list->SetIndexBuffer(index_buffer, 0);
-                        bound_index_buffer = index_buffer;
-                    }
-
                     state->command_list->DrawIndexedIndirectCount(
-                        command.indirect_buffer,
+                        ResolveBuffer(command.indirect_buffer),
                         command.indirect_offset,
-                        command.count_buffer,
+                        ResolveBuffer(command.count_buffer),
                         command.count_offset,
                         command.max_draw_count);
                 }
-                else if (command.index_buffer != nullptr)
+                else if (index_buffer != nullptr)
                 {
                     ADD_COUNTER_STAT(DrawCalls, 1);
                     ADD_COUNTER_STAT(Instances, static_cast<i32>(command.instance_count));
                     ADD_COUNTER_STAT(Vertices, static_cast<i32>(command.index_count * command.instance_count));
                     ADD_COUNTER_STAT(Triangles, static_cast<i32>(command.index_count / 3 * command.instance_count));
-
-                    if (command.index_buffer != bound_index_buffer)
-                    {
-                        state->command_list->SetIndexBuffer(command.index_buffer, 0);
-                        bound_index_buffer = command.index_buffer;
-                    }
 
                     state->command_list->DrawIndexed(
                         command.index_count,
@@ -2240,6 +2310,13 @@ RHI::GPUBuffer* RenderGraph::ResolveBuffer(BufferHandle buffer) const
 {
     const BufferResource& resource = state->buffers[buffer.index];
     return GetBufferData(resource);
+}
+
+ShaderBufferReference RenderGraph::ResolveReference(BufferHandle buffer, u64 offset) const
+{
+    const BufferResource& resource = state->buffers[buffer.index];
+
+    return MakeBufferReference({ GetBufferData(resource), RHI::GetDriver() == RHI::GPUDriver::Vulkan ? 0u : resource.buffer_index, static_cast<u32>(offset) });
 }
 
 static bool RegisterTexture2D(Texture2D* texture);
@@ -2554,7 +2631,7 @@ void RequestReadback(TextureHandle texture, const RHI::GPUTextureDesc& desc)
 
     graph.AddCopyPass(pass_desc, [image, buffer, width = desc.width, height = desc.height](CopyPassContext& context)
     {
-        context.GetCommandList()->CopyTextureToBuffer(image, width, height, 0, 0, context.GetBuffer(buffer), 0);
+        GraphicsAccess::GetCommandList(context)->CopyTextureToBuffer(image, width, height, 0, 0, GraphicsAccess::GetBuffer(context, buffer), 0);
     });
 }
 
@@ -2585,9 +2662,9 @@ static void AddStatImagePasses(RenderGraphState& state)
             return;
         }
 
-        const RHI::GPUComputePipeline* pipeline = GetComputePipeline(StatThumbnailShaderKey).pipeline.get();
+        const ComputePipelineHandle pipeline = GetComputePipeline(StatThumbnailShaderKey);
 
-        if (pipeline == nullptr)
+        if (!pipeline.IsValid())
         {
             return;
         }
@@ -2637,19 +2714,8 @@ static void AddStatImagePasses(RenderGraphState& state)
             params.width = width;
             params.height = height;
 
-            // A new texture has nothing to keep, and the pass writes all of it.
-            const TextureHandle target = graph.ImportTexture(
-                "StatThumbnail" + std::to_string(key),
-                *thumbnail,
-                fresh ? RHI::GPUTextureLayout::Undefined : RHI::GPUTextureLayout::ShaderReadOnly,
-                RHI::GPUTextureLayout::ShaderReadOnly);
-
-            TextureUse texture_uses[3] =
-            {
-                { source->handle, RHI::GPUTextureLayout::ShaderReadOnly, ResourceUsage::Read },
-                { target, RHI::GPUTextureLayout::General, ResourceUsage::Write }
-            };
-            u32 texture_use_count = 2;
+            TextureUse texture_uses[3] = { { source->handle, RHI::GPUTextureLayout::ShaderReadOnly, ResourceUsage::Read } };
+            u32 texture_use_count = 1;
 
             if (mask != nullptr)
             {
@@ -2660,6 +2726,16 @@ static void AddStatImagePasses(RenderGraphState& state)
                 texture_uses[texture_use_count++] = { mask->handle, RHI::GPUTextureLayout::ShaderReadOnly, ResourceUsage::Read };
             }
 
+            // The import may move the graph's textures, which source and mask point into.
+            // A new texture has nothing to keep, and the pass writes all of it.
+            const TextureHandle target = graph.ImportTexture(
+                "StatThumbnail" + std::to_string(key),
+                *thumbnail,
+                fresh ? RHI::GPUTextureLayout::Undefined : RHI::GPUTextureLayout::ShaderReadOnly,
+                RHI::GPUTextureLayout::ShaderReadOnly);
+
+            texture_uses[texture_use_count++] = { target, RHI::GPUTextureLayout::General, ResourceUsage::Write };
+
             PassDesc pass_desc;
             pass_desc.info = { "StatThumbnail", true };
             pass_desc.textures = { texture_uses, texture_use_count };
@@ -2669,7 +2745,7 @@ static void AddStatImagePasses(RenderGraphState& state)
 
             graph.AddComputePass(pass_desc, [pipeline, user_buffer = builder.Build(GetFrameUploadBuffer()), width, height](ComputePassContext& context)
             {
-                context.Dispatch({ pipeline, (width + 7) / 8, (height + 7) / 8, 1 }, user_buffer);
+                context.Dispatch({ pipeline, GetGroupCount(width, 8), GetGroupCount(height, 8), 1 }, user_buffer);
             });
 
             images.SetThumbnail(index, { key, width, height });
@@ -2687,6 +2763,119 @@ bool GetLatestReadback(TextureReadback& readback)
     readback = s_readback.latest;
 
     return true;
+}
+
+BufferReadback::~BufferReadback()
+{
+    Reset();
+}
+
+void BufferReadback::Initialize(u64 readback_capacity, std::string_view readback_name)
+{
+    Reset();
+
+    capacity = readback_capacity;
+    name = std::string(readback_name);
+}
+
+void BufferReadback::Reset()
+{
+    for (Slot& slot : slots)
+    {
+        if (slot.buffer != nullptr)
+        {
+            DeferRelease([old = std::move(slot.buffer)]() {});
+        }
+
+        slot = {};
+    }
+
+    latest.clear();
+    latest_frame = ~0ull;
+    imported = {};
+    imported_frame = ~0ull;
+}
+
+// The frame's slot comes round once the GPU has finished the frame that last copied into it.
+void BufferReadback::Retire()
+{
+    Slot& slot = slots[RHI::GetCurrentFrame()];
+
+    if (slot.size == 0 || slot.frame == RHI::GetFrameCounter())
+    {
+        return;
+    }
+
+    const u8* bytes = static_cast<const u8*>(slot.buffer->Lock());
+    latest.assign(bytes, bytes + slot.size);
+    slot.buffer->Unlock();
+
+    latest_frame = slot.frame;
+    slot.size = 0;
+}
+
+bool BufferReadback::Request(RenderGraph& graph, BufferHandle source, u64 source_offset, u64 size)
+{
+    ensure(capacity > 0, "A readback is initialized before it is requested");
+
+    Retire();
+
+    Slot& slot = slots[RHI::GetCurrentFrame()];
+    const u64 frame = RHI::GetFrameCounter();
+
+    if (slot.frame != frame)
+    {
+        slot.frame = frame;
+        slot.size = 0;
+    }
+
+    if (slot.size + size > capacity)
+    {
+        return false;
+    }
+
+    if (slot.buffer == nullptr)
+    {
+        slot.buffer.reset(RHI::GetRHI()->CreateBuffer(RHI::GPUBufferDesc::ReadbackBuffer(capacity)));
+    }
+
+    // A graph imports a buffer once a frame, as importing it again clears what it knows of it.
+    if (imported_frame != frame)
+    {
+        imported = graph.ImportBuffer(name, slot.buffer.get(), RHI::GPUAccessType::TransferDst, RHI::GPUAccessType::TransferDst);
+        imported_frame = frame;
+    }
+
+    const BufferUse uses[] =
+    {
+        { source, RHI::GPUAccessType::TransferSrc, ResourceUsage::Read },
+        { imported, RHI::GPUAccessType::TransferDst, ResourceUsage::Write }
+    };
+
+    PassDesc desc;
+    desc.info = { name, true };
+    desc.buffers = uses;
+
+    graph.AddCopyPass(desc, [source, target = imported, source_offset, target_offset = slot.size, size](CopyPassContext& context)
+    {
+        context.CopyBuffer(source, target, size, source_offset, target_offset);
+    });
+
+    slot.size += size;
+
+    return true;
+}
+
+std::span<const u8> BufferReadback::GetLatest(u64& frame)
+{
+    if (capacity > 0)
+    {
+        Retire();
+    }
+
+    frame = latest_frame;
+
+    return latest;
 }
 
 static bool RegisterTexture2D(Texture2D* texture)
@@ -2757,26 +2946,65 @@ Viewport GetViewport()
     return { s_frame.swapchain->GetBackBufferSize() };
 }
 
-const GraphicsPipeline& GetPipeline(const GraphicsPipelineKey& key)
+GraphicsPipelineHandle GetPipeline(const GraphicsPipelineKey& key)
 {
-    const auto existing = s_pipeline_cache.entries.find(key);
-    if (existing != s_pipeline_cache.entries.end())
+    auto existing = s_pipeline_cache.entries.find(key);
+    if (existing == s_pipeline_cache.entries.end())
     {
-        return existing->second;
+        existing = s_pipeline_cache.entries.emplace(key, CreateGraphicsPipeline(key)).first;
     }
 
-    return s_pipeline_cache.entries.emplace(key, CreateGraphicsPipeline(key)).first->second;
+    GraphicsPipelineHandle handle;
+    handle.pipeline = existing->second.pipeline.get();
+    return handle;
 }
 
-const ComputePipeline& GetComputePipeline(u64 compute_shader)
+ComputePipelineHandle GetComputePipeline(u64 compute_shader)
 {
-    const auto existing = s_pipeline_cache.compute_entries.find(compute_shader);
-    if (existing != s_pipeline_cache.compute_entries.end())
+    auto existing = s_pipeline_cache.compute_entries.find(compute_shader);
+    if (existing == s_pipeline_cache.compute_entries.end())
     {
-        return existing->second;
+        existing = s_pipeline_cache.compute_entries.emplace(compute_shader, CreateComputePipeline(compute_shader)).first;
     }
 
-    return s_pipeline_cache.compute_entries.emplace(compute_shader, CreateComputePipeline(compute_shader)).first->second;
+    ComputePipelineHandle handle;
+    handle.pipeline = existing->second.pipeline.get();
+    return handle;
+}
+
+void AddFullscreenPass(RenderGraph& graph, const FullscreenPassDesc& desc, FullscreenPassCallback fill)
+{
+    GraphicsPipelineKey key;
+    key.vertex_shader = FullscreenVertexShaderKey;
+    key.fragment_shader = desc.fragment_shader;
+    key.cull = RHI::GPUCullMode::None;
+    key.blend = desc.blend;
+    key.depth_test = false;
+    key.depth_write = false;
+    key.color_formats[0] = desc.target_format;
+
+    const GraphicsPipelineHandle pipeline = GetPipeline(key);
+
+    RenderPassDesc pass;
+    pass.info = desc.info;
+    pass.width = desc.width;
+    pass.height = desc.height;
+    pass.color_attachments[0] = { desc.target, desc.load_op, RHI::GPUStoreOp::Store };
+    pass.color_attachment_count = 1;
+    pass.textures = desc.textures;
+    pass.buffers = desc.buffers;
+
+    graph.AddRenderPass(pass, [pipeline, fill = std::move(fill)](RenderPassContext& context) mutable
+    {
+        // The fill runs either way, as it may read what the pass made, as a texture view does.
+        const UserBuffer push = fill(context);
+
+        DrawCommand command;
+        command.pipeline = pipeline;
+        command.vertex_count = 3;
+
+        context.GetDrawList().Add(command, push);
+    });
 }
 
 // Creates the texture of the bitmap and takes the block of the ring its texels are
@@ -2960,15 +3188,6 @@ void UnloadModel(u64 key)
     s_models.erase(existing);
 }
 
-u64 GetIndexPoolAddress()
-{
-    return s_index_pool.GetBuffer()->GetVirtualAddress();
-}
-
-u64 GetVertexPoolAddress()
-{
-    return s_vertex_pool.GetBuffer()->GetVirtualAddress();
-}
 
 void BufferPoolBase::Initialize(u64 item_stride, u64 capacity, const RHI::GPUBufferDesc& buffer_desc, std::string_view debug_name)
 {
@@ -3033,6 +3252,12 @@ void BufferPoolBase::Reset()
     if (buffer != nullptr)
     {
         s_buffer_uploads.queue.CancelAll(buffer.get());
+    }
+
+    // A frame in flight may still read the buffer, or wait for the fence of its last move.
+    if (buffer != nullptr || fence != nullptr)
+    {
+        DeferRelease([old = std::move(buffer), old_fence = std::move(fence)]() {});
     }
 
     buffer.reset();
@@ -3136,6 +3361,7 @@ void ShutdownGraphics()
     s_shaders.clear();
     s_vertex_pool.Reset();
     s_index_pool.Reset();
+    s_deferred_releases.RunAll();
 
     // Every resource in the pools is gone by now, which they have to be first.
     s_memory_pools = MemoryPools();

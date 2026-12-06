@@ -69,6 +69,15 @@ private:
 
 ShaderBufferReference MakeBufferReference(const BufferSlice& slice);
 
+// Two values that ride in one reference of the push data, as indices of bindless textures do.
+ShaderBufferReference PackReference(u32 first, u32 second);
+
+// The groups of the size that cover the count, as a dispatch over a texture takes them.
+constexpr u32 GetGroupCount(u32 count, u32 group_size)
+{
+    return (count + group_size - 1) / group_size;
+}
+
 // Each frame owns a fixed slice. BeginFrame requires the caller to have retired
 // its previous GPU consumers. Flush records copies on the consuming queue,
 // outside a render pass, before submitting any work that reads the slice.

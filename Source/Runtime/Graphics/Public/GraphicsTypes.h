@@ -166,21 +166,62 @@ struct UserBuffer
     }
 };
 
+struct GraphicsPipelineKey;
+
+// A pipeline of the cache, for the commands of the frame it was got in. It is not valid while
+// the shaders of the pipeline are not loaded.
+class GraphicsPipelineHandle
+{
+public:
+    bool IsValid() const
+    {
+        return pipeline != nullptr;
+    }
+
+    bool operator==(const GraphicsPipelineHandle&) const = default;
+
+private:
+    friend class RenderGraph;
+    friend GraphicsPipelineHandle GetPipeline(const GraphicsPipelineKey& key);
+
+    const RHI::GPUGraphicsPipeline* pipeline = nullptr;
+};
+
+class ComputePipelineHandle
+{
+public:
+    bool IsValid() const
+    {
+        return pipeline != nullptr;
+    }
+
+    bool operator==(const ComputePipelineHandle&) const = default;
+
+private:
+    friend class ComputePassContext;
+    friend ComputePipelineHandle GetComputePipeline(u64 compute_shader);
+
+    const RHI::GPUComputePipeline* pipeline = nullptr;
+};
+
+// An indexed draw names its index buffer, as RenderGraph::GetIndexPool for the meshes. An
+// indirect draw is indexed, and reads its arguments and count from the buffers. The buffers are
+// among those the pass declares.
 struct DrawCommand
 {
-    const RHI::GPUGraphicsPipeline* pipeline = nullptr;
+    GraphicsPipelineHandle pipeline;
     u32 vertex_count = 0;
     u32 instance_count = 1;
     u32 first_vertex = 0;
     u32 first_instance = 0;
     Vector4i scissor;
-    const RHI::GPUBuffer* index_buffer = nullptr;
+    BufferHandle index_buffer;
     u32 index_count = 0;
     u32 first_index = 0;
     i32 vertex_offset = 0;
-    const RHI::GPUBuffer* indirect_buffer = nullptr;
+    BufferHandle indirect_buffer;
     u64 indirect_offset = 0;
-    const RHI::GPUBuffer* count_buffer = nullptr;
+    BufferHandle count_buffer;
     u64 count_offset = 0;
     u32 max_draw_count = 0;
 };
@@ -233,25 +274,9 @@ struct GraphicsPipelineKeyHash
     }
 };
 
-struct GraphicsPipeline
-{
-    std::unique_ptr<RHI::GPUGraphicsPipeline> pipeline;
-};
-
-struct ComputePipeline
-{
-    std::unique_ptr<RHI::GPUComputePipeline> pipeline;
-};
-
-struct PipelineCache
-{
-    std::unordered_map<GraphicsPipelineKey, GraphicsPipeline, GraphicsPipelineKeyHash> entries;
-    std::unordered_map<u64, ComputePipeline> compute_entries;
-};
-
 struct DispatchCommand
 {
-    const RHI::GPUComputePipeline* pipeline = nullptr;
+    ComputePipelineHandle pipeline;
 
     u32 group_count_x = 1;
     u32 group_count_y = 1;
