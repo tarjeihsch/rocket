@@ -1681,8 +1681,6 @@ namespace AssetCompiler
             directories.push_back(root / ToPath(directory));
         }
 
-        directories.insert(directories.end(), context.state.settings.shader_includes.begin(), context.state.settings.shader_includes.end());
-
         std::set<std::filesystem::path> seen = { task.source };
         ScanIncludes(context, task.source, context.Read(task.source), directories, seen);
 

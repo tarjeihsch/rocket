@@ -319,11 +319,10 @@ namespace AssetCompiler
         // The component schema the game exported, which levels are compiled against.
         std::filesystem::path schema;
 
-        std::string target = std::string(DefaultTarget);
-
-        // Where texconv, slangc and msdf-atlas-gen are, and the shader headers of Rocket.
+        // Where texconv, slangc and msdf-atlas-gen are.
         std::filesystem::path tools;
-        std::vector<std::filesystem::path> shader_includes;
+
+        std::string target = std::string(DefaultTarget);
 
         // Parallel compilations, or 0 for one per hardware thread.
         u32 jobs = 0;
