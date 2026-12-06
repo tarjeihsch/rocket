@@ -1681,7 +1681,7 @@ namespace AssetCompiler
             directories.push_back(root / ToPath(directory));
         }
 
-        directories.push_back(context.state.settings.shader_includes);
+        directories.insert(directories.end(), context.state.settings.shader_includes.begin(), context.state.settings.shader_includes.end());
 
         std::set<std::filesystem::path> seen = { task.source };
         ScanIncludes(context, task.source, context.Read(task.source), directories, seen);
@@ -1718,7 +1718,7 @@ namespace AssetCompiler
             { "AudioCompilationTool", 1, { ".wav" }, {}, "audio", {}, [](const CompilationTask& task) { return Single(task, AssetKind::AudioClip); }, CompileAudio },
             { "MeshCompilationTool", 1, { ".glb" }, { ".model.json" }, "", { "texconv" }, MeshOutputs, CompileMesh },
             { "LevelCompilationTool", 1, { ".level.json" }, {}, "", {}, [](const CompilationTask& task) { return Single(task, AssetKind::Level); }, CompileLevel },
-            { "ShaderCompilationTool", 2, { ".vert.hlsl", ".frag.hlsl", ".comp.hlsl" }, { ".hlsl", ".h" }, "shader", { "slangc" }, ShaderOutputs, CompileShader }
+            { "ShaderCompilationTool", 3, { ".vert.hlsl", ".frag.hlsl", ".comp.hlsl" }, { ".hlsl", ".h" }, "shader", { "slangc" }, ShaderOutputs, CompileShader }
         };
 
         return Compilers;

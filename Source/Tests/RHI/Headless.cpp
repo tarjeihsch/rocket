@@ -1,7 +1,11 @@
 #undef NDEBUG
 
 #include <Graphics.h>
+#include <GraphicsUtils.h>
+#include <Hash.h>
+#include <Jobs/Task.h>
 #include <Module.h>
+#include <TickScheduler.h>
 
 #include <cassert>
 #include <cstdio>
@@ -30,7 +34,7 @@ namespace
 
             RenderGraph& graph = RenderGraph::Get();
             const Vector2i size = GetSwapchain()->GetBackBufferSize();
-            const TextureHandle back_buffer = graph.ImportTexture("BackBuffer", GetSwapchain()->GetBackBufferTexture(), RHI::GPUTextureLayout::Undefined, RHI::GPUTextureLayout::Present);
+            const TextureHandle back_buffer = graph.GetBackBuffer();
 
             RenderPassDesc desc;
             desc.info.name = "Clear";
@@ -65,6 +69,73 @@ namespace
             assert(pixels[pixel * 4 + 3] == 255);
         }
     }
+
+    void CheckScheduledFrames()
+    {
+        Graphics_SetBackBufferExtent(16, 8);
+
+        u32 recorded = 0;
+
+        const DelegateHandle handle = OnRecordFrame.Add([&recorded](RenderGraph& graph)
+        {
+            ++recorded;
+
+            const Viewport viewport = GetViewport();
+
+            RenderPassDesc desc;
+            desc.info.name = "Clear";
+            desc.color_attachments[0] = { graph.GetBackBuffer(), RHI::GPULoadOp::Clear, RHI::GPUStoreOp::Store, RHI::GPUClearValue::Color(0.0f, 1.0f, 0.0f, 1.0f) };
+            desc.color_attachment_count = 1;
+            desc.width = static_cast<u32>(viewport.extent.x);
+            desc.height = static_cast<u32>(viewport.extent.y);
+            graph.AddRenderPass(desc, [](RenderPassContext&) {});
+        });
+
+        const u64 first_frame = RHI::GetFrameCounter();
+
+        u32 width = 0;
+        u32 height = 0;
+        u32 format = 0;
+        u64 frame = 0;
+
+        for (u32 index = 0; index < MaxFrames && frame < first_frame; ++index)
+        {
+            Graphics_RequestBackBufferReadback();
+            TickScheduler::Run(0.0f);
+            Graphics_GetLatestReadbackInfo(&width, &height, &format, &frame);
+        }
+
+        OnRecordFrame.Remove(handle);
+
+        assert(recorded > 0);
+        assert(frame >= first_frame && width == 16 && height == 8);
+
+        std::vector<u8> pixels(16 * 8 * 4);
+        assert(Graphics_CopyLatestReadback(pixels.data(), 16 * 4, pixels.size()));
+
+        for (u32 pixel = 0; pixel < 16 * 8; ++pixel)
+        {
+            assert(pixels[pixel * 4 + 0] == 0);
+            assert(pixels[pixel * 4 + 1] == 255);
+            assert(pixels[pixel * 4 + 2] == 0);
+        }
+    }
+
+    void CheckRuntimeModel()
+    {
+        constexpr u64 key = HashName("HeadlessBox");
+
+        assert(RunBlocking(CreateModel(key, PrimitiveBuilder().BuildBox()), JobLane::Main));
+
+        const Model* model = FindModel(key);
+        assert(model != nullptr);
+        assert(model->submeshes.size() == 1 && model->submeshes[0].index_count == 36);
+        assert(model->materials.size() == 1 && model->materials[0] == 0);
+        assert(model->vertices.size >= 24 && model->indices.size >= 36);
+
+        UnloadModel(key);
+        assert(FindModel(key) == nullptr);
+    }
 }
 
 // Starts the modules the editor starts, without a window, so Graphics renders into back
@@ -81,6 +152,8 @@ int main()
 
     CheckFrames(64, 32);
     CheckFrames(16, 8);
+    CheckScheduledFrames();
+    CheckRuntimeModel();
 
     Module::Unregister(Module::GetModule("GraphicsModule"));
     Module::Unregister(Module::GetModule("RHIModule"));

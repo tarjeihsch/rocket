@@ -46,6 +46,20 @@ void MeshBuilder::Clear()
     mesh = {};
 }
 
+// UV u runs along a to b, and v along a to d.
+static void AddFace(MeshBuilder& builder, const Vector3& a, const Vector3& b, const Vector3& c, const Vector3& d, const Vector3& normal, Color32 color)
+{
+    const Vector3 tangent = (b - a).Normalize();
+    const float sign = normal.Cross(tangent).Dot(d - a) < 0.0f ? -1.0f : 1.0f;
+    const Vector4 tangent_sign(tangent.x, tangent.y, tangent.z, sign);
+
+    builder.AddQuad(
+        { a, normal, color, Vector2(0.0f, 0.0f), Vector2(0.0f, 0.0f), tangent_sign },
+        { b, normal, color, Vector2(1.0f, 0.0f), Vector2(1.0f, 0.0f), tangent_sign },
+        { c, normal, color, Vector2(1.0f, 1.0f), Vector2(1.0f, 1.0f), tangent_sign },
+        { d, normal, color, Vector2(0.0f, 1.0f), Vector2(0.0f, 1.0f), tangent_sign });
+}
+
 PrimitiveBuilder::PrimitiveBuilder()
     : extent(1.0f, 1.0f, 1.0f)
 {
@@ -69,12 +83,13 @@ Mesh PrimitiveBuilder::BuildTriangle() const
     const float half_y = extent.y * 0.5f;
 
     const Vector3 normal(0.0f, 0.0f, 1.0f);
+    const Vector4 tangent(1.0f, 0.0f, 0.0f, 1.0f);
 
     return MeshBuilder()
         .AddTriangle(
-            { Vector3(-half_x, -half_y, 0.0f), normal, color },
-            { Vector3( half_x, -half_y, 0.0f), normal, color },
-            { Vector3( 0.0f,   half_y, 0.0f), normal, color })
+            { Vector3(-half_x, -half_y, 0.0f), normal, color, Vector2(0.0f, 0.0f), Vector2(0.0f, 0.0f), tangent },
+            { Vector3( half_x, -half_y, 0.0f), normal, color, Vector2(1.0f, 0.0f), Vector2(1.0f, 0.0f), tangent },
+            { Vector3( 0.0f,   half_y, 0.0f), normal, color, Vector2(0.5f, 1.0f), Vector2(0.5f, 1.0f), tangent })
         .Build();
 }
 
@@ -83,15 +98,16 @@ Mesh PrimitiveBuilder::BuildQuad() const
     const float half_x = extent.x * 0.5f;
     const float half_y = extent.y * 0.5f;
 
-    const Vector3 normal(0.0f, 0.0f, 1.0f);
+    MeshBuilder builder;
+    AddFace(builder,
+        Vector3(-half_x, -half_y, 0.0f),
+        Vector3( half_x, -half_y, 0.0f),
+        Vector3( half_x,  half_y, 0.0f),
+        Vector3(-half_x,  half_y, 0.0f),
+        Vector3(0.0f, 0.0f, 1.0f),
+        color);
 
-    return MeshBuilder()
-        .AddQuad(
-            { Vector3(-half_x, -half_y, 0.0f), normal, color },
-            { Vector3( half_x, -half_y, 0.0f), normal, color },
-            { Vector3( half_x,  half_y, 0.0f), normal, color },
-            { Vector3(-half_x,  half_y, 0.0f), normal, color })
-        .Build();
+    return builder.Build();
 }
 
 Mesh PrimitiveBuilder::BuildBox() const
@@ -117,14 +133,15 @@ Mesh PrimitiveBuilder::BuildBox() const
     const Vector3 ny(0.0f, -1.0f, 0.0f);
     const Vector3 nz(0.0f, 0.0f, -1.0f);
 
-    return MeshBuilder()
-        .AddQuad({ c001, pz, color }, { c101, pz, color }, { c111, pz, color }, { c011, pz, color })
-        .AddQuad({ c000, nz, color }, { c010, nz, color }, { c110, nz, color }, { c100, nz, color })
-        .AddQuad({ c100, px, color }, { c110, px, color }, { c111, px, color }, { c101, px, color })
-        .AddQuad({ c000, nx, color }, { c001, nx, color }, { c011, nx, color }, { c010, nx, color })
-        .AddQuad({ c010, py, color }, { c011, py, color }, { c111, py, color }, { c110, py, color })
-        .AddQuad({ c000, ny, color }, { c100, ny, color }, { c101, ny, color }, { c001, ny, color })
-        .Build();
+    MeshBuilder builder;
+    AddFace(builder, c001, c101, c111, c011, pz, color);
+    AddFace(builder, c000, c010, c110, c100, nz, color);
+    AddFace(builder, c100, c110, c111, c101, px, color);
+    AddFace(builder, c000, c001, c011, c010, nx, color);
+    AddFace(builder, c010, c011, c111, c110, py, color);
+    AddFace(builder, c000, c100, c101, c001, ny, color);
+
+    return builder.Build();
 }
 
 ShaderBufferReference MakeBufferReference(const BufferSlice& slice)

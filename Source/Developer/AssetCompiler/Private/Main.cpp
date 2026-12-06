@@ -49,7 +49,10 @@ int main(int argc, char** argv)
     settings.package = AssetCompiler::ToPath(CommandLine::GetArgValue("--package"));
     settings.schema = AssetCompiler::ToPath(CommandLine::GetArgValue("--schema"));
     settings.tools = std::filesystem::path(RK_PATH_BINARIES) / "ThirdParty";
-    settings.shader_includes = std::filesystem::path(RK_PATH_SOURCE) / "Runtime" / "Graphics" / "Public";
+    for (const char* module : { "Graphics", "RHI", "Rendering" })
+    {
+        settings.shader_includes.push_back(std::filesystem::path(RK_PATH_SOURCE) / "Runtime" / module / "Public");
+    }
     settings.force = CommandLine::HasArg("--force");
 
     for (const std::string_view mount : CommandLine::GetArgValues("--mount"))

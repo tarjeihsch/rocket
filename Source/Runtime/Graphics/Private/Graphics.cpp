@@ -20,6 +20,7 @@
 #include <Math/MathUtils.h>
 #include <Module.h>
 #include <Stats.h>
+#include <TickScheduler.h>
 #include <Utils/Thread.h>
 #include <Window.h>
 
@@ -1129,6 +1130,8 @@ struct RenderGraphState
 
     RHI::GPUCommandList* command_list = nullptr;
 
+    TextureHandle back_buffer;
+
     std::vector<TextureResource> textures;
     std::vector<BufferResource> buffers;
     std::vector<PassRecord> passes;
@@ -1404,6 +1407,7 @@ RenderGraph::~RenderGraph() = default;
 void RenderGraph::Reset()
 {
     state->passes.clear();
+    state->back_buffer = {};
 
     for (TextureResource& texture : state->textures)
     {
@@ -1653,6 +1657,20 @@ TextureHandle RenderGraph::ImportTexture(
     resource->used = false;
 
     return handle;
+}
+
+TextureHandle RenderGraph::GetBackBuffer()
+{
+    if (!state->back_buffer.IsValid())
+    {
+        state->back_buffer = ImportTexture(
+            "BackBuffer",
+            s_frame.swapchain->GetBackBufferTexture(),
+            RHI::GPUTextureLayout::Undefined,
+            RHI::GPUTextureLayout::Present);
+    }
+
+    return state->back_buffer;
 }
 
 BufferHandle RenderGraph::ImportBuffer(
@@ -2366,25 +2384,13 @@ static void AddRequestedReadback(RenderGraphState& state)
 
     if (s_readback.requested_back_buffer)
     {
-        // The graph knows the back buffer under the name the frame imported it as.
-        const RHI::GPUTexture* back_buffer = s_frame.swapchain->GetBackBufferTexture();
+        const Vector2i size = s_frame.swapchain->GetBackBufferSize();
 
-        for (const TextureResource& texture : state.textures)
-        {
-            if (texture.imported && GetTextureImage(texture) == back_buffer)
-            {
-                const Vector2i size = s_frame.swapchain->GetBackBufferSize();
-
-                RequestReadback(texture.handle, RHI::GPUTextureDesc::Texture2D(
-                    BackBufferFormat,
-                    static_cast<u32>(size.x),
-                    static_cast<u32>(size.y),
-                    RHI::GPUTextureFlag::RenderTarget | RHI::GPUTextureFlag::TransferSrc));
-                return;
-            }
-        }
-
-        Log::Printf("[Graphics] The frame did not import the back buffer to read back\n");
+        RequestReadback(s_frame.graph->GetBackBuffer(), RHI::GPUTextureDesc::Texture2D(
+            BackBufferFormat,
+            static_cast<u32>(size.x),
+            static_cast<u32>(size.y),
+            RHI::GPUTextureFlag::RenderTarget | RHI::GPUTextureFlag::TransferSrc));
         return;
     }
 
@@ -2457,6 +2463,7 @@ bool EndFrame()
         s_upload_queue.acquire_value = 0;
     }
 
+    s_frame.graph->GetBackBuffer();
     AddRequestedReadback(*s_frame.graph->state);
     AddStatImagePasses(*s_frame.graph->state);
     s_frame.graph->Execute();
@@ -2853,14 +2860,11 @@ const Texture2D* FindTexture(u64 key)
     return existing != s_textures.end() ? &existing->second : nullptr;
 }
 
-// Uploads the mesh asset into the geometry pools on the transfer queue. The task
-// finishes once the GPU has the model, which is only found under the key from
-// then on.
-static Task<void> LoadModel(u64 key, const Mesh& mesh, const BulkReader& bulk)
+static Model AllocateModel(const Mesh& mesh, u32 vertex_count, u32 index_count)
 {
     Model model;
-    model.vertices = s_vertex_pool.Allocate(mesh.vertex_count);
-    model.indices = s_index_pool.Allocate(mesh.index_count);
+    model.vertices = s_vertex_pool.Allocate(vertex_count);
+    model.indices = s_index_pool.Allocate(index_count);
     model.aabb = mesh.aabb;
     model.submeshes = mesh.submeshes;
 
@@ -2869,12 +2873,14 @@ static Task<void> LoadModel(u64 key, const Mesh& mesh, const BulkReader& bulk)
         model.materials.push_back(slot.material);
     }
 
-    const u64 vertex_size = static_cast<u64>(mesh.vertex_count) * sizeof(Vertex);
-    const u64 index_size = static_cast<u64>(mesh.index_count) * sizeof(u32);
+    return model;
+}
 
-    // The vertices and indices are read from the file straight into the ring.
-    Upload* upload = co_await AllocateUpload(mesh.geometry.size);
-    co_await bulk.Read(mesh.geometry, s_upload_queue.ring_data + upload->offset);
+// The block holds the vertices, then the indices.
+static Task<void> UploadModel(u64 key, Model model, Upload* upload, u32 vertex_count, u32 index_count)
+{
+    const u64 vertex_size = static_cast<u64>(vertex_count) * sizeof(Vertex);
+    const u64 index_size = static_cast<u64>(index_count) * sizeof(u32);
 
     // The pools are shared by both queues, so the copies need no handover. The
     // frame waiting for the fence is what orders its draws after them.
@@ -2898,6 +2904,40 @@ static Task<void> LoadModel(u64 key, const Mesh& mesh, const BulkReader& bulk)
     {
         CreateBottomLevel(key);
     }
+}
+
+static Task<void> LoadModel(u64 key, const Mesh& mesh, const BulkReader& bulk)
+{
+    Model model = AllocateModel(mesh, mesh.vertex_count, mesh.index_count);
+
+    Upload* upload = co_await AllocateUpload(mesh.geometry.size);
+    co_await bulk.Read(mesh.geometry, s_upload_queue.ring_data + upload->offset);
+
+    co_await UploadModel(key, std::move(model), upload, mesh.vertex_count, mesh.index_count);
+}
+
+Task<bool> CreateModel(u64 key, Mesh mesh)
+{
+    if (mesh.vertices.empty() || mesh.faces.empty())
+    {
+        co_return false;
+    }
+
+    const u32 vertex_count = static_cast<u32>(mesh.vertices.size());
+    const u32 index_count = static_cast<u32>(mesh.faces.size() * 3);
+
+    Model model = AllocateModel(mesh, vertex_count, index_count);
+
+    const u64 vertex_size = static_cast<u64>(vertex_count) * sizeof(Vertex);
+    const u64 index_size = static_cast<u64>(index_count) * sizeof(u32);
+
+    Upload* upload = co_await AllocateUpload(vertex_size + index_size);
+    memcpy(s_upload_queue.ring_data + upload->offset, mesh.vertices.data(), vertex_size);
+    memcpy(s_upload_queue.ring_data + upload->offset + vertex_size, mesh.faces.data(), index_size);
+
+    co_await UploadModel(key, std::move(model), upload, vertex_count, index_count);
+
+    co_return true;
 }
 
 void UnloadModel(u64 key)
@@ -3308,6 +3348,19 @@ void Shader::OnUnloaded(u64 id)
     }
 }
 
+MulticastDelegate<void(RenderGraph&)> OnRecordFrame;
+
+static void TickRenderFrame(float delta_time)
+{
+    if (!BeginFrame())
+    {
+        return;
+    }
+
+    OnRecordFrame.Broadcast(*s_frame.graph);
+    EndFrame();
+}
+
 class GraphicsModule final : public IModule
 {
 public:
@@ -3433,10 +3486,13 @@ public:
         TextureUpload flat_normal_upload = RunBlocking(BeginTextureUpload(bitmap), JobLane::Main);
         memcpy(flat_normal_upload.texels, flat_normal, sizeof(flat_normal));
         RunBlocking(EndTextureUpload(DefaultNormalTextureKey, bitmap, std::move(flat_normal_upload)), JobLane::Main);
+
+        TickScheduler::Register(TickScheduler::Stage::Render, 0, "RenderFrame", TickRenderFrame);
     }
 
     void Shutdown() override
     {
+        TickScheduler::Unregister("RenderFrame");
         ShutdownGraphics();
     }
 };

@@ -164,6 +164,9 @@ public:
         const PassDesc& desc,
         CopyPassCallback callback);
 
+    // Imported on first use in a frame. EndFrame presents it either way.
+    TextureHandle GetBackBuffer();
+
     // Builds the top level acceleration structure of the models the instances name,
     // which have to be loaded, once a frame, and builds the bottom level structures
     // of the models loaded since. Only with RHI::GPUAdapter::raytracing_support.
@@ -189,6 +192,9 @@ private:
 bool BeginFrame();
 bool EndFrame();
 UploadBuffer& GetFrameUploadBuffer();
+
+// Broadcast by the graphics tick between BeginFrame and EndFrame, to add the passes of the frame.
+extern MulticastDelegate<void(RenderGraph&)> OnRecordFrame;
 
 // Runs the release once no frame the GPU may still be drawing can read what it frees: at the
 // start of the frame CONCURRENT_FRAME_COUNT frames after the one it was called in. It can free
@@ -353,6 +359,9 @@ constexpr u64 StatThumbnailShaderKey = HashName("Rocket/Shaders/StatThumbnail.co
 // geometry pools. A model is only found once the GPU has it.
 void UnloadModel(u64 key);
 const Model* FindModel(u64 key);
+
+// A model from a mesh built at runtime, found under the key once the GPU has it.
+Task<bool> CreateModel(u64 key, Mesh mesh);
 
 // The fonts of loaded font assets, under the IDs of their assets.
 const Font* FindFont(u64 key);

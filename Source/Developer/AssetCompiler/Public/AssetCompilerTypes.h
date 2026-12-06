@@ -323,7 +323,7 @@ namespace AssetCompiler
 
         // Where texconv, slangc and msdf-atlas-gen are, and the shader headers of Rocket.
         std::filesystem::path tools;
-        std::filesystem::path shader_includes;
+        std::vector<std::filesystem::path> shader_includes;
 
         // Parallel compilations, or 0 for one per hardware thread.
         u32 jobs = 0;
