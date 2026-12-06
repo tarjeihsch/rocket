@@ -53,9 +53,8 @@ if(TARGET RHI)
             set(shader_output ${CMAKE_CURRENT_BINARY_DIR}/${backend}${shader}.${shader_extension})
             add_custom_command(OUTPUT ${shader_output}
                 COMMAND ${RHI_SLANGC} ${shader_options} ${shader_definitions}
-                    -I ${CMAKE_CURRENT_SOURCE_DIR}/../../Runtime/RHI/Public
                     -o ${shader_output} ${CMAKE_CURRENT_SOURCE_DIR}/Compute.hlsl
-                DEPENDS Compute.hlsl ../../Runtime/RHI/Public/Shaders/Bindings.h
+                DEPENDS Compute.hlsl
                 VERBATIM)
             list(APPEND compute_shaders ${shader_output})
         endforeach()
@@ -72,11 +71,9 @@ if(TARGET RHI)
         endif()
         add_custom_command(OUTPUT ${user_buffer_shader} ${user_buffer_listing_file}
             COMMAND ${RHI_SLANGC} ${shader_options}
-                -I ${CMAKE_CURRENT_SOURCE_DIR}/../../Runtime/Graphics/Public
-                -I ${CMAKE_CURRENT_SOURCE_DIR}/../../Runtime/RHI/Public
+                -I ${RK_PATH_ASSETS}
                 -o ${user_buffer_shader} ${user_buffer_listing} ${CMAKE_CURRENT_SOURCE_DIR}/UserBuffer.hlsl
-            DEPENDS UserBuffer.hlsl ../../Runtime/Graphics/Public/Shaders/BufferReference.hlsl
-                ../../Runtime/RHI/Public/Shaders/Bindings.h
+            DEPENDS UserBuffer.hlsl ${RK_PATH_ASSETS}/Shaders/BufferReference.hlsl
             VERBATIM)
         list(APPEND user_buffer_shaders ${user_buffer_shader})
         add_test(NAME ${backend}UserBuffer COMMAND RHIUserBufferTest ${backend} ${user_buffer_shader})

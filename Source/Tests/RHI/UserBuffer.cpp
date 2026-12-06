@@ -1,7 +1,6 @@
 #undef NDEBUG
 
 #include <GraphicsUtils.h>
-#include <Shaders/Bindings.h>
 
 #include <array>
 #include <cassert>
@@ -83,7 +82,7 @@ namespace
         std::unique_ptr<RHI::GPUBuffer> output(rhi->CreateBuffer(RHI::GPUBufferDesc::DefaultBuffer(ResultSize, RHI::GPUBufferFlag::Storage)));
         std::unique_ptr<RHI::GPUBuffer> readback(rhi->CreateBuffer(RHI::GPUBufferDesc::ReadbackBuffer(FrameCount * ResultSize)));
         rhi->SetBuffer(1, external.get());
-        rhi->SetBuffer(RHI_BUFFER_COUNT - 1, output.get());
+        rhi->SetBuffer(RHI::BUFFER_COUNT - 1, output.get());
 
         std::array<u32, 64> external_data;
         for (u32 index = 0; index < external_data.size(); ++index)
@@ -105,7 +104,7 @@ namespace
         UserBufferBuilder builder;
         u32 value = 42;
         ExpectFailure<std::logic_error>([&] { upload.Upload(&value, sizeof(value)); });
-        ExpectFailure<std::invalid_argument>([&] { builder.AddBuffer({ external.get(), RHI_BUFFER_COUNT, 0 }); });
+        ExpectFailure<std::invalid_argument>([&] { builder.AddBuffer({ external.get(), RHI::BUFFER_COUNT, 0 }); });
         for (u32 entry = 0; entry < MaxUserBufferEntries; ++entry)
         {
             builder.Add(value);
@@ -134,7 +133,7 @@ namespace
             parameters.nested = nested.references[0];
             builder.Add(parameters).Add(values.data(), static_cast<u32>(values.size()));
             builder.AddBuffer({ external.get(), 1, 16 });
-            builder.AddBuffer({ output.get(), RHI_BUFFER_COUNT - 1, 0 });
+            builder.AddBuffer({ output.get(), RHI::BUFFER_COUNT - 1, 0 });
             const UserBuffer user_buffer = builder.Build(upload);
             assert(user_buffer.references.size() == 4);
             if (driver == RHI::GPUDriver::Vulkan)

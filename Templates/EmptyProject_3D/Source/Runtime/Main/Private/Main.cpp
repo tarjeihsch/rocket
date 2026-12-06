@@ -53,6 +53,7 @@ int main(int argc, char** argv)
 	Module::Register(Module::GetModule("PhysicsModule"));
 	Module::Register(Module::GetModule("AudioModule"));
 	Module::Register(Module::GetModule("AssetModule"));
+	Module::Register(Module::GetModule("RenderingModule"));
 	Module::Register(Module::GetModule("UIModule"));
 	Module::Register(Module::GetModule("VMModule"));
 	Module::Register(Module::GetModule("ECSModule"));
@@ -74,6 +75,7 @@ int main(int argc, char** argv)
 	Module::Unregister(Module::GetModule("GameModule"));
 	Module::Unregister(Module::GetModule("ECSModule"));
 	Module::Unregister(Module::GetModule("VMModule"));
+	Module::Unregister(Module::GetModule("RenderingModule"));
 	Module::Unregister(Module::GetModule("AssetModule"));
 	Module::Unregister(Module::GetModule("AudioModule"));
 	Module::Unregister(Module::GetModule("PhysicsModule"));

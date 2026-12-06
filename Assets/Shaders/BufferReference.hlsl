@@ -1,7 +1,8 @@
-#ifndef GRAPHICS_BUFFER_REFERENCE_HLSL
-#define GRAPHICS_BUFFER_REFERENCE_HLSL
+#ifndef BUFFER_REFERENCE_HLSL
+#define BUFFER_REFERENCE_HLSL
 
-#include <Shaders/Bindings.h>
+// Where D3D12RHI places the storage buffers in its heap, after the textures of RHI.h.
+#define RHI_BUFFER_BASE (2048 + 64)
 
 // The eight bytes of ShaderBufferReference in GraphicsTypes.h. On Vulkan they are the native
 // address. On D3D12, x is the global storage-buffer index and y the byte offset, and the index

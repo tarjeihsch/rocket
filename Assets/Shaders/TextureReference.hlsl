@@ -1,5 +1,5 @@
-#ifndef GRAPHICS_TEXTURE_REFERENCE_HLSL
-#define GRAPHICS_TEXTURE_REFERENCE_HLSL
+#ifndef TEXTURE_REFERENCE_HLSL
+#define TEXTURE_REFERENCE_HLSL
 
 // Matches ShaderTextureReference in GraphicsTypes.h.
 struct ShaderTextureReference

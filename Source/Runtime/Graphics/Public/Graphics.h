@@ -17,6 +17,8 @@
 struct RenderGraphState;
 class RenderGraph;
 class UploadBuffer;
+class MeshBuilder;
+class PrimitiveBuilder;
 
 class DrawList
 {
@@ -258,6 +260,9 @@ public:
     u64 GetCapacity() const { return blocks.GetCapacity(); }
     u64 GetUsedCount() const { return blocks.GetUsedSize(); }
 
+    // The end of the furthest block the pool has handed out.
+    u64 GetHighWaterMark() const { return blocks.GetHighWaterMark(); }
+
 protected:
     // Creates the buffer, of capacity items of stride bytes, from the description but its size,
     // which a grown buffer is created from too.
@@ -355,13 +360,9 @@ constexpr u64 DefaultNormalTextureKey = HashName("DefaultNormalTexture");
 // shows them cooks from the Rocket mount.
 constexpr u64 StatThumbnailShaderKey = HashName("Rocket/Shaders/StatThumbnail.comp.shader");
 
-// The models of loaded meshes, under the IDs of their assets, which draw from the
-// geometry pools. A model is only found once the GPU has it.
+Task<bool> CreateModel(u64 key, Mesh mesh);
 void UnloadModel(u64 key);
 const Model* FindModel(u64 key);
-
-// A model from a mesh built at runtime, found under the key once the GPU has it.
-Task<bool> CreateModel(u64 key, Mesh mesh);
 
 // The fonts of loaded font assets, under the IDs of their assets.
 const Font* FindFont(u64 key);
@@ -385,21 +386,25 @@ u64 GetVertexPoolAddress();
 // pixels arrive CONCURRENT_FRAME_COUNT frames later, so a caller polls for a newer frame.
 extern "C"
 {
-    // Reads back the image the next frame presents, which the frame imports into its graph.
+    GRAPHICS_API void Graphics_SetBackBufferExtent(uint32_t width, uint32_t height);
+
     GRAPHICS_API void Graphics_RequestBackBufferReadback();
-
-    // Reads back the texture the graph of the next frame created under the name, which has
-    // the TransferSrc flag. An imported texture has no description, and is not read back.
     GRAPHICS_API void Graphics_RequestReadback(const char* texture_name);
-
-    // The size, the RHI::GPUFormat and the frame of the newest finished read-back, or false
-    // when none has finished.
     GRAPHICS_API bool Graphics_GetLatestReadbackInfo(uint32_t* width, uint32_t* height, uint32_t* format, uint64_t* frame);
-
-    // Copies the newest finished read-back into the destination of size bytes, a row every
-    // stride bytes, or gives false when none has finished or it does not fit.
     GRAPHICS_API bool Graphics_CopyLatestReadback(void* destination, uint64_t stride, uint64_t size);
 
-    // Sets the extent the back buffers are made at, as SetBackBufferExtent does.
-    GRAPHICS_API void Graphics_SetBackBufferExtent(uint32_t width, uint32_t height);
+    GRAPHICS_API MeshBuilder* Graphics_CreateMeshBuilder();
+    GRAPHICS_API void Graphics_DestroyMeshBuilder(MeshBuilder* builder);
+    GRAPHICS_API void Graphics_MeshBuilderAddTriangle(MeshBuilder* builder, const Vertex* a, const Vertex* b, const Vertex* c);
+    GRAPHICS_API void Graphics_MeshBuilderAddQuad(MeshBuilder* builder, const Vertex* a, const Vertex* b, const Vertex* c, const Vertex* d);
+    GRAPHICS_API void Graphics_MeshBuilderClear(MeshBuilder* builder);
+    GRAPHICS_API uint64_t Graphics_MeshBuilderBuild(const MeshBuilder* builder, const char* name);
+
+    GRAPHICS_API PrimitiveBuilder* Graphics_CreatePrimitiveBuilder();
+    GRAPHICS_API void Graphics_DestroyPrimitiveBuilder(PrimitiveBuilder* builder);
+    GRAPHICS_API void Graphics_PrimitiveBuilderSetColor(PrimitiveBuilder* builder, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+    GRAPHICS_API void Graphics_PrimitiveBuilderSetExtent(PrimitiveBuilder* builder, float x, float y, float z);
+    GRAPHICS_API uint64_t Graphics_PrimitiveBuilderBuildTriangle(const PrimitiveBuilder* builder, const char* name);
+    GRAPHICS_API uint64_t Graphics_PrimitiveBuilderBuildQuad(const PrimitiveBuilder* builder, const char* name);
+    GRAPHICS_API uint64_t Graphics_PrimitiveBuilderBuildBox(const PrimitiveBuilder* builder, const char* name);
 }

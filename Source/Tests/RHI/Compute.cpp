@@ -1,7 +1,6 @@
 #undef NDEBUG
 
 #include <Common/RHI.h>
-#include <Shaders/Bindings.h>
 
 #include <array>
 #include <cassert>
@@ -25,10 +24,10 @@ namespace
     struct PushConstants
     {
         uint32_t buffer_index = 0;
-        uint32_t output_index = RHI_BUFFER_COUNT - 1;
+        uint32_t output_index = RHI::BUFFER_COUNT - 1;
         uint32_t texture_index = 0;
-        uint32_t sampler_index = RHI_SAMPLER_COUNT - 1;
-        uint32_t rw_texture_index = RHI_RW_TEXTURE_COUNT - 1;
+        uint32_t sampler_index = RHI::SAMPLER_COUNT - 1;
+        uint32_t rw_texture_index = RHI::RW_TEXTURE_COUNT - 1;
         uint32_t parameters_index = 2;
         uint32_t output_offset = 0;
         uint32_t input_offset = 16;
@@ -149,15 +148,15 @@ namespace
         rhi->SetBuffer(2, parameters.get());
         rhi->SetTexture(0, texture.get());
         rhi->SetTexture(2, target.get());
-        rhi->SetRWTexture(RHI_RW_TEXTURE_COUNT - 1, target.get(), 0);
-        rhi->SetSampler(RHI_SAMPLER_COUNT - 1, sampler.get());
+        rhi->SetRWTexture(RHI::RW_TEXTURE_COUNT - 1, target.get(), 0);
+        rhi->SetSampler(RHI::SAMPLER_COUNT - 1, sampler.get());
 
         uint64_t value = 1;
         for (uint32_t phase = 0; phase < 2; ++phase)
         {
             // Reuse live global slots only after the previous phase's fence.
             rhi->SetBuffer(1, inputs[phase + 1].get());
-            rhi->SetBuffer(RHI_BUFFER_COUNT - 1, outputs[phase].get());
+            rhi->SetBuffer(RHI::BUFFER_COUNT - 1, outputs[phase].get());
             auto* output = outputs[phase].get();
             for (uint32_t submission = 0; submission < SubmissionCount; ++submission)
             {

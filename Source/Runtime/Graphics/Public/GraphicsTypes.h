@@ -169,42 +169,22 @@ struct UserBuffer
 struct DrawCommand
 {
     const RHI::GPUGraphicsPipeline* pipeline = nullptr;
-
     u32 vertex_count = 0;
     u32 instance_count = 1;
-
     u32 first_vertex = 0;
     u32 first_instance = 0;
-
-    // The part of the pass the draw may write: x, y, width and height in pixels
-    // from the top left. A zero width leaves the whole pass.
     Vector4i scissor;
-
-    // The 32 bit indices an indexed draw reads, in place of those of the geometry
-    // pool. With it set and no indirect_buffer, the draw is one indexed draw of
-    // index_count indices from first_index, with vertex_offset added to each, and
-    // vertex_count and first_vertex are not used. An indirect draw reads its
-    // indices from it too.
     const RHI::GPUBuffer* index_buffer = nullptr;
     u32 index_count = 0;
     u32 first_index = 0;
     i32 vertex_offset = 0;
-
-    // When indirect_buffer is set the draw is a multi draw indirect count over the
-    // geometry pool, or over index_buffer when that is set: up to max_draw_count
-    // indexed draws are read from indirect_buffer, and the 32 bit draw count is read
-    // from count_buffer.
     const RHI::GPUBuffer* indirect_buffer = nullptr;
     u64 indirect_offset = 0;
-
     const RHI::GPUBuffer* count_buffer = nullptr;
     u64 count_offset = 0;
-
     u32 max_draw_count = 0;
 };
 
-// How a draw combines what it writes with what the target holds. Alpha blends by
-// the alpha of the draw, and Additive adds the draw to the target.
 enum class BlendMode : u8
 {
     Opaque,
@@ -278,9 +258,6 @@ struct DispatchCommand
     u32 group_count_z = 1;
 };
 
-// CPU-side image: the asset a texture is uploaded from.
-// How the texels of a bitmap are stored. Every cooked bitmap is block compressed
-// except a font atlas, whose distances block compression would break.
 enum class BitmapFormat : u32
 {
     // Four bytes per texel.
@@ -294,7 +271,6 @@ enum class BitmapFormat : u32
     BC7 = 2
 };
 
-// How a loaded bitmap is kept, set per asset when it is cooked.
 enum class BitmapFlags : u32
 {
     None = 0,
@@ -310,8 +286,6 @@ inline bool HasBitmapFlags(BitmapFlags flags, BitmapFlags wanted)
     return (static_cast<u32>(flags) & static_cast<u32>(wanted)) == static_cast<u32>(wanted);
 }
 
-// A cooked bitmap, whose texels follow in the bulk section. AssetCompiler::WriteBitmap
-// writes the same fields.
 struct Bitmap
 {
     // 'BMAP' read as a little-endian u32: the header of a cooked bitmap.

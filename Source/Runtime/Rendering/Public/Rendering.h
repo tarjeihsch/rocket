@@ -6,6 +6,7 @@
 #include <Math/Matrix.h>
 #include <Math/Vector.h>
 
+#include "RenderingMacros.h"
 #include "RenderingTypes.h"
 
 namespace Rendering

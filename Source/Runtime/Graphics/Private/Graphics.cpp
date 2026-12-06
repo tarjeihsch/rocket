@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <Assertion.h>
 #include <cstring>
 #include <deque>
@@ -3499,6 +3500,22 @@ public:
 
 DECLARE_MODULE(GraphicsModule);
 
+// The Vertex the scripts' FFI declares, with the color as its packed u32.
+static_assert(sizeof(Vertex) == 60 && sizeof(Color32) == 4);
+static_assert(offsetof(Vertex, normal) == 12 && offsetof(Vertex, color) == 24 && offsetof(Vertex, uv0) == 28 && offsetof(Vertex, uv1) == 36 && offsetof(Vertex, tangent) == 44);
+
+static uint64_t BuildModel(Mesh mesh, const char* name)
+{
+    if (name == nullptr || mesh.vertices.empty() || mesh.faces.empty())
+    {
+        return 0;
+    }
+
+    const u64 key = HashName(name);
+    Spawn(CreateModel(key, std::move(mesh)), JobLane::Main);
+    return key;
+}
+
 // The C bridge of the graphics module, declared in Graphics.h. Requests are taken at the
 // end of the next frame.
 extern "C"
@@ -3565,5 +3582,70 @@ GRAPHICS_API bool Graphics_CopyLatestReadback(void* destination, uint64_t stride
     }
 
     return true;
+}
+
+GRAPHICS_API MeshBuilder* Graphics_CreateMeshBuilder()
+{
+    return new MeshBuilder();
+}
+
+GRAPHICS_API void Graphics_DestroyMeshBuilder(MeshBuilder* builder)
+{
+    delete builder;
+}
+
+GRAPHICS_API void Graphics_MeshBuilderAddTriangle(MeshBuilder* builder, const Vertex* a, const Vertex* b, const Vertex* c)
+{
+    builder->AddTriangle(*a, *b, *c);
+}
+
+GRAPHICS_API void Graphics_MeshBuilderAddQuad(MeshBuilder* builder, const Vertex* a, const Vertex* b, const Vertex* c, const Vertex* d)
+{
+    builder->AddQuad(*a, *b, *c, *d);
+}
+
+GRAPHICS_API void Graphics_MeshBuilderClear(MeshBuilder* builder)
+{
+    builder->Clear();
+}
+
+GRAPHICS_API uint64_t Graphics_MeshBuilderBuild(const MeshBuilder* builder, const char* name)
+{
+    return BuildModel(builder->Build(), name);
+}
+
+GRAPHICS_API PrimitiveBuilder* Graphics_CreatePrimitiveBuilder()
+{
+    return new PrimitiveBuilder();
+}
+
+GRAPHICS_API void Graphics_DestroyPrimitiveBuilder(PrimitiveBuilder* builder)
+{
+    delete builder;
+}
+
+GRAPHICS_API void Graphics_PrimitiveBuilderSetColor(PrimitiveBuilder* builder, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+    builder->SetColor(Color32(r, g, b, a));
+}
+
+GRAPHICS_API void Graphics_PrimitiveBuilderSetExtent(PrimitiveBuilder* builder, float x, float y, float z)
+{
+    builder->SetExtent(Vector3(x, y, z));
+}
+
+GRAPHICS_API uint64_t Graphics_PrimitiveBuilderBuildTriangle(const PrimitiveBuilder* builder, const char* name)
+{
+    return BuildModel(builder->BuildTriangle(), name);
+}
+
+GRAPHICS_API uint64_t Graphics_PrimitiveBuilderBuildQuad(const PrimitiveBuilder* builder, const char* name)
+{
+    return BuildModel(builder->BuildQuad(), name);
+}
+
+GRAPHICS_API uint64_t Graphics_PrimitiveBuilderBuildBox(const PrimitiveBuilder* builder, const char* name)
+{
+    return BuildModel(builder->BuildBox(), name);
 }
 }

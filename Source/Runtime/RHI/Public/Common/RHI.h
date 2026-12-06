@@ -272,6 +272,14 @@ namespace RHI
     static constexpr uint32_t CONCURRENT_FRAME_COUNT = 3;
     static constexpr uint32_t MAX_TIMESTAMP_COUNT = 128;
 
+    // The sizes of the bindless tables that SetTexture, SetRWTexture, SetBuffer and SetSampler
+    // index, each from 0.
+    static constexpr uint32_t TEXTURE_COUNT = 2048;
+    static constexpr uint32_t RW_TEXTURE_COUNT = 64;
+    static constexpr uint32_t BUFFER_COUNT = 32;
+    static constexpr uint32_t SAMPLER_COUNT = 1024;
+    static constexpr uint32_t PUSH_CONSTANT_SIZE = 128;
+
     // The frames presented since Initialize, which the backend raises as it presents.
     uint64_t GetFrameCounter();
     void SetFrameCounter(uint64_t frame_counter);

@@ -82,11 +82,15 @@ add_subdirectory(Source/Runtime/Geometry)
 add_subdirectory(Source/Runtime/Graphics)
 add_subdirectory(Source/Runtime/Audio)
 add_subdirectory(Source/Runtime/Asset)
+add_subdirectory(Source/Runtime/Rendering)
 add_subdirectory(Source/Runtime/Physics)
 add_subdirectory(Source/Runtime/VM)
 add_subdirectory(Source/Runtime/ECS)
 add_subdirectory(Source/Developer/AssetCompiler)
 add_subdirectory(Source/Developer/ProjectCreationTool)
+
+# rocket_compile_assets(), which a game that adds Rocket calls to cook its assets, as the tests do.
+include(${CMAKE_CURRENT_SOURCE_DIR}/CMake/RocketAssetCompiler.cmake)
 
 if(ROCKET_BUILD_TESTS)
     add_subdirectory(Source/Tests)
@@ -126,6 +130,3 @@ function(rocket_set_folders directory)
 endfunction()
 
 rocket_set_folders("${CMAKE_CURRENT_SOURCE_DIR}")
-
-# rocket_compile_assets(), which a game that adds Rocket calls to cook its assets.
-include(${CMAKE_CURRENT_SOURCE_DIR}/CMake/RocketAssetCompiler.cmake)

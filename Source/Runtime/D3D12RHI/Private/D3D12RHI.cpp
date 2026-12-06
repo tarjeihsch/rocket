@@ -2,7 +2,6 @@
 #include "D3D12RHIUtils.h"
 
 #include <D3D12RHIModule.h>
-#include <Shaders/Bindings.h>
 #include <Log.h>
 #include <dxgi1_6.h>
 #include <d3d12sdklayers.h>
@@ -20,8 +19,12 @@ RHI::IRHI* CreateD3D12RHI()
 
 namespace RHI
 {
+    // The resource heap holds the textures, then the writable textures, then the storage buffers.
+    static constexpr uint32_t TEXTURE_BASE = 0;
+    static constexpr uint32_t RW_TEXTURE_BASE = TEXTURE_BASE + TEXTURE_COUNT;
+    static constexpr uint32_t BUFFER_BASE = RW_TEXTURE_BASE + RW_TEXTURE_COUNT;
+    static constexpr uint32_t RESOURCE_DESCRIPTOR_COUNT = BUFFER_BASE + BUFFER_COUNT;
 
-    
     static bool SupportsBindings(ID3D12Device* device)
     {
         D3D12_FEATURE_DATA_SHADER_MODEL shader_model = { D3D_SHADER_MODEL_6_6 };
@@ -91,15 +94,15 @@ namespace RHI
         adapter.max_texture_dimension_2d = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
         adapter.max_texture_dimension_3d = D3D12_REQ_TEXTURE3D_U_V_OR_W_DIMENSION;
         adapter.max_texture_array_layers = D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION;
-        adapter.max_push_constant_size = RHI_PUSH_CONSTANT_SIZE;
+        adapter.max_push_constant_size = RHI::PUSH_CONSTANT_SIZE;
         adapter.max_compute_workgroup_size[0] = D3D12_CS_THREAD_GROUP_MAX_X;
         adapter.max_compute_workgroup_size[1] = D3D12_CS_THREAD_GROUP_MAX_Y;
         adapter.max_compute_workgroup_size[2] = D3D12_CS_THREAD_GROUP_MAX_Z;
         std::fill_n(adapter.max_compute_workgroup_count, 3, D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION);
-        adapter.max_sampled_textures = RHI_TEXTURE_COUNT;
-        adapter.max_storage_textures = RHI_RW_TEXTURE_COUNT;
-        adapter.max_storage_buffers = RHI_BUFFER_COUNT;
-        adapter.max_samplers = RHI_SAMPLER_COUNT;
+        adapter.max_sampled_textures = RHI::TEXTURE_COUNT;
+        adapter.max_storage_textures = RHI::RW_TEXTURE_COUNT;
+        adapter.max_storage_buffers = RHI::BUFFER_COUNT;
+        adapter.max_samplers = RHI::SAMPLER_COUNT;
         adapter.bindless_support = true;
         adapter.graphics_queue = true;
         adapter.compute_queue = true;
@@ -109,10 +112,10 @@ namespace RHI
 
     void D3D12RHI::InitializeDescriptors()
     {
-        resource_heap.Initialize(device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, RHI_RESOURCE_DESCRIPTOR_COUNT, true);
-        sampler_heap.Initialize(device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, RHI_SAMPLER_COUNT, true);
-        resource_views.Initialize(device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, RHI_RESOURCE_DESCRIPTOR_COUNT * 2, false);
-        sampler_views.Initialize(device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, RHI_SAMPLER_COUNT * 2, false);
+        resource_heap.Initialize(device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, RESOURCE_DESCRIPTOR_COUNT, true);
+        sampler_heap.Initialize(device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, RHI::SAMPLER_COUNT, true);
+        resource_views.Initialize(device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, RESOURCE_DESCRIPTOR_COUNT * 2, false);
+        sampler_views.Initialize(device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, RHI::SAMPLER_COUNT * 2, false);
     }
 
     void D3D12RHI::CreateTextureViews(const GPUTextureDesc& desc, D3D12GPUTexture& texture)
@@ -151,10 +154,10 @@ namespace RHI
 
     void D3D12RHI::SetTexture(uint32_t index, const GPUTexture* texture)
     {
-        CheckArgument(texture && index < RHI_TEXTURE_COUNT, "Invalid texture table index");
+        CheckArgument(texture && index < RHI::TEXTURE_COUNT, "Invalid texture table index");
         const auto* native = static_cast<const D3D12GPUTexture*>(texture);
         CheckArgument(native->srv != UINT32_MAX, "Texture needs an SRV");
-        const uint32_t first = RHI_TEXTURE_BASE + index - index % 2;
+        const uint32_t first = TEXTURE_BASE + index - index % 2;
         const uint32_t srgb = native->srgb_srv != UINT32_MAX ? native->srgb_srv : native->srv;
         device->CopyDescriptorsSimple(1, resource_heap.GetCPUHandle(first),
             resource_views.GetCPUHandle(native->srv), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -164,25 +167,25 @@ namespace RHI
 
     void D3D12RHI::SetRWTexture(uint32_t index, const GPUTexture* texture, uint32_t mip)
     {
-        CheckArgument(texture && index < RHI_RW_TEXTURE_COUNT, "Invalid writable texture table index");
+        CheckArgument(texture && index < RHI::RW_TEXTURE_COUNT, "Invalid writable texture table index");
         const auto* native = static_cast<const D3D12GPUTexture*>(texture);
         CheckArgument(mip < native->uavs.size(), "Texture needs a UAV for this mip");
-        device->CopyDescriptorsSimple(1, resource_heap.GetCPUHandle(RHI_RW_TEXTURE_BASE + index),
+        device->CopyDescriptorsSimple(1, resource_heap.GetCPUHandle(RW_TEXTURE_BASE + index),
             resource_views.GetCPUHandle(native->uavs[mip]), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }
 
     void D3D12RHI::SetBuffer(uint32_t index, const GPUBuffer* buffer)
     {
-        CheckArgument(buffer && index < RHI_BUFFER_COUNT, "Invalid storage buffer table index");
+        CheckArgument(buffer && index < RHI::BUFFER_COUNT, "Invalid storage buffer table index");
         const auto* native = static_cast<const D3D12GPUBuffer*>(buffer);
         CheckArgument(native->view != UINT32_MAX, "Bindless storage buffers require Default memory and the Storage flag");
-        device->CopyDescriptorsSimple(1, resource_heap.GetCPUHandle(RHI_BUFFER_BASE + index),
+        device->CopyDescriptorsSimple(1, resource_heap.GetCPUHandle(BUFFER_BASE + index),
             resource_views.GetCPUHandle(native->view), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }
 
     void D3D12RHI::SetSampler(uint32_t index, const GPUSampler* sampler)
     {
-        CheckArgument(sampler && index < RHI_SAMPLER_COUNT, "Invalid sampler table index");
+        CheckArgument(sampler && index < RHI::SAMPLER_COUNT, "Invalid sampler table index");
         const auto* native = static_cast<const D3D12GPUSampler*>(sampler);
         device->CopyDescriptorsSimple(1, sampler_heap.GetCPUHandle(index),
             sampler_views.GetCPUHandle(native->view), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
@@ -192,7 +195,7 @@ namespace RHI
     {
         D3D12_ROOT_PARAMETER1 parameters[1] = {};
         parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        parameters[0].Constants.Num32BitValues = RHI_PUSH_CONSTANT_SIZE / 4;
+        parameters[0].Constants.Num32BitValues = RHI::PUSH_CONSTANT_SIZE / 4;
         D3D12_VERSIONED_ROOT_SIGNATURE_DESC root = {};
         root.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
         root.Desc_1_1.NumParameters = 1;
@@ -681,7 +684,7 @@ namespace RHI
     void D3D12GPUCommandList::SetPushConstants(const void* data, uint32_t size)
     {
         RequireCompute();
-        CheckArgument(data && size != 0 && size % 4 == 0 && size <= RHI_PUSH_CONSTANT_SIZE, "Invalid push constant size");
+        CheckArgument(data && size != 0 && size % 4 == 0 && size <= RHI::PUSH_CONSTANT_SIZE, "Invalid push constant size");
         GetCommands()->SetComputeRoot32BitConstants(0, size / 4, data, 0);
     }
 

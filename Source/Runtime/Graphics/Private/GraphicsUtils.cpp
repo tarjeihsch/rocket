@@ -6,8 +6,6 @@
 #include <iterator>
 #include <stdexcept>
 
-#include <Shaders/Bindings.h>
-
 #include "Macros.h"
 
 MeshBuilder& MeshBuilder::AddTriangle(const Vertex& a, const Vertex& b, const Vertex& c)
@@ -146,7 +144,7 @@ Mesh PrimitiveBuilder::BuildBox() const
 
 ShaderBufferReference MakeBufferReference(const BufferSlice& slice)
 {
-    if (!slice.buffer || slice.index >= RHI_BUFFER_COUNT || (slice.offset & 3) != 0)
+    if (!slice.buffer || slice.index >= RHI::BUFFER_COUNT || (slice.offset & 3) != 0)
     {
         throw std::invalid_argument("Invalid shader buffer slice");
     }
@@ -178,7 +176,7 @@ void UploadBuffer::Initialize(u32 frame_capacity, u32 buffer_index, RHI::GPUMemo
         throw std::logic_error("Upload buffer is already initialized");
     }
     if (frame_capacity == 0 || frame_capacity % GRAPHICS_TRANSIENT_BUFFER_ALIGNMENT != 0 ||
-        frame_capacity > UINT32_MAX / RHI::CONCURRENT_FRAME_COUNT || buffer_index >= RHI_BUFFER_COUNT)
+        frame_capacity > UINT32_MAX / RHI::CONCURRENT_FRAME_COUNT || buffer_index >= RHI::BUFFER_COUNT)
     {
         throw std::invalid_argument("Invalid upload buffer capacity or slot");
     }
@@ -321,7 +319,7 @@ void UserBufferBuilder::Append(const void* source, size_t size, size_t alignment
 
 UserBufferBuilder& UserBufferBuilder::AddBuffer(const BufferSlice& buffer)
 {
-    if (!buffer.buffer || buffer.index >= RHI_BUFFER_COUNT || (buffer.offset & 3) != 0 || entries.size() >= MaxUserBufferEntries)
+    if (!buffer.buffer || buffer.index >= RHI::BUFFER_COUNT || (buffer.offset & 3) != 0 || entries.size() >= MaxUserBufferEntries)
     {
         throw std::invalid_argument("Invalid external user buffer entry or too many entries");
     }

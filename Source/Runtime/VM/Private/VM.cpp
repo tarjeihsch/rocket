@@ -187,6 +187,33 @@ void Asset_Retain(uint64_t id);
 void Asset_Release(uint64_t id);
 
 typedef struct {
+    Vector3 position;
+    Vector3 normal;
+    uint32_t color;
+    Vector2 uv0;
+    Vector2 uv1;
+    Vector4 tangent;
+} Vertex;
+
+typedef struct MeshBuilder MeshBuilder;
+typedef struct PrimitiveBuilder PrimitiveBuilder;
+
+MeshBuilder* Graphics_CreateMeshBuilder();
+void Graphics_DestroyMeshBuilder(MeshBuilder* builder);
+void Graphics_MeshBuilderAddTriangle(MeshBuilder* builder, const Vertex* a, const Vertex* b, const Vertex* c);
+void Graphics_MeshBuilderAddQuad(MeshBuilder* builder, const Vertex* a, const Vertex* b, const Vertex* c, const Vertex* d);
+void Graphics_MeshBuilderClear(MeshBuilder* builder);
+uint64_t Graphics_MeshBuilderBuild(const MeshBuilder* builder, const char* name);
+
+PrimitiveBuilder* Graphics_CreatePrimitiveBuilder();
+void Graphics_DestroyPrimitiveBuilder(PrimitiveBuilder* builder);
+void Graphics_PrimitiveBuilderSetColor(PrimitiveBuilder* builder, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+void Graphics_PrimitiveBuilderSetExtent(PrimitiveBuilder* builder, float x, float y, float z);
+uint64_t Graphics_PrimitiveBuilderBuildTriangle(const PrimitiveBuilder* builder, const char* name);
+uint64_t Graphics_PrimitiveBuilderBuildQuad(const PrimitiveBuilder* builder, const char* name);
+uint64_t Graphics_PrimitiveBuilderBuildBox(const PrimitiveBuilder* builder, const char* name);
+
+typedef struct {
     float volume, pitch, fade;
     uint8_t bus;
     bool loop, spatial;
