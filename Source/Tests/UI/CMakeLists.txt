@@ -23,4 +23,11 @@ if(ROCKET_ENABLE_VULKAN)
     )
 
     add_dependencies(UIHeadlessTest UIHeadlessAssets)
+
+    # The console and the stats overlay the UI module runs, from the scripts of the Rocket mount.
+    add_executable(UIEngineScriptsTest EngineScripts.cpp)
+    target_link_libraries(UIEngineScriptsTest PRIVATE Rocket::UI Rocket::Asset Rocket::VM)
+    set_target_properties(UIEngineScriptsTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/Headless)
+    set_property(TARGET UIEngineScriptsTest PROPERTY LINK_LIBRARY_OVERRIDE "WHOLE_ARCHIVE,Core,Platform,RHI,Graphics,Asset,VM,UI")
+    add_dependencies(UIEngineScriptsTest UIHeadlessAssets)
 endif()

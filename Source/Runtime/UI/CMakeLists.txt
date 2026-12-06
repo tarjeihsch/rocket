@@ -48,6 +48,7 @@ target_link_libraries(UI
         Rocket::Graphics
     PRIVATE
         Rocket::Asset
+        Rocket::VM
 )
 
 set_target_properties(UI PROPERTIES POSITION_INDEPENDENT_CODE ON)

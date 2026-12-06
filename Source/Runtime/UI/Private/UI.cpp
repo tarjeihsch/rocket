@@ -17,9 +17,11 @@
 #include <GraphicsUtils.h>
 #include <Hash.h>
 #include <Input/Input.hpp>
+#include <Log.h>
 #include <Math/MathUtils.h>
 #include <Module.h>
 #include <TickScheduler.h>
+#include <VM.h>
 
 #include "UIGlobals.h"
 #include "UIUtils.h"
@@ -1713,6 +1715,31 @@ static void RecordUI(RenderGraph& graph)
     });
 }
 
+// The scripts of the console and the stats overlay, which every game runs.
+static constexpr const char* EngineScripts[] = { "Rocket/Scripts/Console.script", "Rocket/Scripts/StatsOverlay.script" };
+
+// Runs the engine scripts when the VM came up before the UI, as it does in a game.
+static void RunEngineScripts()
+{
+    if (!Module::IsRegistered("VMModule"))
+    {
+        return;
+    }
+
+    for (const char* path : EngineScripts)
+    {
+        const ScriptHandle script = AssetManager::Get().Find<Script>(path);
+
+        if (!script.IsValid())
+        {
+            Log::Error("[UI] %s is not cooked, so it does not run. Cook the Rocket mount.\n", path);
+            continue;
+        }
+
+        VM::RunScript(script);
+    }
+}
+
 // Begins and ends the frames of the UI around the Simulation stage, and draws the screen UI
 // over what the modules registered before it drew.
 class UIModule final : public IModule
@@ -1726,6 +1753,8 @@ public:
         TickScheduler::Register(TickScheduler::Stage::PostSimulation, 10, "UIEndFrame", TickUIEndFrame);
 
         record_ui = OnRecordFrame.Add(RecordUI);
+
+        RunEngineScripts();
     }
 
     void Shutdown() override
