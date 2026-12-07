@@ -27,8 +27,6 @@ namespace RHI
         Unknown,
 
         Vulkan,
-
-        Direct3D12,
     };
 
     enum class GPUFormat
@@ -346,8 +344,16 @@ namespace RHI
 
     struct GPUClearValue
     {
-        struct ColorClearValue { float r, g, b, a; };
-        struct DepthClearValue { float depth; uint32_t stencil; };
+        struct ColorClearValue
+        {
+            float r, g, b, a;
+        };
+
+        struct DepthClearValue
+        {
+            float depth;
+            uint32_t stencil;
+        };
 
         union 
         {
@@ -421,7 +427,6 @@ namespace RHI
         uint32_t max_compute_workgroup_count[3] = {};
         uint32_t max_sampled_textures = 0;
         uint32_t max_storage_textures = 0;
-        uint32_t max_storage_buffers = 0;
         uint32_t max_uniform_buffers = 0;
         uint32_t max_samplers = 0;
 

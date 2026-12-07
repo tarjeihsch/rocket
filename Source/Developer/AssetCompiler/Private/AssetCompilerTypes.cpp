@@ -117,7 +117,12 @@ namespace AssetCompiler
             {
                 const u32 line = static_cast<u32>(std::upper_bound(line_starts.begin(), line_starts.end(), at) - line_starts.begin());
                 const std::string_view before = text.substr(line_starts[line - 1], at - line_starts[line - 1]);
-                const u32 column = static_cast<u32>(std::ranges::count_if(before, [](char character) { return (static_cast<u8>(character) & 0xC0) != 0x80; })) + 1;
+                const auto starts_character = [](char character)
+                {
+                    return (static_cast<u8>(character) & 0xC0) != 0x80;
+                };
+
+                const u32 column = static_cast<u32>(std::ranges::count_if(before, starts_character)) + 1;
 
                 return { path, line, column };
             }
@@ -644,7 +649,10 @@ namespace AssetCompiler
         }
 
         std::vector<u32> indices(values.values.size());
-        std::ranges::transform(values.values, indices.begin(), [](double value) { return static_cast<u32>(static_cast<i64>(value)); });
+        std::ranges::transform(values.values, indices.begin(), [](double value)
+        {
+            return static_cast<u32>(static_cast<i64>(value));
+        });
 
         return indices;
     }
@@ -1059,7 +1067,12 @@ namespace AssetCompiler
         auto document = std::make_shared<JsonDocument>(ParseJson(ReadSource(path), path));
         const JsonNode& top = document->root;
 
-        if (top.type != JsonNode::Type::Object || std::ranges::any_of(top.keys, [](const std::string& key) { return key != "roots" && key != "rules"; }))
+        const auto unknown = [](const std::string& key)
+        {
+            return key != "roots" && key != "rules";
+        };
+
+        if (top.type != JsonNode::Type::Object || std::ranges::any_of(top.keys, unknown))
         {
             throw document->Fail("CK2003", "the rules are an object of 'roots' and 'rules'", top);
         }
@@ -1241,7 +1254,12 @@ namespace AssetCompiler
             }
             else if (std::vector<std::string>* const* list = std::get_if<std::vector<std::string>*>(&field->value))
             {
-                if (node->type != JsonNode::Type::Array || std::ranges::any_of(node->items, [](const JsonNode& item) { return item.type != JsonNode::Type::String; }))
+                const auto not_string = [](const JsonNode& item)
+                {
+                    return item.type != JsonNode::Type::String;
+                };
+
+                if (node->type != JsonNode::Type::Array || std::ranges::any_of(node->items, not_string))
                 {
                     throw wrong("list of strings");
                 }
@@ -1325,7 +1343,10 @@ namespace AssetCompiler
 
             for (const auto* map : { &before, &after })
             {
-                std::ranges::transform(*map, std::inserter(keys, keys.end()), [](const auto& entry) { return entry.first; });
+                std::ranges::transform(*map, std::inserter(keys, keys.end()), [](const auto& entry)
+                {
+                    return entry.first;
+                });
             }
 
             for (const std::string& key : keys)

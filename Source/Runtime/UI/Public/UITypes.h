@@ -23,6 +23,59 @@ using UIId = u64;
 
 inline constexpr UIId InvalidUIId = 0;
 
+struct FontGlyph
+{
+    u32 unicode;
+    float advance;
+    float plane_bounds_left;
+    float plane_bounds_bottom;
+    float plane_bounds_right;
+    float plane_bounds_top;
+    float atlas_bounds_left;
+    float atlas_bounds_bottom;
+    float atlas_bounds_right;
+    float atlas_bounds_top;
+};
+
+struct FontData
+{
+    float width = 0.0f;
+    float height = 0.0f;
+    float scale = 0.0f;
+    float range = 0.0f;
+    float line_height = 0.0f;
+    float ascender = 0.0f;
+    float descender = 0.0f;
+    float underline_y = 0.0f;
+    float underline_thickness = 0.0f;
+};
+
+// Every font is cooked with the printable ASCII characters, so a glyph is found at its code point
+// minus FontFirstGlyph.
+inline constexpr u32 FontFirstGlyph = 32;
+inline constexpr u32 FontGlyphCount = 95;
+
+// A cooked font is this struct as laid out in memory, so it loads with one copy.
+// AssetCompiler::WriteFont writes the same layout.
+struct Font
+{
+    // 'FONT' read as a little-endian u32: the header of a cooked font.
+    static constexpr u32 AssetMagic = 0x544E4F46u;
+    static constexpr u32 AssetVersion = 2;
+    static constexpr std::string_view AssetName = "Font";
+
+    // The asset ID of the atlas bitmap, which is also the key of its texture.
+    u64 atlas;
+
+    FontData data;
+
+    FontGlyph glyphs[FontGlyphCount];
+
+    // A loaded font is found with FindFont under the ID of its asset.
+    static Task<bool> OnLoaded(u64 id, Font& font, const BulkReader& bulk);
+    static void OnUnloaded(u64 id);
+};
+
 enum class UISizing : u8
 {
     // Wraps the content: the text of the element, or its children.

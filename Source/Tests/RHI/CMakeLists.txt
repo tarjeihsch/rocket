@@ -31,26 +31,17 @@ if(TARGET RHI)
 
     add_executable(RHIComputeTest Compute.cpp)
     target_link_libraries(RHIComputeTest PRIVATE Rocket::RHI)
-    add_executable(RHIUserBufferTest UserBuffer.cpp)
-    target_link_libraries(RHIUserBufferTest PRIVATE Rocket::Graphics)
+    add_executable(RHIFrameAllocatorTest FrameAllocator.cpp)
+    target_link_libraries(RHIFrameAllocatorTest PRIVATE Rocket::Graphics)
 
-    foreach(backend IN ITEMS Vulkan D3D12)
-        if((backend STREQUAL "Vulkan" AND NOT ROCKET_ENABLE_VULKAN) OR
-           (backend STREQUAL "D3D12" AND NOT ROCKET_ENABLE_D3D12))
-            continue()
-        endif()
-        set(shader_options -stage compute -entry CSMain -target dxil -profile sm_6_6)
-        set(shader_extension dxil)
-        if(backend STREQUAL "Vulkan")
-            set(shader_options -stage compute -entry CSMain -target spirv -profile sm_6_6+spirv_1_6 -fvk-use-entrypoint-name -DRHI_VULKAN)
-            set(shader_extension spv)
-        endif()
+    if(ROCKET_ENABLE_VULKAN)
+        set(shader_options -stage compute -entry CSMain -target spirv -profile sm_6_6+spirv_1_6 -fvk-use-entrypoint-name)
         foreach(shader IN ITEMS Write Read)
             set(shader_definitions)
             if(shader STREQUAL "Read")
                 set(shader_definitions -DRHI_READ_TEXTURE=1)
             endif()
-            set(shader_output ${CMAKE_CURRENT_BINARY_DIR}/${backend}${shader}.${shader_extension})
+            set(shader_output ${CMAKE_CURRENT_BINARY_DIR}/Vulkan${shader}.spv)
             add_custom_command(OUTPUT ${shader_output}
                 COMMAND ${RHI_SLANGC} ${shader_options} ${shader_definitions}
                     -o ${shader_output} ${CMAKE_CURRENT_SOURCE_DIR}/Compute.hlsl
@@ -58,33 +49,21 @@ if(TARGET RHI)
                 VERBATIM)
             list(APPEND compute_shaders ${shader_output})
         endforeach()
-        add_test(NAME ${backend}Compute COMMAND RHIComputeTest ${backend}
-            ${CMAKE_CURRENT_BINARY_DIR}/${backend}Write.${shader_extension}
-            ${CMAKE_CURRENT_BINARY_DIR}/${backend}Read.${shader_extension})
+        add_test(NAME VulkanCompute COMMAND RHIComputeTest
+            ${CMAKE_CURRENT_BINARY_DIR}/VulkanWrite.spv
+            ${CMAKE_CURRENT_BINARY_DIR}/VulkanRead.spv)
 
-        set(user_buffer_shader ${CMAKE_CURRENT_BINARY_DIR}/${backend}UserBuffer.${shader_extension})
-        set(user_buffer_listing)
-        if(backend STREQUAL "D3D12")
-            # The DXIL as text as well, which D3D12UserBufferShader inspects.
-            set(user_buffer_listing_file ${CMAKE_CURRENT_BINARY_DIR}/D3D12UserBuffer.dxil-asm)
-            set(user_buffer_listing -target dxil-asm -profile sm_6_6 -o ${user_buffer_listing_file})
-        endif()
-        add_custom_command(OUTPUT ${user_buffer_shader} ${user_buffer_listing_file}
+        set(frame_allocator_shader ${CMAKE_CURRENT_BINARY_DIR}/VulkanFrameAllocator.spv)
+        add_custom_command(OUTPUT ${frame_allocator_shader}
             COMMAND ${RHI_SLANGC} ${shader_options}
                 -I ${RK_PATH_ASSETS}
-                -o ${user_buffer_shader} ${user_buffer_listing} ${CMAKE_CURRENT_SOURCE_DIR}/UserBuffer.hlsl
-            DEPENDS UserBuffer.hlsl ${RK_PATH_ASSETS}/Shaders/BufferReference.hlsl
+                -o ${frame_allocator_shader} ${CMAKE_CURRENT_SOURCE_DIR}/FrameAllocator.hlsl
+            DEPENDS FrameAllocator.hlsl ${RK_PATH_ASSETS}/Shaders/BufferReference.hlsl
             VERBATIM)
-        list(APPEND user_buffer_shaders ${user_buffer_shader})
-        add_test(NAME ${backend}UserBuffer COMMAND RHIUserBufferTest ${backend} ${user_buffer_shader})
-        if(backend STREQUAL "D3D12")
-            add_test(NAME D3D12UserBufferShader
-                COMMAND ${CMAKE_COMMAND} -DLISTING=${user_buffer_listing_file}
-                    -P ${CMAKE_CURRENT_SOURCE_DIR}/VerifyUserBufferShader.cmake)
-        endif()
-    endforeach()
+        add_test(NAME VulkanFrameAllocator COMMAND RHIFrameAllocatorTest ${frame_allocator_shader})
+    endif()
     add_custom_target(RHIComputeShaders DEPENDS ${compute_shaders})
     add_dependencies(RHIComputeTest RHIComputeShaders)
-    add_custom_target(RHIUserBufferShaders DEPENDS ${user_buffer_shaders})
-    add_dependencies(RHIUserBufferTest RHIUserBufferShaders)
+    add_custom_target(RHIFrameAllocatorShaders DEPENDS ${frame_allocator_shader})
+    add_dependencies(RHIFrameAllocatorTest RHIFrameAllocatorShaders)
 endif()

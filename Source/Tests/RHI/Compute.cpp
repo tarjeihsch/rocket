@@ -21,19 +21,23 @@ namespace
     constexpr uint32_t SubmissionCount = 8;
     constexpr uint32_t BufferSize = 512;
 
+    // Matches PushConstants in Compute.hlsl.
     struct PushConstants
     {
-        uint32_t buffer_index = 0;
-        uint32_t output_index = RHI::BUFFER_COUNT - 1;
+        uint64_t inputs[2] = {};
+        uint64_t parameters = 0;
+        uint64_t output = 0;
         uint32_t texture_index = 0;
         uint32_t sampler_index = RHI::SAMPLER_COUNT - 1;
         uint32_t rw_texture_index = RHI::RW_TEXTURE_COUNT - 1;
-        uint32_t parameters_index = 2;
         uint32_t output_offset = 0;
         uint32_t input_offset = 16;
         uint32_t parameter_offset = 16;
         uint32_t mip = 0;
+        uint32_t padding = 0;
     };
+
+    static_assert(sizeof(PushConstants) == 64);
 
     uint64_t Align(uint64_t value, uint32_t alignment)
     {
@@ -56,12 +60,11 @@ namespace
         return std::unique_ptr<RHI::GPUComputePipeline>(RHI::GetRHI()->CreateComputePipeline({ shader.get() }));
     }
 
-    void Run(RHI::GPUDriver driver, const char* write_path, const char* read_path)
+    void Run(const char* write_path, const char* read_path)
     {
         auto* rhi = RHI::GetRHI();
-        // Vulkan's existing shared geometry buffers name graphics and transfer
-        // families. Keep this test on those queues without changing that backend.
-        const auto processing_queue = driver == RHI::GPUDriver::Vulkan ? RHI::GPUQueueFlag::Graphics : RHI::GPUQueueFlag::Compute;
+        // Vulkan's shared geometry buffers name the graphics and transfer families.
+        const auto processing_queue = RHI::GPUQueueFlag::Graphics;
         std::unique_ptr<RHI::GPUCommandList> transfer(rhi->CreateCommandList({ RHI::GPUQueueFlag::Transfer }));
         std::unique_ptr<RHI::GPUCommandList> commands(rhi->CreateCommandList({ processing_queue }));
         std::unique_ptr<RHI::GPUFence> fence(rhi->CreateFence());
@@ -144,8 +147,6 @@ namespace
         rhi->Submit(transfer.get(), fence.get(), 1);
         rhi->Wait(processing_queue, fence.get(), 1);
 
-        rhi->SetBuffer(0, inputs[0].get());
-        rhi->SetBuffer(2, parameters.get());
         rhi->SetTexture(0, texture.get());
         rhi->SetTexture(2, target.get());
         rhi->SetRWTexture(RHI::RW_TEXTURE_COUNT - 1, target.get(), 0);
@@ -154,9 +155,6 @@ namespace
         uint64_t value = 1;
         for (uint32_t phase = 0; phase < 2; ++phase)
         {
-            // Reuse live global slots only after the previous phase's fence.
-            rhi->SetBuffer(1, inputs[phase + 1].get());
-            rhi->SetBuffer(RHI::BUFFER_COUNT - 1, outputs[phase].get());
             auto* output = outputs[phase].get();
             for (uint32_t submission = 0; submission < SubmissionCount; ++submission)
             {
@@ -173,6 +171,10 @@ namespace
                     RHI::GPUTextureLayout::ShaderReadOnly, RHI::GPUTextureLayout::General });
 
                 PushConstants constants;
+                constants.inputs[0] = inputs[0]->GetVirtualAddress();
+                constants.inputs[1] = inputs[phase + 1]->GetVirtualAddress();
+                constants.parameters = parameters->GetVirtualAddress();
+                constants.output = output->GetVirtualAddress();
                 commands->SetComputePipeline(write_pipeline.get());
                 commands->SetPushConstants(&constants, sizeof(constants));
                 commands->Dispatch(3, 1, 1);
@@ -198,12 +200,9 @@ namespace
                 commands->CopyBufferToBuffer(output, readback.get(), BufferSize, 0, submission * BufferSize);
                 commands->End();
                 rhi->Submit(commands.get(), fence.get(), ++value);
-                if (driver == RHI::GPUDriver::Vulkan)
-                {
-                    // The flagship backend's caller retires its current frame
-                    // slot before Begin. This headless test keeps frame zero.
-                    fence->Wait(value);
-                }
+                // The caller retires its current frame slot before Begin. This headless test
+                // keeps frame zero.
+                fence->Wait(value);
             }
             fence->Wait(value);
             const auto* results = static_cast<const uint32_t*>(readback->Lock());
@@ -229,17 +228,16 @@ int main(int argc, char** argv)
 {
     try
     {
-        if (argc != 4)
+        if (argc != 3)
         {
-            throw std::invalid_argument("Expected backend and two shader paths");
+            throw std::invalid_argument("Expected two shader paths");
         }
-        const auto driver = std::string_view(argv[1]) == "Vulkan" ? RHI::GPUDriver::Vulkan : RHI::GPUDriver::Direct3D12;
-        RHI::Initialize(driver);
-        Run(driver, argv[2], argv[3]);
+        RHI::Initialize(RHI::GPUDriver::Vulkan);
+        Run(argv[1], argv[2]);
         RHI::Shutdown();
-        RHI::Initialize(driver);
+        RHI::Initialize(RHI::GPUDriver::Vulkan);
         RHI::Shutdown();
-        std::printf("%s bindless compute passed\n", argv[1]);
+        std::printf("Vulkan bindless compute passed\n");
         return 0;
     }
     catch (const std::exception& error)

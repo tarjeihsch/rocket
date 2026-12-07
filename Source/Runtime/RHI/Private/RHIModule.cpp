@@ -13,7 +13,7 @@ public:
     {
         RHI::Initialize(RHI::GPUDriver::Vulkan);
 
-        const RHI::GPUAdapter& adapter = RHI::GetRHI()->GetAdapater();
+        const RHI::GPUAdapter& adapter = RHI::GetRHI()->GetAdapter();
         std::string string;
         string += "[RHI] Adapter information:\n";
         string += std::format("\tName: {}\n", adapter.device_name);

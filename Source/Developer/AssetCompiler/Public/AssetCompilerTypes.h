@@ -17,6 +17,7 @@
 #include <ECSTypes.h>
 #include <GraphicsTypes.h>
 #include <RenderingTypes.h>
+#include <UITypes.h>
 #include <VMTypes.h>
 
 namespace AssetCompiler
@@ -209,8 +210,15 @@ namespace AssetCompiler
         u32 width = 0;
         std::vector<double> values;
 
-        u32 GetCount() const { return width != 0 ? static_cast<u32>(values.size() / width) : 0; }
-        const double* operator[](u32 row) const { return values.data() + static_cast<size_t>(row) * width; }
+        u32 GetCount() const
+        {
+            return width != 0 ? static_cast<u32>(values.size() / width) : 0;
+        }
+
+        const double* operator[](u32 row) const
+        {
+            return values.data() + static_cast<size_t>(row) * width;
+        }
     };
 
     using Matrix4d = std::array<std::array<double, 4>, 4>;

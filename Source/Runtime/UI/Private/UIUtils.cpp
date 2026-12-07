@@ -1,7 +1,32 @@
 #include "UIUtils.h"
 
 #include <Graphics.h>
+#include <GraphicsUtils.h>
 #include <Math/MathUtils.h>
+
+namespace
+{
+    std::unordered_map<u64, Font> g_fonts;
+}
+
+// The loader moves the font into its own storage once this returns, so the font is kept by value.
+Task<bool> Font::OnLoaded(u64 id, Font& font, const BulkReader& bulk)
+{
+    g_fonts.insert_or_assign(id, font);
+    co_return true;
+}
+
+void Font::OnUnloaded(u64 id)
+{
+    g_fonts.erase(id);
+}
+
+const Font* FindFont(u64 key)
+{
+    const auto existing = g_fonts.find(key);
+
+    return existing != g_fonts.end() ? &existing->second : nullptr;
+}
 
 const FontGlyph* FindGlyph(const Font& font, char character)
 {
@@ -25,7 +50,7 @@ void AddRectQuad(std::vector<UIQuadData>& quads, const Vector4& rect, const UINo
 
 void AddImageQuad(std::vector<UIQuadData>& quads, const Vector4& rect, const UINode& node)
 {
-    const Texture2D* texture = FindTexture(node.image_id);
+    const Texture2D* texture = Graphics::FindTexture(node.image_id);
     if (texture == nullptr)
     {
         return;
@@ -50,7 +75,7 @@ void AddTextQuads(std::vector<UIQuadData>& quads, const Vector2& position, const
         return;
     }
 
-    const Texture2D* atlas = FindTexture(font->atlas);
+    const Texture2D* atlas = Graphics::FindTexture(font->atlas);
     if (atlas == nullptr)
     {
         return;

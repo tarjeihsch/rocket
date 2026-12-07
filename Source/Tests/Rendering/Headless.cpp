@@ -102,15 +102,18 @@ namespace
 
             TickScheduler::Run(0.0f);
 
-            TextureReadback readback;
+            Image image;
+            u32 format = 0;
+            u64 frame = 0;
 
-            if (GetLatestReadback(readback) && readback.frame >= first_frame)
+            if (Graphics_GetLatestReadbackInfo(&image.width, &image.height, &format, &frame) && frame >= first_frame)
             {
-                Image image;
-                image.width = readback.width;
-                image.height = readback.height;
-                image.format = readback.format;
-                image.pixels.assign(readback.pixels.begin(), readback.pixels.end());
+                image.format = static_cast<RHI::GPUFormat>(format);
+
+                const u64 row_size = static_cast<u64>(image.width) * RHI::GetFormatBytesPerPixel(image.format);
+                image.pixels.resize(row_size * image.height);
+                assert(Graphics_CopyLatestReadback(image.pixels.data(), row_size, image.pixels.size()));
+
                 return image;
             }
         }
@@ -279,7 +282,7 @@ int main()
     AssetManager::Get().MountCooked(false);
     Module::Register(Module::GetModule("RenderingModule"));
 
-    assert(RunBlocking(CreateMesh(QuadKey, PrimitiveBuilder().BuildQuad()), JobLane::Main));
+    assert(RunBlocking(Graphics::CreateMesh(QuadKey, PrimitiveBuilder().BuildQuad()), JobLane::Main));
 
     const ViewHandle view = CreateView(MakeViewParams());
     assert(IsValid(view));
@@ -290,7 +293,7 @@ int main()
     CheckEmissive(view);
 
     DestroyView(view);
-    DestroyMesh(QuadKey);
+    Graphics::DestroyMesh(QuadKey);
 
     Module::Unregister(Module::GetModule("RenderingModule"));
     Module::Unregister(Module::GetModule("AssetModule"));

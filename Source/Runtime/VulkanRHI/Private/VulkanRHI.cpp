@@ -67,19 +67,17 @@ namespace RHI
     }
 #endif
     
-    static constexpr uint32_t           MAX_SHADER_BINDINGS                                 = 5U;
+    static constexpr uint32_t           MAX_SHADER_BINDINGS                                 = 4U;
 
     static constexpr uint32_t           MAX_SHADER_RESOURCE_SAMPLED_TEXTURES                = 2048U;
     static constexpr uint32_t           MAX_SHADER_RESOURCE_STORAGE_TEXTURES                = 64U;
-    static constexpr uint32_t           MAX_SHADER_RESOURCE_STORAGE_BUFFERS                 = 32U;
     static constexpr uint32_t           MAX_SHADER_RESOURCE_SAMPLERS                        = 1024U;
     static constexpr uint32_t           MAX_SHADER_RESOURCE_ACCELERATION_STRUCTURES         = 8U;
 
     static constexpr uint32_t           BINDING_SAMPLED_IMAGES                              = 0U;
     static constexpr uint32_t           BINDING_STORAGE_IMAGES                              = 1U;
-    static constexpr uint32_t           BINDING_STORAGE_BUFFERS                             = 2U;
-    static constexpr uint32_t           BINDING_SAMPLERS                                    = 3U;
-    static constexpr uint32_t           BINDING_ACCELERATION_STRUCTURES                     = 4U;
+    static constexpr uint32_t           BINDING_SAMPLERS                                    = 2U;
+    static constexpr uint32_t           BINDING_ACCELERATION_STRUCTURES                     = 3U;
 
     static constexpr uint32_t           MAX_BARRIER_COUNT                                   = 8;
 
@@ -899,7 +897,6 @@ namespace RHI
         g_adapter.max_compute_workgroup_count[2] = physical_device_properties.limits.maxComputeWorkGroupCount[2];
         g_adapter.max_sampled_textures = physical_device_properties.limits.maxDescriptorSetSampledImages;
         g_adapter.max_storage_textures = physical_device_properties.limits.maxDescriptorSetStorageImages;
-        g_adapter.max_storage_buffers = physical_device_properties.limits.maxDescriptorSetStorageBuffers;
         g_adapter.max_uniform_buffers = physical_device_properties.limits.maxDescriptorSetUniformBuffers;
         g_adapter.max_samplers = physical_device_properties.limits.maxDescriptorSetSamplers;
         g_adapter.bindless_support = query_device_features_1_2.descriptorIndexing && query_device_features_1_2.runtimeDescriptorArray;
@@ -934,7 +931,6 @@ namespace RHI
         request_device_features_1_2.descriptorBindingPartiallyBound = VK_TRUE;
         request_device_features_1_2.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
         request_device_features_1_2.descriptorBindingStorageImageUpdateAfterBind = VK_TRUE;
-        request_device_features_1_2.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
         request_device_features_1_2.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
         request_device_features_1_2.timelineSemaphore = VK_TRUE;
         request_device_features_1_2.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
@@ -943,7 +939,7 @@ namespace RHI
         request_device_features_1_2.samplerFilterMinmax = VK_TRUE;
 
         // A shader counts SV_VertexID and SV_InstanceID from the first vertex and instance of the
-        // draw, as on D3D12, which needs the draw parameters.
+        // draw, which needs the draw parameters.
         VkPhysicalDeviceVulkan11Features request_device_features_1_1 = {};
         request_device_features_1_1.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
         request_device_features_1_1.pNext = &request_device_features_1_2;
@@ -1121,6 +1117,26 @@ namespace RHI
         result = vmaCreateAllocator(&memory_allocator_create_info, &g_memory_allocator);
         ensure(result == VK_SUCCESS);
 
+        const uint32_t sampled_texture_count = std::min<uint32_t>(g_adapter.max_sampled_textures, MAX_SHADER_RESOURCE_SAMPLED_TEXTURES);
+        const uint32_t storage_texture_count = std::min<uint32_t>(g_adapter.max_storage_textures, MAX_SHADER_RESOURCE_STORAGE_TEXTURES);
+        const uint32_t sampler_count = std::min<uint32_t>(g_adapter.max_samplers, MAX_SHADER_RESOURCE_SAMPLERS);
+
+        const VkDescriptorSetLayoutBinding descriptor_set_layout_bindings[MAX_SHADER_BINDINGS] =
+        {
+            { BINDING_SAMPLED_IMAGES, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, sampled_texture_count, VK_SHADER_STAGE_ALL },
+            { BINDING_STORAGE_IMAGES, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, storage_texture_count, VK_SHADER_STAGE_ALL },
+            { BINDING_SAMPLERS, VK_DESCRIPTOR_TYPE_SAMPLER, sampler_count, VK_SHADER_STAGE_ALL },
+            { BINDING_ACCELERATION_STRUCTURES, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, MAX_SHADER_RESOURCE_ACCELERATION_STRUCTURES, VK_SHADER_STAGE_ALL }
+        };
+
+        const VkDescriptorPoolSize descriptor_pool_size_data[MAX_SHADER_BINDINGS] =
+        {
+            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, sampled_texture_count },
+            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, storage_texture_count },
+            { VK_DESCRIPTOR_TYPE_SAMPLER, sampler_count },
+            { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, MAX_SHADER_RESOURCE_ACCELERATION_STRUCTURES }
+        };
+
         VkDescriptorBindingFlags descriptor_binding_flags[MAX_SHADER_BINDINGS];
         std::fill(descriptor_binding_flags, descriptor_binding_flags + MAX_SHADER_BINDINGS, VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT);
 
@@ -1132,32 +1148,6 @@ namespace RHI
         descriptor_set_layout_binding_flags_create_info.bindingCount = shader_binding_count;
         descriptor_set_layout_binding_flags_create_info.pBindingFlags = descriptor_binding_flags;
 
-        VkDescriptorSetLayoutBinding descriptor_set_layout_bindings[MAX_SHADER_BINDINGS] = {};
-        descriptor_set_layout_bindings[BINDING_SAMPLED_IMAGES].binding = BINDING_SAMPLED_IMAGES;
-        descriptor_set_layout_bindings[BINDING_SAMPLED_IMAGES].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        descriptor_set_layout_bindings[BINDING_SAMPLED_IMAGES].descriptorCount = std::min<uint32_t>(g_adapter.max_sampled_textures, MAX_SHADER_RESOURCE_SAMPLED_TEXTURES);
-        descriptor_set_layout_bindings[BINDING_SAMPLED_IMAGES].stageFlags = VK_SHADER_STAGE_ALL;
-        
-        descriptor_set_layout_bindings[BINDING_STORAGE_IMAGES].binding = BINDING_STORAGE_IMAGES;
-        descriptor_set_layout_bindings[BINDING_STORAGE_IMAGES].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        descriptor_set_layout_bindings[BINDING_STORAGE_IMAGES].descriptorCount = std::min<uint32_t>(g_adapter.max_storage_textures, MAX_SHADER_RESOURCE_STORAGE_TEXTURES);
-        descriptor_set_layout_bindings[BINDING_STORAGE_IMAGES].stageFlags = VK_SHADER_STAGE_ALL;
-        
-        descriptor_set_layout_bindings[BINDING_STORAGE_BUFFERS].binding = BINDING_STORAGE_BUFFERS;
-        descriptor_set_layout_bindings[BINDING_STORAGE_BUFFERS].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        descriptor_set_layout_bindings[BINDING_STORAGE_BUFFERS].descriptorCount = std::min<uint32_t>(g_adapter.max_storage_buffers, MAX_SHADER_RESOURCE_STORAGE_BUFFERS);
-        descriptor_set_layout_bindings[BINDING_STORAGE_BUFFERS].stageFlags = VK_SHADER_STAGE_ALL;
-        
-        descriptor_set_layout_bindings[BINDING_SAMPLERS].binding = BINDING_SAMPLERS;
-        descriptor_set_layout_bindings[BINDING_SAMPLERS].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-        descriptor_set_layout_bindings[BINDING_SAMPLERS].descriptorCount = std::min<uint32_t>(g_adapter.max_samplers, MAX_SHADER_RESOURCE_SAMPLERS);
-        descriptor_set_layout_bindings[BINDING_SAMPLERS].stageFlags = VK_SHADER_STAGE_ALL;
-
-        descriptor_set_layout_bindings[BINDING_ACCELERATION_STRUCTURES].binding = BINDING_ACCELERATION_STRUCTURES;
-        descriptor_set_layout_bindings[BINDING_ACCELERATION_STRUCTURES].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-        descriptor_set_layout_bindings[BINDING_ACCELERATION_STRUCTURES].descriptorCount = MAX_SHADER_RESOURCE_ACCELERATION_STRUCTURES;
-        descriptor_set_layout_bindings[BINDING_ACCELERATION_STRUCTURES].stageFlags = VK_SHADER_STAGE_ALL;
-
         VkDescriptorSetLayoutCreateInfo descriptor_set_layout_create_info = {};
         descriptor_set_layout_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         descriptor_set_layout_create_info.pNext = &descriptor_set_layout_binding_flags_create_info;
@@ -1167,13 +1157,6 @@ namespace RHI
 
         result = RHI::vkCreateDescriptorSetLayout(g_logical_device, &descriptor_set_layout_create_info, nullptr, &g_descriptor_set_layout);
         ensure(result == VK_SUCCESS);
-
-        VkDescriptorPoolSize descriptor_pool_size_data[MAX_SHADER_BINDINGS] = {};
-        descriptor_pool_size_data[BINDING_SAMPLED_IMAGES] = { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, std::min<uint32_t>(g_adapter.max_sampled_textures, MAX_SHADER_RESOURCE_SAMPLED_TEXTURES) };
-        descriptor_pool_size_data[BINDING_STORAGE_IMAGES] = { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, std::min<uint32_t>(g_adapter.max_storage_textures, MAX_SHADER_RESOURCE_STORAGE_TEXTURES) };
-        descriptor_pool_size_data[BINDING_STORAGE_BUFFERS] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, std::min<uint32_t>(g_adapter.max_storage_buffers, MAX_SHADER_RESOURCE_STORAGE_BUFFERS) };
-        descriptor_pool_size_data[BINDING_SAMPLERS] = { VK_DESCRIPTOR_TYPE_SAMPLER, std::min<uint32_t>(g_adapter.max_samplers, MAX_SHADER_RESOURCE_SAMPLERS) };
-        descriptor_pool_size_data[BINDING_ACCELERATION_STRUCTURES] = { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, MAX_SHADER_RESOURCE_ACCELERATION_STRUCTURES };
 
         VkDescriptorPoolCreateInfo descriptor_pool_create_info = {};
         descriptor_pool_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -1254,7 +1237,7 @@ namespace RHI
         RHI::vkDestroyInstance(g_instance, nullptr);
     }
 
-    GPUAdapter VulkanRHI::GetAdapater() const
+    GPUAdapter VulkanRHI::GetAdapter() const
     {
         return g_adapter;
     }
@@ -2104,25 +2087,6 @@ namespace RHI
         RHI::vkUpdateDescriptorSets(g_logical_device, 1, &write_descriptor_set, 0, nullptr);
     }
     
-    void VulkanRHI::SetBuffer(uint32_t index, const GPUBuffer* buffer)
-    {
-        VkDescriptorBufferInfo descriptor_buffer_info = {};
-        descriptor_buffer_info.buffer = static_cast<const VulkanGPUBuffer*>(buffer)->buffer;
-        descriptor_buffer_info.offset = 0;
-        descriptor_buffer_info.range = VK_WHOLE_SIZE;
-
-        VkWriteDescriptorSet write_descriptor_set = {};
-        write_descriptor_set.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write_descriptor_set.dstSet = g_descriptor_set;
-        write_descriptor_set.dstBinding = BINDING_STORAGE_BUFFERS;
-        write_descriptor_set.dstArrayElement = index;
-        write_descriptor_set.descriptorCount = 1;
-        write_descriptor_set.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        write_descriptor_set.pBufferInfo = &descriptor_buffer_info;
-
-        RHI::vkUpdateDescriptorSets(g_logical_device, 1, &write_descriptor_set, 0, nullptr);
-    }
-
     void VulkanRHI::SetSampler(uint32_t index, const GPUSampler* sampler)
     {
         VkDescriptorImageInfo descriptorImageInfo = {};

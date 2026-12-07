@@ -263,7 +263,15 @@ namespace AssetCompiler
             }
         }
 
-        const auto number = [](std::string_view text) { return !text.empty() && std::ranges::all_of(text, [](char character) { return character >= '0' && character <= '9'; }); };
+        const auto digit = [](char character)
+        {
+            return character >= '0' && character <= '9';
+        };
+
+        const auto number = [&](std::string_view text)
+        {
+            return !text.empty() && std::ranges::all_of(text, digit);
+        };
 
         if (fields[0].empty() || (fields[1] != "error" && fields[1] != "warning") || fields[2].empty() || !number(fields[3]) || !number(fields[4]) || !number(fields[5]) || !number(fields[6]))
         {
@@ -514,7 +522,10 @@ namespace AssetCompiler
         }
 
         std::vector<double> numbers;
-        std::ranges::transform(node.items, std::back_inserter(numbers), [&](const JsonNode& item) { return RequireNumber(document, item); });
+        std::ranges::transform(node.items, std::back_inserter(numbers), [&](const JsonNode& item)
+        {
+            return RequireNumber(document, item);
+        });
 
         return numbers;
     }
@@ -562,7 +573,10 @@ namespace AssetCompiler
 
         Script script{ task.GetName(), std::string(text.begin(), text.end()) };
 
-        context.Write(Single(task, AssetKind::Script)[0], [&](const auto& path, const Links& links, std::string& error) { return WriteScript(path, script, links, error); });
+        context.Write(Single(task, AssetKind::Script)[0], [&](const auto& path, const Links& links, std::string& error)
+        {
+            return WriteScript(path, script, links, error);
+        });
     }
 
     struct MapSlot
@@ -620,7 +634,10 @@ namespace AssetCompiler
             {
                 const std::vector<double> values = RequireNumbers(document, *node, { key == "base_color" ? 4u : 3u });
                 float* target = key == "base_color" ? parameters.base_color.data : parameters.emissive.data;
-                std::ranges::transform(values, target, [](double value) { return static_cast<float>(value); });
+                std::ranges::transform(values, target, [](double value)
+                {
+                    return static_cast<float>(value);
+                });
             }
         }
 
@@ -664,7 +681,10 @@ namespace AssetCompiler
             map.uv_scale = uv_scale != nullptr ? static_cast<float>(RequireNumber(document, *uv_scale)) : 1.0f;
         }
 
-        context.Write(Single(task, AssetKind::Material)[0], [&](const auto& path, const Links& links, std::string& error) { return WriteMaterial(path, material, links, error); });
+        context.Write(Single(task, AssetKind::Material)[0], [&](const auto& path, const Links& links, std::string& error)
+        {
+            return WriteMaterial(path, material, links, error);
+        });
     }
 
     struct Dds
@@ -713,7 +733,12 @@ namespace AssetCompiler
             throw Fail("CK3001", "texconv wrote a file that is not a DX10 DDS");
         }
 
-        const auto read = [&](size_t offset) { u32 value; std::memcpy(&value, data.data() + offset, 4); return value; };
+        const auto read = [&](size_t offset)
+        {
+            u32 value;
+            std::memcpy(&value, data.data() + offset, 4);
+            return value;
+        };
 
         return { read(16), read(12), read(28), std::vector<u8>(data.begin() + DdsData, data.end()) };
     }
@@ -758,7 +783,10 @@ namespace AssetCompiler
 
         if (compression == "none")
         {
-            context.Write(output, [&](const auto& path, const Links& links, std::string& error) { return WriteImageBitmap(path, image.width, image.height, BitmapFormat::RGBA8, 1, image.pixels, flags, links, error); });
+            context.Write(output, [&](const auto& path, const Links& links, std::string& error)
+            {
+                return WriteImageBitmap(path, image.width, image.height, BitmapFormat::RGBA8, 1, image.pixels, flags, links, error);
+            });
             return;
         }
 
@@ -771,7 +799,10 @@ namespace AssetCompiler
 
         const Dds dds = Compress(context, image, format, mips);
 
-        context.Write(output, [&](const auto& path, const Links& links, std::string& error) { return WriteImageBitmap(path, dds.width, dds.height, format, dds.mip_count, dds.data, flags, links, error); });
+        context.Write(output, [&](const auto& path, const Links& links, std::string& error)
+        {
+            return WriteImageBitmap(path, dds.width, dds.height, format, dds.mip_count, dds.data, flags, links, error);
+        });
     }
 
     static std::vector<Output> FontOutputs(const CompilationTask& task)
@@ -846,11 +877,17 @@ namespace AssetCompiler
             throw Fail("CK3001", std::format("msdf-atlas-gen wrote a layout that cannot be read: {}", error.diagnostics[0].message));
         }
 
-        context.Write(outputs[1], [&](const auto& path, const Links& links, std::string& error) { return WriteImageBitmap(path, image.width, image.height, BitmapFormat::RGBA8, 1, image.pixels, BitmapFlags::None, links, error); });
+        context.Write(outputs[1], [&](const auto& path, const Links& links, std::string& error)
+        {
+            return WriteImageBitmap(path, image.width, image.height, BitmapFormat::RGBA8, 1, image.pixels, BitmapFlags::None, links, error);
+        });
 
         font.atlas = context.Reference(outputs[1].path, AssetKind::Bitmap);
 
-        context.Write(outputs[0], [&](const auto& path, const Links& links, std::string& error) { return WriteFont(path, font, links, error); });
+        context.Write(outputs[0], [&](const auto& path, const Links& links, std::string& error)
+        {
+            return WriteFont(path, font, links, error);
+        });
     }
 
     static void CompileAudio(const CompilationTask& task, CompilationContext& context)
@@ -875,7 +912,10 @@ namespace AssetCompiler
 
         const AudioClipDesc clip{ wav.sample_rate, wav.channel_count, compression == "qoa" ? AudioCompression::Qoa : AudioCompression::None, std::move(wav.samples) };
 
-        context.Write(Single(task, AssetKind::AudioClip)[0], [&](const auto& path, const Links& links, std::string& error) { return WriteAudioClip(path, clip, links, error); });
+        context.Write(Single(task, AssetKind::AudioClip)[0], [&](const auto& path, const Links& links, std::string& error)
+        {
+            return WriteAudioClip(path, clip, links, error);
+        });
     }
 
     // The materials, textures and images of a model, each cooked beside it: a material of the
@@ -1281,7 +1321,10 @@ namespace AssetCompiler
             mesh.material_slots.push_back({ HashName(name), context.Reference(path, AssetKind::Material, reference_location) });
         }
 
-        context.Write(Single(task, AssetKind::Mesh)[0], [&](const auto& path, const Links& links, std::string& error) { return WriteMesh(path, mesh, links, error); });
+        context.Write(Single(task, AssetKind::Mesh)[0], [&](const auto& path, const Links& links, std::string& error)
+        {
+            return WriteMesh(path, mesh, links, error);
+        });
     }
 
     static void CompileMesh(const CompilationTask& task, CompilationContext& context)
@@ -1294,7 +1337,10 @@ namespace AssetCompiler
             const BitmapFormat format = extraction.normal_only.contains(index) ? BitmapFormat::BC5 : BitmapFormat::BC7;
             const Dds dds = Compress(context, DecodeImage(ReadGlbImage(glb, static_cast<u32>(index))), format, true);
 
-            context.Write({ path, AssetKind::Bitmap }, [&](const auto& cooked, const Links& links, std::string& error) { return WriteImageBitmap(cooked, dds.width, dds.height, format, dds.mip_count, dds.data, BitmapFlags::None, links, error); });
+            context.Write({ path, AssetKind::Bitmap }, [&](const auto& cooked, const Links& links, std::string& error)
+            {
+                return WriteImageBitmap(cooked, dds.width, dds.height, format, dds.mip_count, dds.data, BitmapFlags::None, links, error);
+            });
         }
 
         for (const auto& [index, path] : extraction.materials)
@@ -1330,7 +1376,10 @@ namespace AssetCompiler
             material.parameters.normal_scale = static_cast<float>(GetNumber(FindPath(&source, { "normalTexture", "scale" }), 1.0));
             material.parameters.occlusion_strength = static_cast<float>(GetNumber(FindPath(&source, { "occlusionTexture", "strength" }), 1.0));
 
-            context.Write({ path, AssetKind::Material }, [&](const auto& cooked, const Links& links, std::string& error) { return WriteMaterial(cooked, material, links, error); });
+            context.Write({ path, AssetKind::Material }, [&](const auto& cooked, const Links& links, std::string& error)
+            {
+                return WriteMaterial(cooked, material, links, error);
+            });
         }
 
         WriteModelMesh(task, context, glb, extraction);
@@ -1558,7 +1607,10 @@ namespace AssetCompiler
 
         const u32 actor_count = static_cast<u32>(actors->items.size());
 
-        context.Write(Single(task, AssetKind::Level)[0], [&](const auto& path, const Links& links, std::string& error) { return WriteLevel(path, schema->max_actors, actor_count, components, links, error); });
+        context.Write(Single(task, AssetKind::Level)[0], [&](const auto& path, const Links& links, std::string& error)
+        {
+            return WriteLevel(path, schema->max_actors, actor_count, components, links, error);
+        });
     }
 
     struct ShaderStageInfo
@@ -1579,12 +1631,18 @@ namespace AssetCompiler
 
     static bool EndsWithLowered(std::string_view text, std::string_view suffix)
     {
-        return text.size() >= suffix.size() && std::ranges::equal(text.substr(text.size() - suffix.size()), suffix, [](char a, char b) { return std::tolower(static_cast<u8>(a)) == b; });
+        return text.size() >= suffix.size() && std::ranges::equal(text.substr(text.size() - suffix.size()), suffix, [](char a, char b)
+        {
+            return std::tolower(static_cast<u8>(a)) == b;
+        });
     }
 
     static const ShaderStageInfo& GetShaderStage(const CompilationTask& task)
     {
-        return *std::ranges::find_if(ShaderStages, [&](const ShaderStageInfo& stage) { return EndsWithLowered(task.relative, stage.suffix); });
+        return *std::ranges::find_if(ShaderStages, [&](const ShaderStageInfo& stage)
+        {
+            return EndsWithLowered(task.relative, stage.suffix);
+        });
     }
 
     static std::vector<Output> ShaderOutputs(const CompilationTask& task)
@@ -1604,7 +1662,10 @@ namespace AssetCompiler
             std::string_view line = source.substr(start, end - start);
             start = end + 1;
 
-            const auto skip = [&] { line.remove_prefix((std::min)(line.find_first_not_of(" \t\r\f\v"), line.size())); };
+            const auto skip = [&]
+            {
+                line.remove_prefix((std::min)(line.find_first_not_of(" \t\r\f\v"), line.size()));
+            };
 
             skip();
 
@@ -1692,7 +1753,7 @@ namespace AssetCompiler
             arguments.insert(arguments.end(), { "-I", ToUtf8(include) });
         }
 
-        arguments.insert(arguments.end(), { "-fvk-t-shift", "0", "0", "-fvk-u-shift", "1", "0", "-fvk-s-shift", "3", "0", "-enable-machine-readable-diagnostics",
+        arguments.insert(arguments.end(), { "-fvk-t-shift", "0", "0", "-fvk-u-shift", "1", "0", "-fvk-s-shift", "2", "0", "-enable-machine-readable-diagnostics",
                                             "-diagnostic-color", "never", "-o", ToUtf8(directory / "shader.spv"), ToUtf8(task.source) });
 
         context.Run("slangc", arguments);
@@ -1702,21 +1763,49 @@ namespace AssetCompiler
         shader.format = ShaderFormat::SPIRV;
         shader.bytecode = ReadSource(directory / "shader.spv");
 
-        context.Write(ShaderOutputs(task)[0], [&](const auto& path, const Links& links, std::string& error) { return WriteShader(path, shader, links, error); });
+        context.Write(ShaderOutputs(task)[0], [&](const auto& path, const Links& links, std::string& error)
+        {
+            return WriteShader(path, shader, links, error);
+        });
+    }
+
+    static std::vector<Output> ScriptOutputs(const CompilationTask& task)
+    {
+        return Single(task, AssetKind::Script);
+    }
+
+    static std::vector<Output> MaterialOutputs(const CompilationTask& task)
+    {
+        return Single(task, AssetKind::Material);
+    }
+
+    static std::vector<Output> TextureOutputs(const CompilationTask& task)
+    {
+        return Single(task, AssetKind::Bitmap);
+    }
+
+    static std::vector<Output> AudioOutputs(const CompilationTask& task)
+    {
+        return Single(task, AssetKind::AudioClip);
+    }
+
+    static std::vector<Output> LevelOutputs(const CompilationTask& task)
+    {
+        return Single(task, AssetKind::Level);
     }
 
     std::span<const Compiler> GetCompilers()
     {
         static const Compiler Compilers[] =
         {
-            { "ScriptCompilationTool", 1, { ".lua" }, {}, "", {}, [](const CompilationTask& task) { return Single(task, AssetKind::Script); }, CompileScript },
-            { "MaterialCompilationTool", 1, { ".material.json" }, {}, "", {}, [](const CompilationTask& task) { return Single(task, AssetKind::Material); }, CompileMaterial },
-            { "TextureCompilationTool", 1, { ".png", ".jpg", ".jpeg" }, {}, "texture", { "texconv" }, [](const CompilationTask& task) { return Single(task, AssetKind::Bitmap); }, CompileTexture },
+            { "ScriptCompilationTool", 1, { ".lua" }, {}, "", {}, ScriptOutputs, CompileScript },
+            { "MaterialCompilationTool", 1, { ".material.json" }, {}, "", {}, MaterialOutputs, CompileMaterial },
+            { "TextureCompilationTool", 1, { ".png", ".jpg", ".jpeg" }, {}, "texture", { "texconv" }, TextureOutputs, CompileTexture },
             { "FontCompilationTool", 1, { ".ttf", ".otf" }, {}, "", { "msdf-atlas-gen" }, FontOutputs, CompileFont },
-            { "AudioCompilationTool", 1, { ".wav" }, {}, "audio", {}, [](const CompilationTask& task) { return Single(task, AssetKind::AudioClip); }, CompileAudio },
+            { "AudioCompilationTool", 1, { ".wav" }, {}, "audio", {}, AudioOutputs, CompileAudio },
             { "MeshCompilationTool", 1, { ".glb" }, { ".model.json" }, "", { "texconv" }, MeshOutputs, CompileMesh },
-            { "LevelCompilationTool", 1, { ".level.json" }, {}, "", {}, [](const CompilationTask& task) { return Single(task, AssetKind::Level); }, CompileLevel },
-            { "ShaderCompilationTool", 3, { ".vert.hlsl", ".frag.hlsl", ".comp.hlsl" }, { ".hlsl", ".h" }, "shader", { "slangc" }, ShaderOutputs, CompileShader }
+            { "LevelCompilationTool", 1, { ".level.json" }, {}, "", {}, LevelOutputs, CompileLevel },
+            { "ShaderCompilationTool", 4, { ".vert.hlsl", ".frag.hlsl", ".comp.hlsl" }, { ".hlsl", ".h" }, "shader", { "slangc" }, ShaderOutputs, CompileShader }
         };
 
         return Compilers;

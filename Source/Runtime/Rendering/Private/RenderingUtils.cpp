@@ -95,7 +95,10 @@ namespace Rendering
         resolved.normal_scale = parameters.normal_scale;
         resolved.occlusion_strength = parameters.occlusion_strength;
 
-        const auto map = [&](MaterialMapSlot slot) -> GPUMaterialMap& { return resolved.maps[static_cast<u32>(slot)]; };
+        const auto map = [&](MaterialMapSlot slot) -> GPUMaterialMap&
+        {
+            return resolved.maps[static_cast<u32>(slot)];
+        };
 
         bool resident = true;
         resident &= ResolveMap(material.base_color_map, DefaultTextureKey, find_texture, map(MaterialMapSlot::BaseColor));
@@ -115,8 +118,15 @@ namespace Rendering
         const Vector4f z = GetRow(view_projection, 2);
         const Vector4f w = GetRow(view_projection, 3);
 
-        const auto add = [](const Vector4f& a, const Vector4f& b) { return Vector4f(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w); };
-        const auto subtract = [](const Vector4f& a, const Vector4f& b) { return Vector4f(a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w); };
+        const auto add = [](const Vector4f& a, const Vector4f& b)
+        {
+            return Vector4f(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
+        };
+
+        const auto subtract = [](const Vector4f& a, const Vector4f& b)
+        {
+            return Vector4f(a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w);
+        };
 
         return { add(w, x), subtract(w, x), add(w, y), subtract(w, y), subtract(w, z) };
     }

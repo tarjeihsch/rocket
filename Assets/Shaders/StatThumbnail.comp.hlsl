@@ -1,6 +1,6 @@
 // The compute shader that draws the thumbnail of an image of an image array stat.
 
-// Matches StatThumbnailParams in Graphics.cpp. A mask index of STAT_NO_MASK is no mask.
+// Matches StatThumbnailParams in StatThumbnails.cpp. A mask index of STAT_NO_MASK is no mask.
 struct StatThumbnailParams
 {
     uint source_index;
@@ -12,7 +12,7 @@ struct StatThumbnailParams
     uint2 size;
 };
 
-// The params, the one reference of the pass's user buffer.
+// The params, the one reference of the pass's push data.
 struct StatThumbnailPush
 {
     StatThumbnailParams* params;

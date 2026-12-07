@@ -8,7 +8,7 @@
 
 #include <Asset.h>
 #include <Graphics.h>
-#include <GraphicsUtils.h>
+#include <GraphicsGlobals.h>
 #include <Jobs/Task.h>
 #include <Log.h>
 #include <Math/MathUtils.h>
@@ -19,10 +19,10 @@
 
 namespace Rendering
 {
-    MulticastDelegate<void(const PassContext&)> OnAfterGBuffer;
-    MulticastDelegate<void(const PassContext&)> OnAfterLighting;
-    MulticastDelegate<void(const PassContext&)> OnBeforeTonemap;
-    MulticastDelegate<void(const PassContext&)> OnAfterTonemap;
+    MulticastDelegate<void(const ViewContext&)> OnAfterGBuffer;
+    MulticastDelegate<void(const ViewContext&)> OnAfterLighting;
+    MulticastDelegate<void(const ViewContext&)> OnBeforeTonemap;
+    MulticastDelegate<void(const ViewContext&)> OnAfterTonemap;
 
     namespace
     {
@@ -54,7 +54,7 @@ namespace Rendering
                 entry.block = g_rendering_scene.material_pool.Allocate(1);
 
                 GPUMaterial placeholder;
-                ResolveMaterial(DefaultMaterial, FindTexture, placeholder);
+                ResolveMaterial(DefaultMaterial, Graphics::FindTexture, placeholder);
                 UploadMaterial(entry, placeholder);
 
                 if (IsCooked(asset))
@@ -86,13 +86,7 @@ namespace Rendering
                 AssetManager::Get().Unpin(asset);
             }
 
-            DeferRelease([block = found->second.block]
-            {
-                if (g_rendering_scene.initialized)
-                {
-                    g_rendering_scene.material_pool.Free(block);
-                }
-            });
+            g_rendering_scene.material_pool.Free(found->second.block);
 
             std::erase(g_rendering_scene.unresolved_materials, asset);
             g_rendering_scene.materials.erase(found);
@@ -136,47 +130,14 @@ namespace Rendering
                 MaterialEntry& entry = g_rendering_scene.materials.at(asset);
 
                 GPUMaterial resolved;
-                entry.resolved = ResolveMaterial(*material, FindTexture, resolved);
+                entry.resolved = ResolveMaterial(*material, Graphics::FindTexture, resolved);
                 UploadMaterial(entry, resolved);
 
                 return entry.resolved;
             });
         }
 
-        // Pools grow into memory nothing wrote, which culling must read as empty records.
-        template<typename T>
-        BufferHandle ImportPool(RenderGraph& graph, std::string_view name, BufferPool<T>& pool, u64& zeroed)
-        {
-            const BufferHandle handle = graph.ImportBuffer(name, pool, RHI::GPUAccessType::General, RHI::GPUAccessType::General);
-            const u64 capacity = pool.GetCapacity();
-
-            if (capacity > zeroed)
-            {
-                const u64 offset = zeroed * sizeof(T);
-                const u64 size = (capacity - zeroed) * sizeof(T);
-                const BufferUse use = { handle, RHI::GPUAccessType::TransferDst, ResourceUsage::Write };
-
-                PassDesc desc;
-                desc.info = { "ZeroScenePool", true };
-                desc.buffers = std::span<const BufferUse>(&use, 1);
-
-                graph.AddCopyPass(desc, [handle, offset, size](CopyPassContext& context)
-                {
-                    context.FillBuffer(handle, offset, size, 0);
-                });
-
-                zeroed = capacity;
-            }
-
-            static std::vector<u64> copied;
-            copied.clear();
-
-            AddBufferUploadPass(handle, BufferUploadFrameCapacity, copied);
-
-            return handle;
-        }
-
-        BufferSlice UploadLights(u32& count)
+        ShaderBufferReference UploadLights(FrameAllocator& upload, u32& count)
         {
             static std::vector<GPULight> lights;
             lights.clear();
@@ -196,7 +157,7 @@ namespace Rendering
                 return {};
             }
 
-            return GetFrameUploadBuffer().Upload(lights.data(), static_cast<u32>(lights.size() * sizeof(GPULight)));
+            return upload.Upload(std::span<const GPULight>(lights));
         }
     }
 
@@ -230,9 +191,10 @@ namespace Rendering
     {
         const RHI::GPUBufferDesc desc = RHI::GPUBufferDesc::DefaultBuffer(0, RHI::GPUBufferFlag::Storage);
 
-        g_rendering_scene.instance_pool.Initialize(InitialInstanceCapacity, desc, "Rendering Instances");
-        g_rendering_scene.draw_record_pool.Initialize(InitialDrawRecordCapacity, desc, "Rendering Draw Records");
-        g_rendering_scene.material_pool.Initialize(InitialMaterialCapacity, desc, "Rendering Materials");
+        // Culling reads the pools to their capacity, where nothing uploaded is an empty record.
+        g_rendering_scene.instance_pool.Initialize(InitialInstanceCapacity, desc, "Rendering Instances", BufferPoolMemory::Zeroed);
+        g_rendering_scene.draw_record_pool.Initialize(InitialDrawRecordCapacity, desc, "Rendering Draw Records", BufferPoolMemory::Zeroed);
+        g_rendering_scene.material_pool.Initialize(InitialMaterialCapacity, desc, "Rendering Materials", BufferPoolMemory::Zeroed);
 
         // DefaultMaterial is GPU material 0.
         const u32 default_material = AcquireMaterial(0);
@@ -272,9 +234,6 @@ namespace Rendering
         g_rendering_scene.unresolved_materials.clear();
         g_rendering_scene.dirty_instances.clear();
         g_rendering_scene.pending_instances.clear();
-        g_rendering_scene.zeroed_instances = 0;
-        g_rendering_scene.zeroed_draw_records = 0;
-        g_rendering_scene.zeroed_materials = 0;
         g_rendering_scene.uploaded_frame = ~0ull;
         g_rendering_scene.buffers = {};
         g_rendering_scene.environment = {};
@@ -283,7 +242,7 @@ namespace Rendering
     // Draw records of an instance whose mesh is resident, or a place on the pending list.
     static void BuildInstanceDraws(u32 id, InstanceRecord& record)
     {
-        const Mesh* mesh = FindMesh(record.mesh);
+        const Mesh* mesh = Graphics::FindMesh(record.mesh);
 
         if (mesh == nullptr)
         {
@@ -332,14 +291,7 @@ namespace Rendering
             const std::vector<GPUDrawRecord> empty(record.draw_records.size);
             g_rendering_scene.draw_record_pool.Upload(record.draw_records, empty);
 
-            DeferRelease([block = record.draw_records]
-            {
-                if (g_rendering_scene.initialized)
-                {
-                    g_rendering_scene.draw_record_pool.Free(block);
-                }
-            });
-
+            g_rendering_scene.draw_record_pool.Free(record.draw_records);
             record.draw_records = {};
         }
 
@@ -352,16 +304,14 @@ namespace Rendering
     }
 
     // Brings the GPU scene up to date and imports it into the graph, once a frame.
-    static const SceneBuffers& UpdateScene(RenderGraph& graph)
+    static const SceneBuffers& UpdateScene(const Frame& frame)
     {
-        const u64 frame = GetFrameCounter();
-
-        if (g_rendering_scene.uploaded_frame == frame)
+        if (g_rendering_scene.uploaded_frame == frame.number)
         {
             return g_rendering_scene.buffers;
         }
 
-        g_rendering_scene.uploaded_frame = frame;
+        g_rendering_scene.uploaded_frame = frame.number;
 
         std::erase_if(g_rendering_scene.pending_instances, [](u32 id)
         {
@@ -372,7 +322,7 @@ namespace Rendering
                 return true;
             }
 
-            if (FindMesh(record->mesh) == nullptr)
+            if (Graphics::FindMesh(record->mesh) == nullptr)
             {
                 return false;
             }
@@ -397,18 +347,23 @@ namespace Rendering
         g_rendering_scene.dirty_instances.clear();
 
         SceneBuffers& buffers = g_rendering_scene.buffers;
-        buffers.instances = ImportPool(graph, "RenderingInstances", g_rendering_scene.instance_pool, g_rendering_scene.zeroed_instances);
-        buffers.draw_records = ImportPool(graph, "RenderingDrawRecords", g_rendering_scene.draw_record_pool, g_rendering_scene.zeroed_draw_records);
-        buffers.materials = ImportPool(graph, "RenderingMaterials", g_rendering_scene.material_pool, g_rendering_scene.zeroed_materials);
+        buffers.instances = frame.graph.ImportBuffer("RenderingInstances", g_rendering_scene.instance_pool, RHI::GPUAccessType::General, RHI::GPUAccessType::General);
+        buffers.draw_records = frame.graph.ImportBuffer("RenderingDrawRecords", g_rendering_scene.draw_record_pool, RHI::GPUAccessType::General, RHI::GPUAccessType::General);
+        buffers.materials = frame.graph.ImportBuffer("RenderingMaterials", g_rendering_scene.material_pool, RHI::GPUAccessType::General, RHI::GPUAccessType::General);
+        buffers.vertex_pool = frame.vertex_pool;
+        buffers.index_pool = frame.index_pool;
         buffers.draw_record_count = static_cast<u32>(g_rendering_scene.draw_record_pool.GetHighWaterMark());
-        buffers.lights = UploadLights(buffers.light_count);
+        buffers.lights = UploadLights(frame.upload, buffers.light_count);
 
         return buffers;
     }
 
     static bool AreShadersLoaded()
     {
-        return std::ranges::all_of(ShaderKeys, [](u64 key) { return AssetManager::Get().GetState(key) == AssetState::Loaded; });
+        return std::ranges::all_of(ShaderKeys, [](u64 key)
+        {
+            return AssetManager::Get().GetState(key) == AssetState::Loaded;
+        });
     }
 
     InstanceHandle CreateInstance(u64 mesh, const Matrix4x4& transform, const InstanceParams& params)
@@ -457,13 +412,7 @@ namespace Rendering
         ReleaseInstanceDraws(*record);
         UnpinMesh(record->mesh);
 
-        DeferRelease([block = record->gpu_instance]
-        {
-            if (g_rendering_scene.initialized)
-            {
-                g_rendering_scene.instance_pool.Free(block);
-            }
-        });
+        scene.instance_pool.Free(record->gpu_instance);
 
         scene.instances.Remove(instance.id);
     }
@@ -644,7 +593,7 @@ namespace Rendering
             return {};
         }
 
-        const Vector2i extent = record->params.target == ViewTarget::BackBuffer ? GetViewport().extent : record->params.extent;
+        const Vector2i extent = record->params.target == ViewTarget::BackBuffer ? Graphics::GetBackBufferExtent() : record->params.extent;
 
         return ComputeViewMatrices(record->params, extent);
     }
@@ -722,7 +671,7 @@ namespace Rendering
         return Vector4f(static_cast<float>(color.x) * intensity, static_cast<float>(color.y) * intensity, static_cast<float>(color.z) * intensity, 0.0f);
     }
 
-    static std::optional<ViewState> PrepareView(RenderGraph& graph, ViewHandle handle, TextureHandle target)
+    static std::optional<ViewState> PrepareView(const Frame& frame, ViewHandle handle, TextureHandle target)
     {
         Scene& scene = g_rendering_scene;
         ViewRecord* record = scene.views.Find(handle.id);
@@ -732,12 +681,14 @@ namespace Rendering
             return std::nullopt;
         }
 
-        const Vector2i extent = record->params.target == ViewTarget::BackBuffer ? GetViewport().extent : record->params.extent;
+        const Vector2i extent = record->params.target == ViewTarget::BackBuffer ? frame.extent : record->params.extent;
 
         if (extent.x <= 0 || extent.y <= 0)
         {
             return std::nullopt;
         }
+
+        RenderGraph& graph = frame.graph;
 
         ViewState view;
         view.handle = handle;
@@ -747,7 +698,7 @@ namespace Rendering
         view.height = static_cast<u32>(extent.y);
         view.suffix = record->params.target == ViewTarget::Texture ? "#" + std::to_string(GetHandleSlot(handle.id)) : "";
         view.target = target;
-        view.scene = UpdateScene(graph);
+        view.scene = UpdateScene(frame);
 
         record->matrices = view.matrices;
 
@@ -771,7 +722,7 @@ namespace Rendering
         data.layers = view.params.layers;
         data.light_count = view.scene.light_count;
 
-        view.data = MakeBufferReference(GetFrameUploadBuffer().Upload(&data, sizeof(data)));
+        view.data = frame.upload.Upload(data);
 
         if (view.scene.draw_record_count > 0)
         {
@@ -796,7 +747,7 @@ namespace Rendering
             return graph.CreateTexture(
                 GetName(name, view),
                 RHI::GPUTextureDesc::Texture2D(format, view.width, view.height, flags | RHI::GPUTextureFlag::SRV | RHI::GPUTextureFlag::TransferSrc),
-                RHI::GPUSamplerDesc::PointClamp());
+                SamplerType::PointClamp);
         };
 
         SceneTextures textures;
@@ -820,7 +771,7 @@ namespace Rendering
     static void AddCullingPass(RenderGraph& graph, const ViewState& view)
     {
         const u32 record_count = view.scene.draw_record_count;
-        const ComputePipelineHandle pipeline = GetComputePipeline(CullingShaderKey);
+        const ComputePipelineHandle pipeline = Graphics::GetComputePipeline(CullingShaderKey);
 
         if (record_count == 0 || !pipeline.IsValid())
         {
@@ -833,7 +784,7 @@ namespace Rendering
         reset.info = { "CullingReset" };
         reset.buffers = reset_uses;
 
-        graph.AddCopyPass(reset, [count = view.draw_count](CopyPassContext& context)
+        graph.AddCopyPass(reset, [count = view.draw_count](PassContext& context)
         {
             context.FillBuffer(count, 0, sizeof(u32), 0);
         });
@@ -850,10 +801,9 @@ namespace Rendering
         desc.info = { "Culling" };
         desc.buffers = uses;
 
-        graph.AddComputePass(desc, [view, pipeline, record_count](ComputePassContext& context)
+        graph.AddComputePass(desc, [view, pipeline, record_count](PassContext& context)
         {
-            UserBuffer push;
-            push.references =
+            const PushData push =
             {
                 view.data,
                 context.GetReference(view.scene.instances),
@@ -879,11 +829,11 @@ namespace Rendering
         key.color_format_count = 4;
         key.depth_format = SceneDepthFormat;
 
-        const GraphicsPipelineHandle pipeline = GetPipeline(key);
+        const GraphicsPipelineHandle pipeline = Graphics::GetGraphicsPipeline(key);
         const u32 record_count = view.scene.draw_record_count;
         const bool draws = pipeline.IsValid() && record_count > 0 && view.draw_args.IsValid();
-        const BufferHandle vertex_pool = graph.GetVertexPool();
-        const BufferHandle index_pool = graph.GetIndexPool();
+        const BufferHandle vertex_pool = view.scene.vertex_pool;
+        const BufferHandle index_pool = view.scene.index_pool;
 
         RenderPassDesc desc;
         desc.info = { "GBuffer" };
@@ -913,15 +863,14 @@ namespace Rendering
 
         desc.buffers = std::span<const BufferUse>(uses, draws ? 7 : 3);
 
-        graph.AddRenderPass(desc, [view, pipeline, record_count, draws, vertex_pool, index_pool](RenderPassContext& context)
+        graph.AddRenderPass(desc, [view, pipeline, record_count, draws, vertex_pool, index_pool](PassContext& context)
         {
             if (!draws)
             {
                 return;
             }
 
-            UserBuffer push;
-            push.references =
+            const PushData push =
             {
                 view.data,
                 context.GetReference(vertex_pool),
@@ -937,14 +886,14 @@ namespace Rendering
             command.count_buffer = view.draw_count;
             command.max_draw_count = record_count;
 
-            context.GetDrawList().Add(command, push);
+            context.Draw(command, push);
         });
     }
 
     // Direct light from every light, and ambient light from the environment, added to SceneColor.
     static void AddLightingPass(RenderGraph& graph, const ViewState& view, const SceneTextures& textures)
     {
-        const ComputePipelineHandle pipeline = GetComputePipeline(LightingShaderKey);
+        const ComputePipelineHandle pipeline = Graphics::GetComputePipeline(LightingShaderKey);
 
         if (!pipeline.IsValid())
         {
@@ -964,18 +913,17 @@ namespace Rendering
         desc.info = { "Lighting" };
         desc.textures = uses;
 
-        const ShaderBufferReference lights = view.scene.light_count > 0 ? MakeBufferReference(view.scene.lights) : view.data;
+        const ShaderBufferReference lights = view.scene.light_count > 0 ? view.scene.lights : view.data;
 
-        graph.AddComputePass(desc, [view, textures, pipeline, lights](ComputePassContext& context)
+        graph.AddComputePass(desc, [view, textures, pipeline, lights](PassContext& context)
         {
-            UserBuffer push;
-            push.references =
+            const PushData push =
             {
                 view.data,
                 lights,
                 PackReference(context.GetTexture(textures.gbuffer_a).texture_index, context.GetTexture(textures.gbuffer_b).texture_index),
                 PackReference(context.GetTexture(textures.gbuffer_c).texture_index, context.GetTexture(textures.depth).texture_index),
-                PackReference(context.GetTexture(textures.scene_color).rw_texture_indices[0], 0)
+                PackReference(context.GetTexture(textures.scene_color).storage_index, 0)
             };
 
             context.Dispatch({ pipeline, GetGroupCount(view.width, TileSize), GetGroupCount(view.height, TileSize), 1 }, push);
@@ -985,7 +933,7 @@ namespace Rendering
     // The environment where nothing was drawn.
     static void AddSkyPass(RenderGraph& graph, const ViewState& view, const SceneTextures& textures)
     {
-        const ComputePipelineHandle pipeline = GetComputePipeline(SkyShaderKey);
+        const ComputePipelineHandle pipeline = Graphics::GetComputePipeline(SkyShaderKey);
 
         if (!pipeline.IsValid())
         {
@@ -1002,13 +950,12 @@ namespace Rendering
         desc.info = { "Sky" };
         desc.textures = uses;
 
-        graph.AddComputePass(desc, [view, textures, pipeline](ComputePassContext& context)
+        graph.AddComputePass(desc, [view, textures, pipeline](PassContext& context)
         {
-            UserBuffer push;
-            push.references =
+            const PushData push =
             {
                 view.data,
-                PackReference(context.GetTexture(textures.depth).texture_index, context.GetTexture(textures.scene_color).rw_texture_indices[0])
+                PackReference(context.GetTexture(textures.depth).texture_index, context.GetTexture(textures.scene_color).storage_index)
             };
 
             context.Dispatch({ pipeline, GetGroupCount(view.width, TileSize), GetGroupCount(view.height, TileSize), 1 }, push);
@@ -1032,7 +979,7 @@ namespace Rendering
 
         const bool texture_view = view.params.target == ViewTarget::Texture;
 
-        AddFullscreenPass(graph, desc, [view, textures, texture_view](RenderPassContext& context)
+        graph.AddFullscreenPass(desc, [view, textures, texture_view](PassContext& context)
         {
             if (texture_view)
             {
@@ -1042,13 +989,13 @@ namespace Rendering
                 }
             }
 
-            return UserBuffer{ { view.data, PackReference(context.GetTexture(textures.scene_color).texture_index, 0) } };
+            return PushData{ view.data, PackReference(context.GetTexture(textures.scene_color).texture_index, 0) };
         });
     }
 
-    static PassContext MakePassContext(RenderGraph& graph, const ViewState& view, const SceneTextures& textures)
+    static ViewContext MakeViewContext(RenderGraph& graph, const ViewState& view, const SceneTextures& textures)
     {
-        PassContext context;
+        ViewContext context;
         context.graph = &graph;
         context.view = view.handle;
         context.matrices = &view.matrices;
@@ -1070,23 +1017,24 @@ namespace Rendering
                 static_cast<u32>(params.extent.x),
                 static_cast<u32>(params.extent.y),
                 RHI::GPUTextureFlag::RenderTarget | RHI::GPUTextureFlag::SRV | RHI::GPUTextureFlag::TransferSrc),
-            RHI::GPUSamplerDesc::LinearClamp());
+            SamplerType::LinearClamp);
     }
 
-    SceneTextures RecordView(RenderGraph& graph, ViewHandle handle, TextureHandle target)
+    SceneTextures RecordView(const Frame& frame, ViewHandle handle, TextureHandle target)
     {
         if (!g_rendering_scene.initialized || !AreShadersLoaded())
         {
             return {};
         }
 
-        const std::optional<ViewState> prepared = PrepareView(graph, handle, target);
+        const std::optional<ViewState> prepared = PrepareView(frame, handle, target);
 
         if (!prepared)
         {
             return {};
         }
 
+        RenderGraph& graph = frame.graph;
         const ViewState& view = *prepared;
         const SceneTextures textures = CreateSceneTextures(graph, view);
 
@@ -1095,7 +1043,7 @@ namespace Rendering
             return {};
         }
 
-        const PassContext context = MakePassContext(graph, view, textures);
+        const ViewContext context = MakeViewContext(graph, view, textures);
 
         AddCullingPass(graph, view);
         AddGBufferPass(graph, view, textures);
@@ -1113,7 +1061,7 @@ namespace Rendering
     }
 
     // The OnRecordFrame listener: every texture view, then every back-buffer view.
-    static void RecordFrame(RenderGraph& graph)
+    static void RecordFrame(Frame& frame)
     {
         Scene& scene = g_rendering_scene;
 
@@ -1122,16 +1070,19 @@ namespace Rendering
             return;
         }
 
-        UpdateScene(graph);
+        UpdateScene(frame);
 
         std::vector<std::pair<ViewHandle, ViewParams>> views;
-        scene.views.ForEach([&views](u32 id, const ViewRecord& record) { views.emplace_back(ViewHandle{ id }, record.params); });
+        scene.views.ForEach([&views](u32 id, const ViewRecord& record)
+        {
+            views.emplace_back(ViewHandle{ id }, record.params);
+        });
 
         for (const auto& [handle, params] : views)
         {
             if (params.target == ViewTarget::Texture)
             {
-                RecordView(graph, handle, ImportViewTexture(graph, handle, params));
+                RecordView(frame, handle, ImportViewTexture(frame.graph, handle, params));
             }
         }
 
@@ -1139,7 +1090,7 @@ namespace Rendering
         {
             if (params.target == ViewTarget::BackBuffer)
             {
-                RecordView(graph, handle, graph.GetBackBuffer());
+                RecordView(frame, handle, frame.back_buffer);
             }
         }
     }
@@ -1162,7 +1113,7 @@ public:
         flat_normal.mip_count = 1;
         flat_normal.cpu_texels = { 128, 128, 255, 255 };
 
-        RunBlocking(CreateTexture(Rendering::DefaultNormalTextureKey, std::move(flat_normal)), JobLane::Main);
+        RunBlocking(Graphics::CreateTexture(Rendering::DefaultNormalTextureKey, std::move(flat_normal)), JobLane::Main);
 
         Rendering::InitializeScene();
 
@@ -1195,7 +1146,7 @@ public:
 
         Rendering::ShutdownScene();
 
-        UnloadTexture(Rendering::DefaultNormalTextureKey);
+        Graphics::DestroyTexture(Rendering::DefaultNormalTextureKey);
     }
 
 private:

@@ -20,7 +20,7 @@
 #include <AudioTypes.h>
 #include <ECSTypes.h>
 #include <ECSUtils.h>
-#include <GraphicsTypes.h>
+#include <GraphicsUtils.h>
 #include <RenderingTypes.h>
 #include <Hash.h>
 #include <Utils/File.h>

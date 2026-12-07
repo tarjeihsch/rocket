@@ -21,7 +21,7 @@ int main()
         assert(RHI::GetRHI() == nullptr);
     }
 
-    for (const auto driver : { RHI::GPUDriver::Vulkan, RHI::GPUDriver::Direct3D12 })
+    for (const auto driver : { RHI::GPUDriver::Vulkan })
     {
         if (!RHI::IsDriverAvailable(driver))
         {
@@ -60,7 +60,7 @@ int main()
             destination->Unlock();
             assert(actual == expected);
 
-            // A texture round trip, with rows narrower than the D3D12 row pitch.
+            // A texture round trip, with rows narrower than a row pitch.
             const auto texture_desc = RHI::GPUTextureDesc::Texture2D(RHI::GPUFormat::RGBA8_UNORM, 5, 3,
                 RHI::GPUTextureFlag::TransferSrc | RHI::GPUTextureFlag::TransferDst);
             const auto footprint = rhi->GetTextureCopyFootprint(texture_desc, 0, 0);

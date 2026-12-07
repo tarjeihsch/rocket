@@ -152,7 +152,12 @@ namespace AssetCompiler
             return SaveResult::Failed;
         }
 
-        if (std::ranges::any_of(mesh.indices, [&](u32 index) { return index >= vertex_count; }))
+        const auto out_of_range = [&](u32 index)
+        {
+            return index >= vertex_count;
+        };
+
+        if (std::ranges::any_of(mesh.indices, out_of_range))
         {
             error = std::format("a mesh index is past the {} vertices", vertex_count);
             return SaveResult::Failed;
@@ -201,7 +206,7 @@ namespace AssetCompiler
 
     SaveResult WriteShader(const std::filesystem::path& path, Shader& shader, const Links& links, std::string& error)
     {
-        if (shader.stage > ShaderStage::Compute || shader.format > ShaderFormat::DXIL || shader.bytecode.empty())
+        if (shader.stage > ShaderStage::Compute || shader.format != ShaderFormat::SPIRV || shader.bytecode.empty())
         {
             error = std::format("a shader of stage {} and format {} cannot have {} bytes", static_cast<u32>(shader.stage), static_cast<u32>(shader.format), shader.bytecode.size());
             return SaveResult::Failed;
@@ -431,8 +436,14 @@ namespace AssetCompiler
                 return false;
             }
 
-            SerializeMap(archive, records, [](Archive& archive, CacheRecord& record) { archive << record; });
-            SerializeMap(archive, digests, [](Archive& archive, FileDigest& digest) { archive << digest.time << digest.size << digest.digest; });
+            SerializeMap(archive, records, [](Archive& archive, CacheRecord& record)
+            {
+                archive << record;
+            });
+            SerializeMap(archive, digests, [](Archive& archive, FileDigest& digest)
+            {
+                archive << digest.time << digest.size << digest.digest;
+            });
 
             return true;
         }
@@ -555,7 +566,10 @@ namespace AssetCompiler
             if (record.status == Status::Compiled)
             {
                 compiled.push_back(&record);
-                std::ranges::transform(record.outputs, std::back_inserter(outputs), [](const OutputRecord& output) { return &output; });
+                std::ranges::transform(record.outputs, std::back_inserter(outputs), [](const OutputRecord& output)
+                {
+                    return &output;
+                });
             }
         }
 
@@ -627,7 +641,10 @@ namespace AssetCompiler
             : settings(input)
         {
             std::error_code error;
-            const auto resolve = [&](std::filesystem::path& path) { path = path.empty() ? path : std::filesystem::weakly_canonical(std::filesystem::absolute(path), error); };
+            const auto resolve = [&](std::filesystem::path& path)
+            {
+                path = path.empty() ? path : std::filesystem::weakly_canonical(std::filesystem::absolute(path), error);
+            };
 
             for (Mount& mount : settings.mounts)
             {
@@ -695,15 +712,24 @@ namespace AssetCompiler
 
             Plan(diagnostics);
 
-            const bool valid = std::ranges::none_of(diagnostics, [](const Diagnostic& diagnostic) { return diagnostic.severity == Severity::Error; });
+            const bool valid = std::ranges::none_of(diagnostics, [](const Diagnostic& diagnostic)
+            {
+                return diagnostic.severity == Severity::Error;
+            });
 
             if (valid)
             {
                 RemoveOrphans(settings.output, diagnostics);
             }
 
-            std::ranges::for_each(diagnostics, [&](const Diagnostic& diagnostic) { Emit(diagnostic); });
-            std::erase_if(cache.records, [&](const auto& entry) { return !candidates.contains(entry.first); });
+            std::ranges::for_each(diagnostics, [&](const Diagnostic& diagnostic)
+            {
+                Emit(diagnostic);
+            });
+            std::erase_if(cache.records, [&](const auto& entry)
+            {
+                return !candidates.contains(entry.first);
+            });
 
             const CookState state{ settings, *target, outputs, rules, schema ? &*schema : nullptr };
             std::vector<TaskRecord> records = CompileAll(state, cache, force, replay);
@@ -732,7 +758,10 @@ namespace AssetCompiler
             cache.Save();
             Report(records, std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
 
-            const bool succeeded = errors == 0 && std::ranges::none_of(records, [](const TaskRecord& record) { return record.status == Status::Failed; });
+            const bool succeeded = errors == 0 && std::ranges::none_of(records, [](const TaskRecord& record)
+            {
+                return record.status == Status::Failed;
+            });
 
             return { succeeded, std::move(records) };
         }
@@ -748,7 +777,10 @@ namespace AssetCompiler
 
         static bool EndsWithLowered(std::string_view name, std::string_view suffix)
         {
-            return name.size() >= suffix.size() && std::ranges::equal(name.substr(name.size() - suffix.size()), suffix, [](char a, char b) { return std::tolower(static_cast<u8>(a)) == std::tolower(static_cast<u8>(b)); });
+            return name.size() >= suffix.size() && std::ranges::equal(name.substr(name.size() - suffix.size()), suffix, [](char a, char b)
+            {
+                return std::tolower(static_cast<u8>(a)) == std::tolower(static_cast<u8>(b));
+            });
         }
 
         // The compiler with the longest pattern that ends the name, and that pattern.
@@ -796,7 +828,12 @@ namespace AssetCompiler
             {
                 const std::string name = ToUtf8(path.filename());
 
-                if (name.starts_with('.') || name == RulesFile || std::ranges::any_of(IgnoredSuffixes, [&](std::string_view suffix) { return name.ends_with(suffix); }))
+                const auto ignored = [&](std::string_view suffix)
+                {
+                    return name.ends_with(suffix);
+                };
+
+                if (name.starts_with('.') || name == RulesFile || std::ranges::any_of(IgnoredSuffixes, ignored))
                 {
                     continue;
                 }
@@ -807,7 +844,10 @@ namespace AssetCompiler
                 {
                     const bool companion = std::ranges::any_of(GetCompilers(), [&](const Compiler& other)
                     {
-                        return std::ranges::any_of(other.companions, [&](std::string_view suffix) { return EndsWithLowered(name, suffix); });
+                        return std::ranges::any_of(other.companions, [&](std::string_view suffix)
+                        {
+                            return EndsWithLowered(name, suffix);
+                        });
                     });
 
                     if (!companion)
@@ -890,7 +930,10 @@ namespace AssetCompiler
                 }
             }
 
-            std::erase_if(candidates, [&](const auto& entry) { return excluded.contains(entry.first); });
+            std::erase_if(candidates, [&](const auto& entry)
+            {
+                return excluded.contains(entry.first);
+            });
 
             for (const auto& [source, candidate] : candidates)
             {
@@ -1026,7 +1069,10 @@ namespace AssetCompiler
                 }
             }
 
-            const std::function<std::string(const std::filesystem::path&)> digest = [&](const std::filesystem::path& path) { return cache.Digest(path); };
+            const std::function<std::string(const std::filesystem::path&)> digest = [&](const std::filesystem::path& path)
+            {
+                return cache.Digest(path);
+            };
             const u32 threads = (std::min)(settings.jobs != 0 ? settings.jobs : (std::max)(1u, std::thread::hardware_concurrency()), static_cast<u32>(jobs.size()));
             std::atomic<size_t> next = 0;
             std::mutex mutex;
@@ -1132,7 +1178,12 @@ namespace AssetCompiler
             }
 
             record.references.assign(context.references.begin(), context.references.end());
-            record.status = std::ranges::all_of(context.unchanged, [](const auto& entry) { return entry.second; }) ? Status::Unchanged : Status::Compiled;
+            const auto unchanged = [](const auto& entry)
+            {
+                return entry.second;
+            };
+
+            record.status = std::ranges::all_of(context.unchanged, unchanged) ? Status::Unchanged : Status::Compiled;
 
             CacheRecord cache_record{ job.key, record.outputs, record.references, diagnostics };
             cache_record.key.dependencies = context.dependencies;
@@ -1170,7 +1221,12 @@ namespace AssetCompiler
 
             for (const TaskRecord& record : records)
             {
-                if (std::ranges::any_of(roots, [&](const std::string& root) { return MatchGlob(record.source, root); }))
+                const auto matches = [&](const std::string& root)
+                {
+                    return MatchGlob(record.source, root);
+                };
+
+                if (std::ranges::any_of(roots, matches))
                 {
                     std::ranges::transform(record.outputs, std::back_inserter(pending), &OutputRecord::path);
                 }
@@ -1203,7 +1259,10 @@ namespace AssetCompiler
                 }
 
                 std::ranges::transform(record.references, std::back_inserter(reference_items), QuoteJson);
-                std::ranges::transform(record.diagnostics, std::back_inserter(diagnostic_items), [](const Diagnostic& diagnostic) { return QuoteJson(std::format("{}: {}: {}", FormatLocation(diagnostic), diagnostic.code, diagnostic.message)); });
+                std::ranges::transform(record.diagnostics, std::back_inserter(diagnostic_items), [](const Diagnostic& diagnostic)
+                {
+                    return QuoteJson(std::format("{}: {}: {}", FormatLocation(diagnostic), diagnostic.code, diagnostic.message));
+                });
 
                 tasks.push_back(std::format("{{\n      \"source\": {},\n      \"compiler\": {},\n      \"status\": \"{}\",\n      \"reason\": {},\n      \"detail\": {},\n      \"duration\": {},\n      \"tool_duration\": {},\n      \"outputs\": {},\n      \"references\": {},\n      \"diagnostics\": {}\n    }}",
                     QuoteJson(record.source), QuoteJson(record.compiler), StatusNames[static_cast<size_t>(record.status)], record.reason ? QuoteJson(std::string(ReasonNames[static_cast<size_t>(*record.reason)])) : "null",

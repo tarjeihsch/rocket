@@ -19,8 +19,7 @@ namespace RHI
         virtual void SetDebugName(const char* debug_name) = 0;
         // The native GPU virtual address, stable for this buffer's lifetime.
         // Interior addresses are formed by adding byte offsets within the buffer.
-        // Shader-side address dereferencing is backend-specific. D3D12 uses
-        // native addresses for API bindings and descriptor indices in shaders.
+        // Shaders read and write buffers through these addresses.
         // All GPU accesses must finish before the buffer or its address is retired.
         virtual uint64_t GetVirtualAddress() const = 0;
 
@@ -97,7 +96,7 @@ namespace RHI
     };
 
     // A counter the GPU raises as the work submitted before it finishes, which is
-    // a timeline semaphore in Vulkan and an ID3D12Fence in D3D12. A submission
+    // a timeline semaphore in Vulkan. A submission
     // signals the value it was given once all of its work is done, so a value
     // being reached means everything submitted with it and before it on that
     // queue has completed.
@@ -196,7 +195,7 @@ namespace RHI
     public:
         virtual ~IRHI() = default;
 
-        virtual GPUAdapter GetAdapater() const = 0;
+        virtual GPUAdapter GetAdapter() const = 0;
 
         virtual GPUBuffer* CreateBuffer(const GPUBufferDesc& buffer_desc) = 0;
         virtual GPUTexture* CreateTexture(const GPUTextureDesc& texture_desc) = 0;
@@ -219,12 +218,11 @@ namespace RHI
         virtual GPUAccelerationStructure* CreateAccelerationStructure(GPUAccelerationStructureType type, GPUBuffer* buffer) = 0;
         virtual void WriteAccelerationStructureInstance(void* destination, const GPUAccelerationStructureInstance& instance) = 0;
 
-        // Global bindless tables. Storage buffers support both reads and writes.
+        // Global bindless tables. Shaders reach buffers by their GetVirtualAddress.
         // Slots and resources stay live until all GPU accesses finish; the caller
         // synchronizes replacement and reuse. Registration never waits for work.
         virtual void SetTexture(uint32_t index, const GPUTexture* texture) = 0;
         virtual void SetRWTexture(uint32_t index, const GPUTexture* texture, uint32_t mip) = 0;
-        virtual void SetBuffer(uint32_t index, const GPUBuffer* buffer) = 0;
         virtual void SetSampler(uint32_t index, const GPUSampler* sampler) = 0;
         virtual void SetAccelerationStructure(uint32_t index, const GPUAccelerationStructure* acceleration_structure) = 0;
 
@@ -272,11 +270,10 @@ namespace RHI
     static constexpr uint32_t CONCURRENT_FRAME_COUNT = 3;
     static constexpr uint32_t MAX_TIMESTAMP_COUNT = 128;
 
-    // The sizes of the bindless tables that SetTexture, SetRWTexture, SetBuffer and SetSampler
+    // The sizes of the bindless tables that SetTexture, SetRWTexture and SetSampler
     // index, each from 0.
     static constexpr uint32_t TEXTURE_COUNT = 2048;
     static constexpr uint32_t RW_TEXTURE_COUNT = 64;
-    static constexpr uint32_t BUFFER_COUNT = 32;
     static constexpr uint32_t SAMPLER_COUNT = 1024;
     static constexpr uint32_t PUSH_CONSTANT_SIZE = 128;
 

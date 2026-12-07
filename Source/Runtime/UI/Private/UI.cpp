@@ -14,6 +14,7 @@
 
 #include <Asset.h>
 #include <Graphics.h>
+#include <GraphicsGlobals.h>
 #include <GraphicsUtils.h>
 #include <Hash.h>
 #include <Input/Input.hpp>
@@ -1198,8 +1199,8 @@ static void TickUIEndFrame(float delta_time)
         return a->layer < b->layer;
     });
 
-    const Viewport viewport = GetViewport();
-    const UIRect screen = { Vector2(0.0f, 0.0f), Vector2(static_cast<float>(viewport.extent.x), static_cast<float>(viewport.extent.y)) };
+    const Vector2i extent = Graphics::GetBackBufferExtent();
+    const UIRect screen = { Vector2(0.0f, 0.0f), Vector2(static_cast<float>(extent.x), static_cast<float>(extent.y)) };
 
     context.draw_order.clear();
 
@@ -1364,12 +1365,12 @@ UI_API float UI_BeginScrollView(const char* id, float height)
 
 UI_API float UI_GetViewportWidth()
 {
-    return static_cast<float>(GetViewport().extent.x);
+    return static_cast<float>(Graphics::GetBackBufferExtent().x);
 }
 
 UI_API float UI_GetViewportHeight()
 {
-    return static_cast<float>(GetViewport().extent.y);
+    return static_cast<float>(Graphics::GetBackBufferExtent().y);
 }
 
 UI_API float UI_MeasureText(const char* text)
@@ -1640,7 +1641,7 @@ static void ReleaseUIShaders()
 
 // Draws the screen UI of the last layout over the back buffer, in a pass after those the
 // earlier listeners of OnRecordFrame added.
-static void RecordUI(RenderGraph& graph)
+static void RecordUI(Frame& frame)
 {
     RequestUIShaders();
 
@@ -1660,7 +1661,7 @@ static void RecordUI(RenderGraph& graph)
     key.depth_write = false;
     key.color_formats[0] = BackBufferFormat;
 
-    const GraphicsPipelineHandle pipeline = GetPipeline(key);
+    const GraphicsPipelineHandle pipeline = Graphics::GetGraphicsPipeline(key);
 
     if (!pipeline.IsValid())
     {
@@ -1676,21 +1677,21 @@ static void RecordUI(RenderGraph& graph)
         return;
     }
 
-    const BufferSlice quads = GetFrameUploadBuffer().Upload(context.quads.data(), quad_count * static_cast<u32>(sizeof(UIQuadData)));
+    const ShaderBufferReference quads = frame.upload.Upload(std::span<const UIQuadData>(context.quads.data(), quad_count));
 
-    const Vector2i extent = GetViewport().extent;
+    const Vector2i extent = frame.extent;
     const ShaderBufferReference inverse_extent = PackReference(
         std::bit_cast<u32>(1.0f / static_cast<float>(extent.x)),
         std::bit_cast<u32>(1.0f / static_cast<float>(extent.y)));
 
     RenderPassDesc desc;
     desc.info = { "UI", false };
-    desc.color_attachments[0] = { graph.GetBackBuffer(), RHI::GPULoadOp::Load, RHI::GPUStoreOp::Store };
+    desc.color_attachments[0] = { frame.back_buffer, RHI::GPULoadOp::Load, RHI::GPUStoreOp::Store };
     desc.color_attachment_count = 1;
     desc.width = static_cast<u32>(extent.x);
     desc.height = static_cast<u32>(extent.y);
 
-    graph.AddRenderPass(desc, [pipeline, quads, inverse_extent, extent, batches = context.batches](RenderPassContext& pass)
+    frame.graph.AddRenderPass(desc, [pipeline, quads, inverse_extent, extent, batches = context.batches](PassContext& pass)
     {
         for (const UIDrawBatch& batch : batches)
         {
@@ -1701,16 +1702,13 @@ static void RecordUI(RenderGraph& graph)
                 continue;
             }
 
-            BufferSlice first = quads;
-            first.offset += batch.first_quad * static_cast<u32>(sizeof(UIQuadData));
-
             DrawCommand command;
             command.pipeline = pipeline;
             command.vertex_count = 6;
             command.instance_count = batch.quad_count;
             command.scissor = scissor;
 
-            pass.GetDrawList().Add(command, UserBuffer{ { MakeBufferReference(first), inverse_extent } });
+            pass.Draw(command, { quads.Offset(batch.first_quad * sizeof(UIQuadData)), inverse_extent });
         }
     });
 }
@@ -1749,6 +1747,8 @@ public:
 
     void Init() override
     {
+        AssetManager::Get().RegisterAsset<Font>();
+
         TickScheduler::Register(TickScheduler::Stage::PreSimulation, 15, "UINewFrame", TickUINewFrame);
         TickScheduler::Register(TickScheduler::Stage::PostSimulation, 10, "UIEndFrame", TickUIEndFrame);
 

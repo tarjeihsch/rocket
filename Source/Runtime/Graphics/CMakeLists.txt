@@ -42,8 +42,13 @@ target_link_libraries(Graphics
         Rocket::Platform
         Rocket::RHI
     PRIVATE
-        Rocket::RHI
         Rocket::Asset
 )
+
+if(ROCKET_ENABLE_HWRT)
+    target_compile_definitions(Graphics PUBLIC RK_HWRT=1)
+else()
+    target_compile_definitions(Graphics PUBLIC RK_HWRT=0)
+endif()
 
 set_target_properties(Graphics PROPERTIES POSITION_INDEPENDENT_CODE ON)

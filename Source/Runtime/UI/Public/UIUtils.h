@@ -8,6 +8,9 @@
 
 #include "UITypes.h"
 
+// A loaded font, or null.
+const Font* FindFont(u64 key);
+
 // The glyph of a character, or nullptr for a character the font does not hold.
 const FontGlyph* FindGlyph(const Font& font, char character);
 

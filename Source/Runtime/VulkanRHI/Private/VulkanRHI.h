@@ -207,7 +207,7 @@ namespace RHI
         VulkanRHI();
         ~VulkanRHI();
 
-        GPUAdapter GetAdapater() const override;
+        GPUAdapter GetAdapter() const override;
 
         GPUBuffer* CreateBuffer(const GPUBufferDesc& buffer_desc) override;
         GPUTexture* CreateTexture(const GPUTextureDesc& texture_desc) override;
@@ -225,7 +225,6 @@ namespace RHI
 
         void SetTexture(uint32_t index, const GPUTexture* texture) override;
         void SetRWTexture(uint32_t index, const GPUTexture* texture, uint32_t mip) override;
-        void SetBuffer(uint32_t index, const GPUBuffer* buffer) override;
         void SetSampler(uint32_t index, const GPUSampler* sampler) override;
         void SetAccelerationStructure(uint32_t index, const GPUAccelerationStructure* acceleration_structure) override;
 

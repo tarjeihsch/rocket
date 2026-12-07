@@ -1,33 +1,39 @@
 #pragma once
 
-#include <algorithm>
+#include <functional>
 #include <memory>
 #include <span>
+#include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 #include <Archive.h>
 #include <BulkData.h>
-#include <Common/RHI.h>
-#include <Jobs/Task.h>
-#include <CoreTypes.h>
 #include <Color.h>
+#include <Common/RHI.h>
+#include <CoreTypes.h>
+#include <Jobs/Task.h>
+#include <Math/Matrix.h>
+#include <Math/Vector.h>
+#include <Stats.h>
 #include <Utils/BlockAllocator.h>
 
-inline constexpr u32 InvalidResourceIndex = 0xFFFFFFFFu;
-inline constexpr u32 MaxUserBufferEntries = 16;
+#include "GraphicsMacros.h"
 
-inline constexpr RHI::GPUFormat BackBufferFormat = RHI::GPUFormat::BGRA8_SRGB;
+inline constexpr u32 InvalidResourceIndex = 0xFFFFFFFFu;
+
+class FrameAllocator;
+class PassContext;
+class RenderGraph;
+struct GraphBuffer;
+struct GraphTexture;
+struct Texture2D;
 
 struct TextureHandle
 {
     u32 index = InvalidResourceIndex;
 
-    bool IsValid() const
-    {
-        return index != InvalidResourceIndex;
-    }
+    bool IsValid() const;
 
     bool operator==(const TextureHandle&) const = default;
 };
@@ -36,12 +42,58 @@ struct BufferHandle
 {
     u32 index = InvalidResourceIndex;
 
-    bool IsValid() const
-    {
-        return index != InvalidResourceIndex;
-    }
+    bool IsValid() const;
 
     bool operator==(const BufferHandle&) const = default;
+};
+
+// An entry of the pipeline cache, which is invalid while the shaders of the pipeline are not
+// loaded. Shader hot reload rebuilds the entry, so a handle stays usable.
+struct GraphicsPipelineHandle
+{
+    u32 index = InvalidResourceIndex;
+
+    bool IsValid() const;
+
+    bool operator==(const GraphicsPipelineHandle&) const = default;
+};
+
+struct ComputePipelineHandle
+{
+    u32 index = InvalidResourceIndex;
+
+    bool IsValid() const;
+
+    bool operator==(const ComputePipelineHandle&) const = default;
+};
+
+// Eight bytes of push data: the GPU address of data a shader reads, or two packed values.
+struct ShaderBufferReference
+{
+    u64 address = 0;
+
+    ShaderBufferReference Offset(u64 bytes) const;
+
+    bool operator==(const ShaderBufferReference&) const = default;
+};
+
+// The bindless texture and sampler indices carried in shader data.
+struct ShaderTextureReference
+{
+    u32 texture_index = InvalidResourceIndex;
+    u32 sampler_index = InvalidResourceIndex;
+};
+
+struct Frame
+{
+    RenderGraph& graph;
+    FrameAllocator& upload;
+    u64 number = 0;
+    Vector2i extent;
+
+    TextureHandle back_buffer;
+    BufferHandle vertex_pool;
+    BufferHandle index_pool;
 };
 
 enum class ResourceUsage : u8
@@ -68,6 +120,8 @@ struct BufferUse
 struct PassInfo
 {
     std::string_view name;
+
+    // Runs even when nothing reads what it writes.
     bool side_effect = false;
 };
 
@@ -89,6 +143,14 @@ struct DepthAttachment
     RHI::GPUClearValue clear_value = RHI::GPUClearValue::Depth();
 };
 
+struct PassDesc
+{
+    PassInfo info;
+
+    std::span<const TextureUse> textures;
+    std::span<const BufferUse> buffers;
+};
+
 struct RenderPassDesc
 {
     PassInfo info;
@@ -105,127 +167,6 @@ struct RenderPassDesc
     u32 height = 0;
 };
 
-struct PassDesc
-{
-    PassInfo info;
-
-    std::span<const TextureUse> textures;
-    std::span<const BufferUse> buffers;
-};
-
-// A CPU-side slice. The caller keeps its buffer and global slot live until all
-// GPU work using it has finished.
-struct BufferSlice
-{
-    const RHI::GPUBuffer* buffer = nullptr;
-    u32 index = InvalidResourceIndex;
-    u32 offset = 0;
-};
-
-// The push-constant payload: a native address on Vulkan, or a global storage
-// buffer index and byte offset on D3D12. Encode once when building CPU data.
-union ShaderBufferReference
-{
-    u64 address = 0;
-    struct
-    {
-        u32 index;
-        u32 offset;
-    } descriptor;
-};
-
-static_assert(sizeof(ShaderBufferReference) == 8);
-
-// The bindless texture and sampler indices carried in shader data. The resource
-// owner keeps both descriptor slots live until their GPU consumers finish.
-struct ShaderTextureReference
-{
-    u32 texture_index = InvalidResourceIndex;
-    u32 sampler_index = InvalidResourceIndex;
-};
-
-static_assert(sizeof(ShaderTextureReference) == 8);
-
-struct UserBuffer
-{
-    std::vector<ShaderBufferReference> references;
-
-    bool IsEmpty() const
-    {
-        return references.empty();
-    }
-
-    std::span<const ShaderBufferReference> GetReferences() const
-    {
-        return references;
-    }
-
-    void Clear()
-    {
-        references.clear();
-    }
-};
-
-struct GraphicsPipelineKey;
-
-// A pipeline of the cache, for the commands of the frame it was got in. It is not valid while
-// the shaders of the pipeline are not loaded.
-class GraphicsPipelineHandle
-{
-public:
-    bool IsValid() const
-    {
-        return pipeline != nullptr;
-    }
-
-    bool operator==(const GraphicsPipelineHandle&) const = default;
-
-private:
-    friend class RenderGraph;
-    friend GraphicsPipelineHandle GetPipeline(const GraphicsPipelineKey& key);
-
-    const RHI::GPUGraphicsPipeline* pipeline = nullptr;
-};
-
-class ComputePipelineHandle
-{
-public:
-    bool IsValid() const
-    {
-        return pipeline != nullptr;
-    }
-
-    bool operator==(const ComputePipelineHandle&) const = default;
-
-private:
-    friend class ComputePassContext;
-    friend ComputePipelineHandle GetComputePipeline(u64 compute_shader);
-
-    const RHI::GPUComputePipeline* pipeline = nullptr;
-};
-
-// An indexed draw names its index buffer, as RenderGraph::GetIndexPool for the meshes. An
-// indirect draw is indexed, and reads its arguments and count from the buffers. The buffers are
-// among those the pass declares.
-struct DrawCommand
-{
-    GraphicsPipelineHandle pipeline;
-    u32 vertex_count = 0;
-    u32 instance_count = 1;
-    u32 first_vertex = 0;
-    u32 first_instance = 0;
-    Vector4i scissor;
-    BufferHandle index_buffer;
-    u32 index_count = 0;
-    u32 first_index = 0;
-    i32 vertex_offset = 0;
-    BufferHandle indirect_buffer;
-    u64 indirect_offset = 0;
-    BufferHandle count_buffer;
-    u64 count_offset = 0;
-    u32 max_draw_count = 0;
-};
-
 enum class BlendMode : u8
 {
     Opaque,
@@ -233,45 +174,84 @@ enum class BlendMode : u8
     Additive
 };
 
+// A pass that draws one triangle over the target with Fullscreen.vert and the fragment shader.
+struct FullscreenPassDesc
+{
+    PassInfo info;
+
+    TextureHandle target;
+    RHI::GPUFormat target_format = RHI::GPUFormat::Unknown;
+    RHI::GPULoadOp load_op = RHI::GPULoadOp::DontCare;
+    BlendMode blend = BlendMode::Opaque;
+
+    u64 fragment_shader = 0;
+
+    std::span<const TextureUse> textures;
+    std::span<const BufferUse> buffers;
+
+    u32 width = 0;
+    u32 height = 0;
+};
+
+// The samplers every texture is read with, bound once at these indices.
+enum class SamplerType : u8
+{
+    LinearClamp,
+    LinearRepeat,
+    PointClamp,
+    PointRepeat,
+    AnisotropicRepeat,
+
+    Count
+};
+
 struct GraphicsPipelineKey
 {
     u64 vertex_shader = 0;
     u64 fragment_shader = 0;
-    RHI::GPUCullMode cull = RHI::GPUCullMode::Back;
-    RHI::GPUCompareOp compare_op = RHI::GPUCompareOp::Greater;
-    BlendMode blend = BlendMode::Opaque;
-    bool depth_test = true;
-    bool depth_write = true;
-    bool wireframe = false;
-    bool line_list = false;
+
     RHI::GPUFormat color_formats[RHI::MAX_COLOR_ATTACHMENT_COUNT] = {};
     u32 color_format_count = 1;
     RHI::GPUFormat depth_format = RHI::GPUFormat::Unknown;
 
+    RHI::GPUCullMode cull = RHI::GPUCullMode::Back;
+    bool wireframe = false;
+    bool line_list = false;
+
+    bool depth_test = true;
+    bool depth_write = true;
+    RHI::GPUCompareOp compare_op = RHI::GPUCompareOp::Greater;
+
+    BlendMode blend = BlendMode::Opaque;
+
     bool operator==(const GraphicsPipelineKey&) const = default;
 };
 
-struct GraphicsPipelineKeyHash
+// An indexed draw names its index buffer, as Frame::index_pool for the meshes. An indirect draw
+// is indexed, and reads its arguments and count from the buffers. The buffers are among those
+// the pass declares.
+struct DrawCommand
 {
-    size_t operator()(const GraphicsPipelineKey& key) const
-    {
-        size_t hash = static_cast<size_t>(key.vertex_shader);
-        hash = hash * 31u + static_cast<size_t>(key.fragment_shader);
-        hash = hash * 31u + static_cast<size_t>(key.cull);
-        hash = hash * 31u + static_cast<size_t>(key.compare_op);
-        hash = hash * 31u + static_cast<size_t>(key.blend);
-        hash = hash * 31u + (key.depth_test ? 1u : 0u);
-        hash = hash * 31u + (key.depth_write ? 1u : 0u);
-        hash = hash * 31u + (key.wireframe ? 1u : 0u);
-        hash = hash * 31u + (key.line_list ? 1u : 0u);
-        for (u32 index = 0; index < key.color_format_count; ++index)
-        {
-            hash = hash * 31u + static_cast<size_t>(key.color_formats[index]);
-        }
+    GraphicsPipelineHandle pipeline;
 
-        hash = hash * 31u + static_cast<size_t>(key.depth_format);
-        return hash;
-    }
+    // x, y, width and height. A width of 0 is the whole pass.
+    Vector4i scissor;
+
+    u32 vertex_count = 0;
+    u32 instance_count = 1;
+    u32 first_vertex = 0;
+    u32 first_instance = 0;
+
+    BufferHandle index_buffer;
+    u32 index_count = 0;
+    u32 first_index = 0;
+    i32 vertex_offset = 0;
+
+    BufferHandle indirect_buffer;
+    u64 indirect_offset = 0;
+    BufferHandle count_buffer;
+    u64 count_offset = 0;
+    u32 max_draw_count = 0;
 };
 
 struct DispatchCommand
@@ -283,13 +263,101 @@ struct DispatchCommand
     u32 group_count_z = 1;
 };
 
+// A resource as a frame uses it.
+struct TextureNode
+{
+    std::string name;
+    RHI::GPUTexture* image = nullptr;
+
+    // Null for an imported raw image.
+    Texture2D* texture = nullptr;
+
+    // Null for an import.
+    GraphTexture* owned = nullptr;
+
+    RHI::GPUTextureLayout initial_layout = RHI::GPUTextureLayout::Undefined;
+    RHI::GPUTextureLayout final_layout = RHI::GPUTextureLayout::Undefined;
+    RHI::GPUTextureLayout layout = RHI::GPUTextureLayout::Undefined;
+    ResourceUsage last_usage = ResourceUsage::Read;
+};
+
+struct BufferNode
+{
+    std::string name;
+    RHI::GPUBuffer* buffer = nullptr;
+    GraphBuffer* owned = nullptr;
+
+    RHI::GPUAccessType initial_access = RHI::GPUAccessType::Undefined;
+    RHI::GPUAccessType final_access = RHI::GPUAccessType::Undefined;
+    RHI::GPUAccessType access = RHI::GPUAccessType::Undefined;
+    ResourceUsage last_usage = ResourceUsage::Read;
+};
+
+enum class PassType : u8
+{
+    Render,
+    Compute,
+    Copy
+};
+
+struct PassRecord
+{
+    PassType type = PassType::Render;
+    std::string name;
+    bool side_effect = false;
+
+    // The attachments, for a render pass.
+    RenderPassDesc render;
+
+    std::vector<TextureUse> textures;
+    std::vector<BufferUse> buffers;
+    std::vector<u32> dependencies;
+
+    std::move_only_function<void(PassContext&)> callback;
+
+    // What the pass has bound while it records.
+    RHI::GPUCommandList* command_list = nullptr;
+    const RHI::GPUGraphicsPipeline* bound_pipeline = nullptr;
+    const RHI::GPUBuffer* bound_index_buffer = nullptr;
+    Vector4i bound_scissor;
+};
+
+// What a pool holds where nothing was written, as it grows into memory nothing wrote.
+enum class BufferPoolMemory
+{
+    Undefined,
+
+    // Zeroed when the graph imports the pool, before the writes of the frame.
+    Zeroed
+};
+
+struct TextureReadbackImage
+{
+    u32 width = 0;
+    u32 height = 0;
+    RHI::GPUFormat format = RHI::GPUFormat::Unknown;
+
+    // The frame the copy was requested in.
+    u64 frame = 0;
+
+    // Rows packed tightly.
+    std::span<const u8> pixels;
+};
+
+// The GPU timestamps of a span of the frame, which go to the stat once the GPU has finished it.
+struct GPUTiming
+{
+    StatCycle* stat;
+    u32 begin;
+    u32 end;
+};
+
 enum class BitmapFormat : u32
 {
     // Four bytes per texel.
     RGBA8 = 0,
 
-    // 4x4 blocks of 16 bytes holding red and green, such as the X and Y of a
-    // normal.
+    // 4x4 blocks of 16 bytes holding red and green, such as the X and Y of a normal.
     BC5 = 1,
 
     // 4x4 blocks of 16 bytes holding all four channels.
@@ -304,13 +372,6 @@ enum class BitmapFlags : u32
     CpuReadable = 1u << 0
 };
 
-inline constexpr u32 AllBitmapFlags = static_cast<u32>(BitmapFlags::CpuReadable);
-
-inline bool HasBitmapFlags(BitmapFlags flags, BitmapFlags wanted)
-{
-    return (static_cast<u32>(flags) & static_cast<u32>(wanted)) == static_cast<u32>(wanted);
-}
-
 struct Bitmap
 {
     // 'BMAP' read as a little-endian u32: the header of a cooked bitmap.
@@ -319,79 +380,27 @@ struct Bitmap
     static constexpr std::string_view AssetName = "Bitmap";
 
     u32 width = 0;
-
     u32 height = 0;
-
     BitmapFormat format = BitmapFormat::RGBA8;
-
     u32 mip_count = 0;
-
     BitmapFlags flags = BitmapFlags::None;
 
-    // The texels of every mip, largest first, which load into the upload ring. A
-    // mip is half the size of the one before it, down to 1x1, and a block
-    // compressed mip is stored as whole 4x4 blocks. The bitmap has no color space:
-    // the material that samples it says how its texels are read.
+    // The texels of every mip, largest first. A mip is half the size of the one before it, down
+    // to 1x1, and a block compressed mip is stored as whole 4x4 blocks. The bitmap has no color
+    // space: the material that samples it says how its texels are read.
     BulkData texels;
 
-    // The texels laid out as texels describes, kept for a CpuReadable bitmap and
-    // empty for any other. Filled on load, not cooked.
+    // The texels laid out as texels describes, kept for a CpuReadable bitmap. Filled on load.
     std::vector<u8> cpu_texels;
 
-    friend Archive& operator<<(Archive& archive, Bitmap& bitmap)
-    {
-        archive << bitmap.width << bitmap.height << bitmap.format << bitmap.mip_count << bitmap.flags << bitmap.texels.offset << bitmap.texels.size;
-        return archive;
-    }
+    friend Archive& operator<<(Archive& archive, Bitmap& bitmap);
 
-    // The texture of a loaded bitmap, which lives in Graphics under the ID of
-    // the asset.
+    // The texture of a loaded bitmap lives in Graphics under the ID of the asset.
     static Task<bool> OnLoaded(u64 id, Bitmap& bitmap, const BulkReader& bulk);
     static void OnUnloaded(u64 id);
 
-    static u64 GetMemorySize(const Bitmap& bitmap)
-    {
-        return sizeof(Bitmap) + bitmap.texels.size + bitmap.cpu_texels.size();
-    }
+    static u64 GetMemorySize(const Bitmap& bitmap);
 };
-
-// How many bytes the mip of the bitmap takes: four a texel for RGBA8, and 16 a
-// whole 4x4 block for BC5 and BC7.
-inline u64 GetBitmapMipSize(const Bitmap& bitmap, u32 mip)
-{
-    const u64 width = (std::max)(bitmap.width >> mip, 1u);
-    const u64 height = (std::max)(bitmap.height >> mip, 1u);
-
-    return bitmap.format == BitmapFormat::RGBA8 ? width * height * 4 : ((width + 3) / 4) * ((height + 3) / 4) * 16;
-}
-
-// Where the mip starts in the texels of the bitmap, after every larger mip.
-inline u64 GetBitmapMipOffset(const Bitmap& bitmap, u32 mip)
-{
-    u64 offset = 0;
-
-    for (u32 larger = 0; larger < mip; ++larger)
-    {
-        offset += GetBitmapMipSize(bitmap, larger);
-    }
-
-    return offset;
-}
-
-// The bytes of one mip of a CpuReadable bitmap, or an empty span for a bitmap
-// that keeps no texels or has no such mip.
-inline std::span<const u8> GetBitmapMipTexels(const Bitmap& bitmap, u32 mip)
-{
-    if (mip >= bitmap.mip_count || bitmap.cpu_texels.empty())
-    {
-        return {};
-    }
-
-    const u64 offset = GetBitmapMipOffset(bitmap, mip);
-    const u64 size = GetBitmapMipSize(bitmap, mip);
-
-    return offset + size <= bitmap.cpu_texels.size() ? std::span<const u8>(bitmap.cpu_texels).subspan(offset, size) : std::span<const u8>();
-}
 
 enum class ShaderStage : u8
 {
@@ -402,8 +411,7 @@ enum class ShaderStage : u8
 
 enum class ShaderFormat : u8
 {
-    SPIRV,
-    DXIL
+    SPIRV
 };
 
 struct Shader
@@ -416,42 +424,12 @@ struct Shader
     ShaderFormat format = ShaderFormat::SPIRV;
     std::vector<u8> bytecode;
 
-    friend Archive& operator<<(Archive& archive, Shader& shader)
-    {
-        archive << shader.stage << shader.format << shader.bytecode;
-        return archive;
-    }
+    friend Archive& operator<<(Archive& archive, Shader& shader);
 
     static Task<bool> OnLoaded(u64 id, Shader& shader, const BulkReader& bulk);
     static void OnUnloaded(u64 id);
 
-    static u64 GetMemorySize(const Shader& shader)
-    {
-        return sizeof(Shader) + shader.bytecode.size();
-    }
-};
-
-struct Texture2D
-{
-    std::unique_ptr<RHI::GPUTexture> image;
-    std::unique_ptr<RHI::GPUSampler> sampler;
-
-    // The slot of the texture in the bindless array. A texture with an sRGB view
-    // has it in the slot right after, so a material map reads texture_index + 1 to
-    // have the sampler decode sRGB to linear.
-    u32 texture_index = InvalidResourceIndex;
-    u32 sampler_index = InvalidResourceIndex;
-
-    // Storage image descriptor of every mip, for textures created with the UAV flag.
-    std::vector<u32> rw_texture_indices;
-
-    bool IsValid() const
-    {
-        return image != nullptr &&
-            sampler != nullptr &&
-            texture_index != InvalidResourceIndex &&
-            sampler_index != InvalidResourceIndex;
-    }
+    static u64 GetMemorySize(const Shader& shader);
 };
 
 struct Vertex
@@ -460,21 +438,18 @@ struct Vertex
     Vector3 normal;
     Color32 color;
 
-    // TEXCOORD_0 and TEXCOORD_1 of the source model: a material map picks one by
-    // its UV set.
+    // TEXCOORD_0 and TEXCOORD_1 of the source model: a material map picks one by its UV set.
     Vector2 uv0;
     Vector2 uv1;
 
-    // xyz along +u of the UV set of the normal map, w the sign of the bitangent, as
-    // glTF stores TANGENT.
+    // xyz along +u of the UV set of the normal map, w the sign of the bitangent, as glTF stores
+    // TANGENT.
     Vector4 tangent;
 };
 
-static_assert(sizeof(Vertex) == 60);
-
 struct Face
 {
-    uint32_t index_data[3];
+    u32 index_data[3];
 };
 
 struct AABB
@@ -483,53 +458,8 @@ struct AABB
     Vector3 max;
 };
 
-struct Ray
-{
-    // Origin point
-    Vector3 origin;
-
-    // Direction vector
-    Vector3 direction;
-};
-
-struct RayHit
-{
-    RayHit()
-        : hit(false)
-        , distance(FLT_MAX)
-        , position()
-        , normal()
-        , face(nullptr)
-    {
-    }
-
-    // Is this ray hit valid?
-    bool hit;
-
-    // Distance traversed by ray
-    float distance;
-
-    // Point of intersection with face
-    Vector3f position;
-
-    // Surface normal at the hit point
-    Vector3f normal;
-
-    // ID of face
-    const Face* face;
-};
-
-struct Plane
-{
-    // Outward normal
-    Vector3 normal;
-
-    // Signed distance from the world origin to the plane
-    float distance;
-};
-
-// A range of the indices of a mesh, drawn and culled on its own. The first index
-// is relative to the first index of the mesh.
+// A range of the indices of a mesh, drawn and culled on its own. The first index is relative to
+// the first index of the mesh.
 struct Submesh
 {
     u32 first_index;
@@ -541,34 +471,26 @@ struct Submesh
     u32 material_slot;
 };
 
-// A material of a mesh, which the submeshes that name its index are drawn with.
 struct MaterialSlot
 {
-    // HashName of the name of the material in the source model, so code and levels
-    // can name a slot.
+    // HashName of the name of the material in the source model, so code and levels can name a
+    // slot.
     u64 name;
 
-    // The asset ID of the material the slot draws with, or 0 for DefaultMaterial.
+    // The asset ID of the material the slot draws with, or 0 for the default.
     u64 material;
 };
 
-// Where the vertices and indices of a mesh lie in the geometry pools: the offset is the
-// first one, the size how many.
+// Where the vertices and indices of a mesh lie in the geometry pools, in items.
 struct MeshAllocation
 {
     BlockAllocator::Block vertices;
     BlockAllocator::Block indices;
 };
 
-/**
- * A triangle mesh, built at runtime or loaded as an asset.
- *
- * Once Graphics has its geometry in the shared pools, the mesh is resident: FindMesh gives it
- * with its allocation and without its CPU geometry. The shaders read the vertex pool through
- * its device address (vertex pulling), and every mesh draws from the one index pool.
- * UI vertices store their texture coordinates in the normal.xyz slot so their
- * byte layout remains identical to mesh vertices.
- */
+// A triangle mesh, built at runtime or loaded as an asset. Once the geometry is in the shared
+// pools the mesh is resident: FindMesh gives it with its allocation and without its CPU geometry.
+// Shaders pull vertices from the vertex pool by address, and draws index the one index pool.
 struct Mesh
 {
     // 'MESH' read as a little-endian u32: the header of a cooked mesh.
@@ -576,8 +498,8 @@ struct Mesh
     static constexpr u32 AssetVersion = 4;
     static constexpr std::string_view AssetName = "Mesh";
 
-    // The geometry of a mesh built at runtime. Empty in a loaded mesh asset, whose
-    // vertices and indices load from its bulk section into the geometry pools.
+    // The geometry of a mesh built at runtime. Empty in a mesh asset, whose geometry loads from
+    // its bulk section.
     std::vector<Vertex> vertices;
     std::vector<Face> faces;
     std::vector<Submesh> submeshes;
@@ -585,143 +507,38 @@ struct Mesh
 
     AABB aabb;
 
-    // The vertices of a mesh asset, followed by its indices, which load straight
-    // into the upload ring.
+    // The vertices of a mesh asset, followed by its indices.
     u32 vertex_count = 0;
     u32 index_count = 0;
     BulkData geometry;
 
     MeshAllocation allocation;
 
-    bool IsResident() const
-    {
-        return allocation.vertices.IsValid();
-    }
+    bool IsResident() const;
 
-    // The layout AssetCompiler::WriteMesh writes: the bounds, the vertex and index counts and
-    // the range of the geometry, then the submeshes and the material slots as
-    // arrays of Submesh and MaterialSlot.
-    friend Archive& operator<<(Archive& archive, Mesh& mesh)
-    {
-        archive << mesh.aabb.min << mesh.aabb.max << mesh.vertex_count << mesh.index_count << mesh.geometry.offset << mesh.geometry.size << mesh.submeshes << mesh.material_slots;
-        return archive;
-    }
+    friend Archive& operator<<(Archive& archive, Mesh& mesh);
 
     static Task<bool> OnLoaded(u64 id, Mesh& mesh, const BulkReader& bulk);
     static void OnUnloaded(u64 id);
 
-    static u64 GetMemorySize(const Mesh& mesh)
-    {
-        return sizeof(Mesh) + mesh.geometry.size;
-    }
+    static u64 GetMemorySize(const Mesh& mesh);
 };
 
-// An instance of a mesh in the top level acceleration structure. The custom
-// index is read back from a hit by a shader, and has 24 bits.
-struct TopLevelInstance
+#if RK_HWRT
+// A mesh in the top level acceleration structure. The custom index, of 24 bits, is what a shader
+// reads back from a hit.
+struct HWRTInstance
 {
     Matrix4x4f transform;
     u64 mesh = 0;
     u32 custom_index = 0;
 };
 
-// The top level acceleration structure of a frame: the buffer it is built in,
-// which the passes that trace into it read with GPUAccessType::AccelerationStructureRead,
-// and the bindless slot a shader looks it up by.
-struct TopLevelAS
+// The top level acceleration structure of a frame: the buffer it is built in, which passes that
+// trace read with GPUAccessType::AccelerationStructureRead, and its bindless slot.
+struct HWRTScene
 {
     BufferHandle buffer;
     u32 index = InvalidResourceIndex;
 };
-
-struct Frustum
-{
-    // Left, right, top, bottom, near, far
-    Plane planes[6];
-};
-
-// The part of the render target a view is drawn into, in pixels.
-struct Viewport
-{
-    Vector2i extent;
-};
-
-struct RayQuery
-{
-    Ray ray;
-    const uint32_t* ignored_actors;
-    uint32_t ignored_actor_count;
-    uint32_t collision_channels;
-    float max_distance;
-};
-
-struct FontGlyph
-{
-    u32 unicode;
-
-    float advance;
-
-    float plane_bounds_left;
-
-    float plane_bounds_bottom;
-
-    float plane_bounds_right;
-
-    float plane_bounds_top;
-
-    float atlas_bounds_left;
-
-    float atlas_bounds_bottom;
-
-    float atlas_bounds_right;
-
-    float atlas_bounds_top;
-};
-
-struct FontData
-{
-    float width = 0.0f;
-
-    float height = 0.0f;
-
-    float scale = 0.0f;
-
-    float range = 0.0f;
-
-    float line_height = 0.0f;
-
-    float ascender = 0.0f;
-
-    float descender = 0.0f;
-
-    float underline_y = 0.0f;
-
-    float underline_thickness = 0.0f;
-};
-
-// Every font is cooked with the printable ASCII characters, so a glyph is found
-// at its code point minus FontFirstGlyph.
-inline constexpr u32 FontFirstGlyph = 32;
-inline constexpr u32 FontGlyphCount = 95;
-
-// A cooked font is this struct as laid out in memory, so it loads with one copy.
-// AssetCompiler::WriteFont writes the same layout.
-struct Font
-{
-    // 'FONT' read as a little-endian u32: the header of a cooked font.
-    static constexpr u32 AssetMagic = 0x544E4F46u;
-    static constexpr u32 AssetVersion = 2;
-    static constexpr std::string_view AssetName = "Font";
-
-    // The asset ID of the atlas bitmap, which is also the key of its texture.
-    u64 atlas;
-
-    FontData data;
-
-    FontGlyph glyphs[FontGlyphCount];
-
-    // A loaded font is found in Graphics under the ID of its asset, which is what
-    // the UI reads its glyphs from.
-    static Task<bool> OnLoaded(u64 id, Font& font, const BulkReader& bulk);
-    static void OnUnloaded(u64 id);
-};
+#endif

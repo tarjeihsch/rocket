@@ -18,7 +18,6 @@ struct PushConstants
     ShaderBufferReference output;
 };
 
-// The push constants on Vulkan, and the root constants on D3D12.
 [[vk::push_constant]] ConstantBuffer<PushConstants> constants : register(b0);
 
 [numthreads(16, 1, 1)]

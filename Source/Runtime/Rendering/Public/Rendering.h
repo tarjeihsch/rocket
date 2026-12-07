@@ -40,12 +40,12 @@ namespace Rendering
 
     void SetEnvironment(const EnvironmentParams& params);
 
-    SceneTextures RecordView(RenderGraph& graph, ViewHandle view, TextureHandle target);
+    SceneTextures RecordView(const Frame& frame, ViewHandle view, TextureHandle target);
 
-    extern MulticastDelegate<void(const PassContext&)> OnAfterGBuffer;
-    extern MulticastDelegate<void(const PassContext&)> OnAfterLighting;
-    extern MulticastDelegate<void(const PassContext&)> OnBeforeTonemap;
-    extern MulticastDelegate<void(const PassContext&)> OnAfterTonemap;
+    extern MulticastDelegate<void(const ViewContext&)> OnAfterGBuffer;
+    extern MulticastDelegate<void(const ViewContext&)> OnAfterLighting;
+    extern MulticastDelegate<void(const ViewContext&)> OnBeforeTonemap;
+    extern MulticastDelegate<void(const ViewContext&)> OnAfterTonemap;
 }
 
 // Rotations are four floats as w, x, y, z.

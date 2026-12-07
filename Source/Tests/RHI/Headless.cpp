@@ -1,6 +1,7 @@
 #undef NDEBUG
 
 #include <Graphics.h>
+#include <GraphicsGlobals.h>
 #include <GraphicsUtils.h>
 #include <Hash.h>
 #include <Jobs/Task.h>
@@ -19,107 +20,69 @@ namespace
     // with room for a swapchain made again at another size.
     constexpr u32 MaxFrames = 16;
 
-    // Draws frames that clear the back buffer to red, until the read-back of one of the size
-    // arrives, and checks its pixels. The frames have no window to present to.
-    void CheckFrames(u32 width, u32 height)
+    struct ClearColor
+    {
+        u8 r, g, b, a;
+    };
+
+    // Draws frames that clear the back buffer to the color, until the read-back of one of the size
+    // recorded after the call arrives, and checks its pixels. The frames have no window to present to.
+    void CheckFrames(u32 width, u32 height, ClearColor color)
     {
         Graphics_SetBackBufferExtent(width, height);
+
+        u32 recorded = 0;
+
+        const DelegateHandle handle = OnRecordFrame.Add([&recorded, color](Frame& frame)
+        {
+            ++recorded;
+
+            RenderPassDesc desc;
+            desc.info.name = "Clear";
+            desc.color_attachments[0] = { frame.back_buffer, RHI::GPULoadOp::Clear, RHI::GPUStoreOp::Store,
+                RHI::GPUClearValue::Color(color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f) };
+            desc.color_attachment_count = 1;
+            desc.width = static_cast<u32>(frame.extent.x);
+            desc.height = static_cast<u32>(frame.extent.y);
+            frame.graph.AddRenderPass(desc, [](PassContext&)
+            {
+            });
+        });
+
+        const u64 first_frame = RHI::GetFrameCounter() + 1;
 
         u32 read_width = 0;
         u32 read_height = 0;
         u32 format = 0;
         u64 frame = 0;
 
-        for (u32 index = 0; index < MaxFrames && (read_width != width || read_height != height); ++index)
-        {
-            assert(BeginFrame());
-
-            RenderGraph& graph = RenderGraph::Get();
-            const Vector2i size = GetSwapchain()->GetBackBufferSize();
-            const TextureHandle back_buffer = graph.GetBackBuffer();
-
-            RenderPassDesc desc;
-            desc.info.name = "Clear";
-            desc.color_attachments[0] = { back_buffer, RHI::GPULoadOp::Clear, RHI::GPUStoreOp::Store, RHI::GPUClearValue::Color(1.0f, 0.0f, 0.0f, 1.0f) };
-            desc.color_attachment_count = 1;
-            desc.width = static_cast<u32>(size.x);
-            desc.height = static_cast<u32>(size.y);
-            graph.AddRenderPass(desc, [](RenderPassContext&) {});
-
-            Graphics_RequestBackBufferReadback();
-            assert(EndFrame());
-
-            if (!Graphics_GetLatestReadbackInfo(&read_width, &read_height, &format, &frame))
-            {
-                read_width = 0;
-                read_height = 0;
-            }
-        }
-
-        assert(read_width == width && read_height == height);
-        assert(format == static_cast<u32>(BackBufferFormat));
-
-        // The back buffer is BGRA, so red is its third byte.
-        std::vector<u8> pixels(width * height * 4);
-        assert(Graphics_CopyLatestReadback(pixels.data(), width * 4, pixels.size()));
-
-        for (u32 pixel = 0; pixel < width * height; ++pixel)
-        {
-            assert(pixels[pixel * 4 + 0] == 0);
-            assert(pixels[pixel * 4 + 1] == 0);
-            assert(pixels[pixel * 4 + 2] == 255);
-            assert(pixels[pixel * 4 + 3] == 255);
-        }
-    }
-
-    void CheckScheduledFrames()
-    {
-        Graphics_SetBackBufferExtent(16, 8);
-
-        u32 recorded = 0;
-
-        const DelegateHandle handle = OnRecordFrame.Add([&recorded](RenderGraph& graph)
-        {
-            ++recorded;
-
-            const Viewport viewport = GetViewport();
-
-            RenderPassDesc desc;
-            desc.info.name = "Clear";
-            desc.color_attachments[0] = { graph.GetBackBuffer(), RHI::GPULoadOp::Clear, RHI::GPUStoreOp::Store, RHI::GPUClearValue::Color(0.0f, 1.0f, 0.0f, 1.0f) };
-            desc.color_attachment_count = 1;
-            desc.width = static_cast<u32>(viewport.extent.x);
-            desc.height = static_cast<u32>(viewport.extent.y);
-            graph.AddRenderPass(desc, [](RenderPassContext&) {});
-        });
-
-        const u64 first_frame = RHI::GetFrameCounter();
-
-        u32 width = 0;
-        u32 height = 0;
-        u32 format = 0;
-        u64 frame = 0;
-
-        for (u32 index = 0; index < MaxFrames && frame < first_frame; ++index)
+        for (u32 index = 0; index < MaxFrames && (frame < first_frame || read_width != width || read_height != height); ++index)
         {
             Graphics_RequestBackBufferReadback();
             TickScheduler::Run(0.0f);
-            Graphics_GetLatestReadbackInfo(&width, &height, &format, &frame);
+
+            if (!Graphics_GetLatestReadbackInfo(&read_width, &read_height, &format, &frame))
+            {
+                frame = 0;
+            }
         }
 
         OnRecordFrame.Remove(handle);
 
         assert(recorded > 0);
-        assert(frame >= first_frame && width == 16 && height == 8);
+        assert(frame >= first_frame && read_width == width && read_height == height);
+        assert(format == static_cast<u32>(BackBufferFormat));
 
-        std::vector<u8> pixels(16 * 8 * 4);
-        assert(Graphics_CopyLatestReadback(pixels.data(), 16 * 4, pixels.size()));
+        // The back buffer is BGRA.
+        std::vector<u8> pixels(width * height * 4);
+        assert(Graphics_CopyLatestReadback(pixels.data(), width * 4, pixels.size()));
 
-        for (u32 pixel = 0; pixel < 16 * 8; ++pixel)
+        for (u32 pixel = 0; pixel < width * height; ++pixel)
         {
-            assert(pixels[pixel * 4 + 0] == 0);
-            assert(pixels[pixel * 4 + 1] == 255);
-            assert(pixels[pixel * 4 + 2] == 0);
+            assert(pixels[pixel * 4 + 0] == color.b);
+            assert(pixels[pixel * 4 + 1] == color.g);
+            assert(pixels[pixel * 4 + 2] == color.r);
+            assert(pixels[pixel * 4 + 3] == color.a);
         }
     }
 
@@ -133,12 +96,10 @@ namespace
         u64 latest_frame = ~0ull;
         std::vector<u8> latest;
 
-        for (u32 index = 0; index < MaxFrames && latest_frame == ~0ull; ++index)
+        const DelegateHandle handle = OnRecordFrame.Add([&](Frame& frame)
         {
-            assert(BeginFrame());
-
-            RenderGraph& graph = RenderGraph::Get();
-            const u32 value = static_cast<u32>(GetFrameCounter());
+            RenderGraph& graph = frame.graph;
+            const u32 value = static_cast<u32>(frame.number);
 
             const BufferHandle first = graph.CreateBuffer("ReadbackFirst", RHI::GPUBufferDesc::DefaultBuffer(16, RHI::GPUBufferFlag::Storage));
             const BufferHandle second = graph.CreateBuffer("ReadbackSecond", RHI::GPUBufferDesc::DefaultBuffer(16, RHI::GPUBufferFlag::Storage));
@@ -153,7 +114,7 @@ namespace
             desc.info = { "FillReadbackSources" };
             desc.buffers = uses;
 
-            graph.AddCopyPass(desc, [first, second, value](CopyPassContext& context)
+            graph.AddCopyPass(desc, [first, second, value](PassContext& context)
             {
                 context.FillBuffer(first, 0, 16, value);
                 context.FillBuffer(second, 0, 16, ~value);
@@ -163,17 +124,22 @@ namespace
             assert(readback.Request(graph, second, 12, 4));
             assert(!readback.Request(graph, second, 0, 4));
 
-            u64 frame = 0;
-            const std::span<const u8> bytes = readback.GetLatest(frame);
+            u64 latest_number = 0;
+            const std::span<const u8> bytes = readback.GetLatest(latest_number);
 
             if (!bytes.empty())
             {
-                latest_frame = frame;
+                latest_frame = latest_number;
                 latest.assign(bytes.begin(), bytes.end());
             }
+        });
 
-            assert(EndFrame());
+        for (u32 index = 0; index < MaxFrames && latest_frame == ~0ull; ++index)
+        {
+            TickScheduler::Run(0.0f);
         }
+
+        OnRecordFrame.Remove(handle);
 
         assert(latest_frame != ~0ull && latest.size() == 12);
 
@@ -190,16 +156,16 @@ namespace
     {
         constexpr u64 key = HashName("HeadlessBox");
 
-        assert(RunBlocking(CreateMesh(key, PrimitiveBuilder().BuildBox()), JobLane::Main));
+        assert(RunBlocking(Graphics::CreateMesh(key, PrimitiveBuilder().BuildBox()), JobLane::Main));
 
-        const Mesh* mesh = FindMesh(key);
+        const Mesh* mesh = Graphics::FindMesh(key);
         assert(mesh != nullptr && mesh->IsResident() && mesh->vertices.empty());
         assert(mesh->submeshes.size() == 1 && mesh->submeshes[0].index_count == 36);
         assert(mesh->material_slots.size() == 1 && mesh->material_slots[0].material == 0);
         assert(mesh->allocation.vertices.size >= 24 && mesh->allocation.indices.size >= 36);
 
-        DestroyMesh(key);
-        assert(FindMesh(key) == nullptr);
+        Graphics::DestroyMesh(key);
+        assert(Graphics::FindMesh(key) == nullptr);
     }
 }
 
@@ -215,9 +181,8 @@ int main()
     Graphics_SetBackBufferExtent(64, 32);
     Module::Register(Module::GetModule("GraphicsModule"));
 
-    CheckFrames(64, 32);
-    CheckFrames(16, 8);
-    CheckScheduledFrames();
+    CheckFrames(64, 32, { 255, 0, 0, 255 });
+    CheckFrames(16, 8, { 0, 255, 0, 255 });
     CheckBufferReadback();
     CheckRuntimeMesh();
 

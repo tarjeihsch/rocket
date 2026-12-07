@@ -6,6 +6,8 @@
 
 #include <Asset.h>
 #include <Graphics.h>
+#include <GraphicsGlobals.h>
+#include <GraphicsUtils.h>
 #include <Module.h>
 #include <TickScheduler.h>
 #include <UI.h>
@@ -90,16 +92,20 @@ namespace
     }
 
     // Clears the back buffer before the UI draws over it.
-    void ClearBackBuffer(RenderGraph& graph)
+    void ClearBackBuffer(Frame& frame)
     {
+        RenderGraph& graph = frame.graph;
+
         RenderPassDesc desc;
         desc.info = { "Clear", false };
-        desc.color_attachments[0] = { graph.GetBackBuffer(), RHI::GPULoadOp::Clear, RHI::GPUStoreOp::Store, RHI::GPUClearValue::Color(0.0f, 0.0f, 0.0f, 1.0f) };
+        desc.color_attachments[0] = { frame.back_buffer, RHI::GPULoadOp::Clear, RHI::GPUStoreOp::Store, RHI::GPUClearValue::Color(0.0f, 0.0f, 0.0f, 1.0f) };
         desc.color_attachment_count = 1;
         desc.width = Width;
         desc.height = Height;
 
-        graph.AddRenderPass(desc, [](RenderPassContext&) {});
+        graph.AddRenderPass(desc, [](PassContext&)
+        {
+        });
     }
 
     // Runs frames until a read-back of the back buffer requested from now on arrives.
@@ -112,18 +118,24 @@ namespace
             Graphics_RequestBackBufferReadback();
             TickScheduler::Run(0.0f);
 
-            TextureReadback readback;
+            u32 width = 0;
+            u32 height = 0;
+            u32 format = 0;
+            u64 frame = 0;
 
-            if (GetLatestReadback(readback) && readback.frame >= first_frame)
+            if (Graphics_GetLatestReadbackInfo(&width, &height, &format, &frame) && frame >= first_frame)
             {
-                assert(readback.width == Width && readback.height == Height && readback.format == BackBufferFormat);
+                assert(width == Width && height == Height && format == static_cast<u32>(BackBufferFormat));
+
+                std::vector<u8> pixels(static_cast<size_t>(Width) * Height * 4);
+                assert(Graphics_CopyLatestReadback(pixels.data(), Width * 4, pixels.size()));
 
                 Image image;
                 image.pixels.resize(static_cast<size_t>(Width) * Height);
 
                 for (size_t pixel = 0; pixel < image.pixels.size(); ++pixel)
                 {
-                    const u8* bgra = readback.pixels.data() + pixel * 4;
+                    const u8* bgra = pixels.data() + pixel * 4;
                     image.pixels[pixel] = { bgra[2], bgra[1], bgra[0] };
                 }
 

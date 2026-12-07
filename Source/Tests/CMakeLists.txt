@@ -34,7 +34,7 @@ if(ROCKET_ENABLE_VULKAN)
 endif()
 
 add_custom_target(Tests)
-add_dependencies(Tests RHIBackendTest RHIComputeTest RHIUserBufferTest CoreTest GraphicsTest VMTest ECSTest ECSScriptTest PlatformTest UIScriptTest AssetCompilerTest AudioTest ProjectCreationTest RenderingTest)
+add_dependencies(Tests RHIBackendTest RHIComputeTest RHIFrameAllocatorTest CoreTest GraphicsTest VMTest ECSTest ECSScriptTest PlatformTest UIScriptTest AssetCompilerTest AudioTest ProjectCreationTest RenderingTest)
 if(ROCKET_ENABLE_VULKAN)
     add_dependencies(Tests RHIHeadlessTest RenderingHeadlessTest UIHeadlessTest UIEngineScriptsTest)
 endif()

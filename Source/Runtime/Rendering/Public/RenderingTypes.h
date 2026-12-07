@@ -8,7 +8,8 @@
 
 #include <CoreTypes.h>
 #include <Graphics.h>
-#include <GraphicsTypes.h>
+#include <GraphicsUtils.h>
+#include <Graphics.h>
 #include <Hash.h>
 #include <Math/Matrix.h>
 #include <Math/Vector.h>
@@ -208,7 +209,7 @@ namespace Rendering
         TextureHandle target;
     };
 
-    struct PassContext
+    struct ViewContext
     {
         RenderGraph* graph = nullptr;
         ViewHandle view;
@@ -328,7 +329,10 @@ namespace Rendering
             count = 0;
         }
 
-        u32 GetCount() const { return count; }
+        u32 GetCount() const
+        {
+            return count;
+        }
 
     private:
         struct Slot
@@ -515,11 +519,13 @@ namespace Rendering
         BufferHandle instances;
         BufferHandle draw_records;
         BufferHandle materials;
+        BufferHandle vertex_pool;
+        BufferHandle index_pool;
 
         // Every record below it is written, or zero.
         u32 draw_record_count = 0;
 
-        BufferSlice lights;
+        ShaderBufferReference lights;
         u32 light_count = 0;
     };
 
@@ -536,11 +542,6 @@ namespace Rendering
         BufferPool<GPUInstance> instance_pool;
         BufferPool<GPUDrawRecord> draw_record_pool;
         BufferPool<GPUMaterial> material_pool;
-
-        // How much of each pool the GPU has zeroed, in items.
-        u64 zeroed_instances = 0;
-        u64 zeroed_draw_records = 0;
-        u64 zeroed_materials = 0;
 
         std::vector<u32> dirty_instances;
         std::vector<u32> pending_instances;
