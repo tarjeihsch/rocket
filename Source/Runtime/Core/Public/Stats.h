@@ -28,7 +28,6 @@
 //   DECLARE_TIMELINE_STAT(Islands, "Islands", Physics);
 //   DECLARE_MEMORY_STAT(Shapes, "Shapes", Physics);
 //   DECLARE_TABLE_STAT(Bodies, "Bodies", Physics, BodyColumns, FillBodies);
-//   DECLARE_IMAGE_ARRAY_STAT(GBuffer, "GBuffer", Rendering, GBufferImages);
 //
 //   SCOPE_CYCLE_COUNTER(Step);
 //   SET_FLOAT_STAT(Accumulator, 3.5f);
@@ -39,10 +38,6 @@
 // A table stat is a list of rows the group fills at the end of each frame, while it
 // is shown: FillBodies(StatTableWriter&) writes the cells of a row left to right, one
 // column of BodyColumns each, with Text or Number, and ends the row with EndRow.
-//
-// An image array stat names textures of the render graph, which the graphics module
-// draws into thumbnails at the end of each frame while the group is shown, for an
-// overlay to show: GBufferImages is a list of StatImage.
 //
 // A group is shared between files with DECLARE_STAT_GROUP_EXTERN. A stat is
 // private to the file that declares it. The variable of a group is declared with
@@ -83,7 +78,6 @@ enum class StatType : u8
     Timeline,
     Memory,
     Table,
-    ImageArray,
 };
 
 class StatBase
@@ -375,64 +369,6 @@ private:
     StatTableWriter writer;
 };
 
-// How a thumbnail shows the texels of its image. Color takes them as a linear color,
-// and shows red, green and blue. The others show data as it is: Signed maps -1 to 1
-// onto black to white, per channel, and Red shows red as grey. Matches
-// StatThumbnail.comp.hlsl.
-enum class StatImageView : u8
-{
-    Color,
-    Signed,
-    Red
-};
-
-struct StatImage
-{
-    const char* name;
-
-    // The name of the texture in the render graph.
-    const char* texture;
-
-    StatImageView view;
-
-    // The name of a texture whose red is 0 where nothing was drawn, as a reversed depth
-    // buffer, or none. The thumbnail shows a checkerboard there, as the image holds
-    // whatever an earlier frame left.
-    const char* mask = nullptr;
-};
-
-class StatImageArray final : public StatBase
-{
-public:
-    // The texture a thumbnail is shown with, under the key FindTexture takes, and its
-    // size. All are 0 until the graphics module has drawn it.
-    struct Thumbnail
-    {
-        u64 texture = 0;
-        u32 width = 0;
-        u32 height = 0;
-    };
-
-    StatImageArray(const char* name, StatGroup& group, std::span<const StatImage> images)
-        : StatBase(name, group, StatType::ImageArray), images(images), thumbnails(images.size())
-    {
-    }
-
-    // Forgets the thumbnails while the group is hidden, so it does not show old ones
-    // when it is turned on again.
-    void EndFrame() override;
-
-    std::span<const StatImage> GetImages() const { return images; }
-
-    // Set by the graphics module, on the thread that runs the frames.
-    const Thumbnail& GetThumbnail(u32 index) const { return thumbnails[index]; }
-    void SetThumbnail(u32 index, const Thumbnail& thumbnail) { thumbnails[index] = thumbnail; }
-
-private:
-    std::span<const StatImage> images;
-    std::vector<Thumbnail> thumbnails;
-};
-
 // Times the scope it lives in, unless its group is hidden.
 class StatCycleScope
 {
@@ -518,7 +454,6 @@ namespace Stats
     u32 GetTimelineSpans(const StatBase& stat, u32 track, float* spans, u32 capacity);
 
     const StatTable* GetTable(const StatBase& stat);
-    const StatImageArray* GetImageArray(const StatBase& stat);
 
     // Takes the groups' variables, then latches every stat. Called once per frame,
     // from the main thread, when the frame's work is done.
@@ -539,7 +474,6 @@ namespace Stats
 #define DECLARE_TIMELINE_STAT(Name, DisplayName, Group) static StatTimeline Stat_##Name(DisplayName, StatGroup_##Group)
 #define DECLARE_MEMORY_STAT(Name, DisplayName, Group) static StatMemory Stat_##Name(DisplayName, StatGroup_##Group)
 #define DECLARE_TABLE_STAT(Name, DisplayName, Group, Columns, Fill) static StatTable Stat_##Name(DisplayName, StatGroup_##Group, Columns, Fill)
-#define DECLARE_IMAGE_ARRAY_STAT(Name, DisplayName, Group, Images) static StatImageArray Stat_##Name(DisplayName, StatGroup_##Group, Images)
 
 #define SCOPE_CYCLE_COUNTER(Name) StatCycleScope STATS_CONCAT(StatScope_, __LINE__)(Stat_##Name)
 #define SCOPE_TIMELINE_COUNTER(Name, Track) StatTimelineScope STATS_CONCAT(StatScope_, __LINE__)(Stat_##Name, Track)
@@ -560,7 +494,6 @@ namespace Stats
 #define DECLARE_TIMELINE_STAT(Name, DisplayName, Group) static_assert(true)
 #define DECLARE_MEMORY_STAT(Name, DisplayName, Group) static_assert(true)
 #define DECLARE_TABLE_STAT(Name, DisplayName, Group, Columns, Fill) static_assert(true)
-#define DECLARE_IMAGE_ARRAY_STAT(Name, DisplayName, Group, Images) static_assert(true)
 
 #define SCOPE_CYCLE_COUNTER(Name) ((void)0)
 #define SCOPE_TIMELINE_COUNTER(Name, Track) ((void)0)

@@ -76,20 +76,6 @@ local TableFormats = {
     [StatColumnType.Duration] = "%.2f ms",
 }
 
--- The images of an image array, each under its name, flow to the right and wrap at the
--- viewport's edge.
-local ImageGap = 8
-local ImageLabelSize = ffi.new("UISize[2]")
-ImageLabelSize[0].sizing = Sizing.Fixed
-ImageLabelSize[1].sizing = Sizing.Fixed
-ImageLabelSize[1].value = RowHeight
-local ImageLabelHeight = ImageLabelSize + 1
-local GapSize = ffi.new("UISize[2]")
-GapSize[0].sizing = Sizing.Fixed
-GapSize[0].value = ImageGap
-GapSize[1].sizing = Sizing.Fixed
-local GapHeight = GapSize + 1
-
 -- The tracks of a timeline: the frame across the table, less room for its label.
 local TrackSize = ffi.new("UISize[2]")
 TrackSize[0].sizing = Sizing.Fixed
@@ -133,8 +119,6 @@ local Timelines = {}
 local TimelineCount = 0
 local Tables = {}
 local TableCount = 0
-local ImageArrays = {}
-local ImageArrayCount = 0
 local Headers = { "", "last", "avg", "peak", "calls" }
 
 -- Track 0 is the thread that runs the Main lane, and track N + 1 is worker N.
@@ -202,7 +186,6 @@ local function prepareRows(groups, stats, shown)
                 group = GetStatGroup(stat),
                 isTimeline = statType == StatType.Timeline,
                 isTable = statType == StatType.Table,
-                isImageArray = statType == StatType.ImageArray,
                 formats = Formats[statType],
             }
         end
@@ -213,7 +196,6 @@ local function prepareRows(groups, stats, shown)
 
     local count = 0
     local tables = 0
-    local imageArrays = 0
     local timelines = 0
     for index, group in ipairs(groups) do
         local header = GroupMetadata[index]
@@ -231,10 +213,6 @@ local function prepareRows(groups, stats, shown)
                     if entry.columns == nil then
                         entry.columns = buildTableColumns(entry.stat)
                     end
-                elseif entry.group == group and entry.isImageArray then
-                    imageArrays = imageArrays + 1
-                    ImageArrays[imageArrays] = entry
-                    entry.images = entry.images or {}
                 elseif entry.group == group and entry.isTimeline then
                     timelines = timelines + 1
                     Timelines[timelines] = entry
@@ -256,10 +234,6 @@ local function prepareRows(groups, stats, shown)
         Tables[index] = nil
     end
     TableCount = tables
-    for index = ImageArrayCount, imageArrays + 1, -1 do
-        ImageArrays[index] = nil
-    end
-    ImageArrayCount = imageArrays
     for index = TimelineCount, timelines + 1, -1 do
         Timelines[index] = nil
     end
@@ -399,96 +373,6 @@ local function drawTables(room)
     return used
 end
 
--- The height the image arrays take at a scale, apart into their text rows and the rows of
--- their images at full size. A row ends where the next image would pass the width given,
--- and an image not drawn yet is left out.
-local function measureImageArrays(scale, maxWidth)
-    local labels = 0
-    local images = 0
-    for index = 1, ImageArrayCount do
-        labels = labels + 2 * RowHeight
-
-        local x = 0
-        local rowHeight = 0
-        for _, image in ipairs(ImageArrays[index].images) do
-            if image.width > 0 then
-                local width = image.width * scale
-                if x > 0 and x + ImageGap + width > maxWidth then
-                    labels = labels + RowHeight
-                    images = images + rowHeight
-                    x = 0
-                    rowHeight = 0
-                end
-                x = x > 0 and x + ImageGap + width or width
-                rowHeight = math.max(rowHeight, image.height)
-            end
-        end
-        if x > 0 then
-            labels = labels + RowHeight
-            images = images + rowHeight
-        end
-    end
-    return labels, images
-end
-
-local function drawImageArray(entry, scale, maxWidth)
-    C.UI_SetNextSize(TextSize, TextHeight)
-    C.UI_Text("")
-    C.UI_SetNextSize(TextSize, TextHeight)
-    C.UI_Text(entry.name)
-
-    local x = 0
-    for _, image in ipairs(entry.images) do
-        if image.width > 0 then
-            local width = math.max(1, math.floor(image.width * scale))
-            local height = math.max(1, math.floor(image.height * scale))
-
-            if x > 0 and x + ImageGap + width > maxWidth then
-                EndRow()
-                x = 0
-            end
-            if x == 0 then
-                BeginRow()
-            else
-                C.UI_SetNextSize(GapSize, GapHeight)
-                BeginColumn()
-                EndColumn()
-            end
-
-            BeginColumn()
-            ImageLabelSize[0].value = width
-            C.UI_SetNextSize(ImageLabelSize, ImageLabelHeight)
-            C.UI_Text(image.name)
-            C.UI_Image(image.texture, width, height)
-            EndColumn()
-
-            x = x > 0 and x + ImageGap + width or width
-        end
-    end
-    if x > 0 then
-        EndRow()
-    end
-end
-
--- The images flow to the right across the viewport, at their own size, and all shrink
--- together when their rows do not fit in the room given.
-local function drawImageArrays(room)
-    local maxWidth = GetViewportWidth() - 2 * PanelLayout.offset.x - PanelLayout.padding.x - PanelLayout.padding.z
-    for index = 1, ImageArrayCount do
-        local entry = ImageArrays[index]
-        GetStatImages(entry.stat, entry.images)
-    end
-
-    local labels, images = measureImageArrays(1, maxWidth)
-    local scale = images > 0 and math.min(1, math.max(0, room - labels) / images) or 1
-
-    for index = 1, ImageArrayCount do
-        PushID(index)
-        drawImageArray(ImageArrays[index], scale, maxWidth)
-        PopID()
-    end
-end
-
 -- A header per timeline with the length of its frame, then a track per thread
 -- that recorded. The IDs are pushed per timeline, as every one names its tracks
 -- the same.
@@ -545,9 +429,6 @@ function Update()
     room = room - drawGroups(room)
     if TableCount > 0 then
         room = room - drawTables(room)
-    end
-    if ImageArrayCount > 0 then
-        drawImageArrays(room)
     end
     EndPanel()
 

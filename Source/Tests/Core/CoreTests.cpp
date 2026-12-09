@@ -1775,68 +1775,6 @@ static void TestTable()
     assert(s_fills == 4);
 }
 
-static constexpr StatImage TargetImages[] =
-{
-    { "Normal", "GBufferNormal", StatImageView::Signed },
-    { "AO", "Ao", StatImageView::Red, "SceneDepth" },
-};
-
-DECLARE_IMAGE_ARRAY_STAT(Targets, "Targets", Test, TargetImages);
-
-static void TestImageArray()
-{
-    assert(Stat_Targets.GetType() == StatType::ImageArray);
-    assert(Stats::GetImageArray(Stat_Targets) == &Stat_Targets);
-    assert(Stats::GetImageArray(Stat_Items) == nullptr);
-    assert(Stats::GetTable(Stat_Targets) == nullptr);
-    assert(Stat_Targets.GetImages().size() == 2);
-    assert(std::string_view(Stat_Targets.GetImages()[1].texture) == "Ao");
-    assert(Stat_Targets.GetImages()[1].view == StatImageView::Red);
-    assert(std::string_view(Stat_Targets.GetImages()[1].mask) == "SceneDepth");
-    assert(Stat_Targets.GetImages()[0].mask == nullptr);
-
-    // An image array has no values, and its calls are its images.
-    assert(Stats::GetLast(Stat_Targets) == 0.0);
-    assert(Stats::GetPeak(Stat_Targets) == 0.0);
-    assert(Stats::GetCalls(Stat_Targets) == 2);
-
-    // No thumbnail has arrived yet.
-    assert(Stat_Targets.GetThumbnail(0).texture == 0);
-    assert(Stat_Targets.GetThumbnail(0).width == 0);
-
-    // The graphics module gives a thumbnail while the group is shown, which stays from frame
-    // to frame.
-    CVar_Test.Set(true);
-    Stats::EndFrame();
-    Stat_Targets.SetThumbnail(1, { 42, 320, 180 });
-    Stats::EndFrame();
-    assert(Stat_Targets.GetThumbnail(1).texture == 42);
-    assert(Stat_Targets.GetThumbnail(1).width == 320);
-    assert(Stat_Targets.GetThumbnail(1).height == 180);
-    assert(Stat_Targets.GetThumbnail(0).texture == 0);
-
-    // The bridge reads the same, and nothing for an image that is not there or another type.
-    u32 width = 0;
-    u32 height = 0;
-    assert(Stats_GetImageCount(&Stat_Targets) == 2);
-    assert(std::string_view(Stats_GetImageName(&Stat_Targets, 0)) == "Normal");
-    assert(std::string_view(Stats_GetImageName(&Stat_Targets, 2)).empty());
-    assert(Stats_GetImageTexture(&Stat_Targets, 1) == 42);
-    Stats_GetImageSize(&Stat_Targets, 1, &width, &height);
-    assert(width == 320 && height == 180);
-    Stats_GetImageSize(&Stat_Targets, 2, &width, &height);
-    assert(width == 0 && height == 0);
-    assert(Stats_GetImageCount(&Stat_Items) == 0);
-    assert(Stats_GetImageTexture(&Stat_Items, 0) == 0);
-
-    // Turning the group off forgets the thumbnails, so it does not show old ones when it is
-    // turned on again.
-    CVar_Test.Set(false);
-    Stats::EndFrame();
-    assert(Stat_Targets.GetThumbnail(1).texture == 0);
-    assert(Stat_Targets.GetThumbnail(1).width == 0);
-}
-
 int main()
 {
     g_main_id = std::this_thread::get_id();
@@ -1884,7 +1822,6 @@ int main()
     MeasureSpeed();
 
     TestTable();
-    TestImageArray();
 
     std::printf("All core tests passed\n");
     return 0;
