@@ -1,5 +1,15 @@
+# The assets of a directory, laid out by their folders in an IDE and never built.
+function(rocket_glob_assets OUT_VARIABLE DIRECTORY)
+    file(GLOB_RECURSE ASSET_SOURCES "${DIRECTORY}/*")
+    source_group(TREE "${DIRECTORY}" FILES ${ASSET_SOURCES})
+    set_source_files_properties(${ASSET_SOURCES} PROPERTIES VS_TOOL_OVERRIDE "None")
+    set(${OUT_VARIABLE} ${ASSET_SOURCES} PARENT_SCOPE)
+endfunction()
+
+# ASSETS is the directory of the assets the calling project owns, which the cook target shows.
+# The other mounts are shown by the projects that own them.
 function(rocket_compile_assets)
-    cmake_parse_arguments(ARG "" "TARGET;PROGRAM;COMPILER;OUTPUT_DIR;CACHE_DIR;PLATFORM;SCHEMA_TARGET;SESSION_FILE" "MOUNTS" ${ARGN})
+    cmake_parse_arguments(ARG "" "TARGET;PROGRAM;COMPILER;OUTPUT_DIR;CACHE_DIR;PLATFORM;SCHEMA_TARGET;SESSION_FILE;ASSETS" "MOUNTS" ${ARGN})
 
     # The compiler target, built in the configuration being built. A project that cooks types of
     # its own passes a compiler program that links Rocket::AssetCompiler and registers them.
@@ -29,7 +39,6 @@ function(rocket_compile_assets)
         --target "${ARG_PLATFORM}"
     )
     set(COMPILER_DEPENDS ${ARG_COMPILER})
-    set(ASSET_SOURCES "")
 
     # A mount is Name=Path, and its assets are cooked under Name/.
     foreach(MOUNT IN LISTS ARG_MOUNTS)
@@ -37,10 +46,6 @@ function(rocket_compile_assets)
             message(FATAL_ERROR "${MOUNT} is not a mount of the form Name=Path")
         endif()
 
-        file(GLOB_RECURSE MOUNT_SOURCES "${CMAKE_MATCH_2}/*")
-        source_group(TREE "${CMAKE_MATCH_2}" PREFIX "${CMAKE_MATCH_1}" FILES ${MOUNT_SOURCES})
-
-        list(APPEND ASSET_SOURCES ${MOUNT_SOURCES})
         list(APPEND COMPILER_ARGUMENTS --mount "${MOUNT}")
     endforeach()
 
@@ -66,6 +71,12 @@ function(rocket_compile_assets)
         file(GENERATE OUTPUT "${ARG_SESSION_FILE}" CONTENT "${COMPILER}\n${SESSION_ARGUMENTS}\n" CONDITION $<NOT:${PACKAGE}>)
     endif()
 
+    set(ASSET_SOURCES "")
+
+    if(ARG_ASSETS)
+        rocket_glob_assets(ASSET_SOURCES "${ARG_ASSETS}")
+    endif()
+
     add_custom_target(${ARG_TARGET} ALL
         COMMAND "${COMPILER}" ${COMPILER_ARGUMENTS}
             "$<${PACKAGE}:--package$<SEMICOLON>${ARG_OUTPUT_DIR}.pak>"
@@ -80,5 +91,17 @@ function(rocket_compile_assets)
         add_dependencies(${ARG_TARGET} ${ARG_SCHEMA_TARGET})
     endif()
 
-    set_source_files_properties(${ASSET_SOURCES} PROPERTIES VS_TOOL_OVERRIDE "None")
+    if(ARG_ASSETS)
+        set_target_properties(${ARG_TARGET} PROPERTIES FOLDER "Assets")
+    endif()
+endfunction()
+
+# Shows the assets of a project that does not cook them itself, as Rocket's are cooked by the
+# projects that mount them.
+function(rocket_add_assets)
+    cmake_parse_arguments(ARG "" "TARGET;DIRECTORY" "" ${ARGN})
+
+    rocket_glob_assets(ASSET_SOURCES "${ARG_DIRECTORY}")
+    add_custom_target(${ARG_TARGET} SOURCES ${ASSET_SOURCES})
+    set_target_properties(${ARG_TARGET} PROPERTIES FOLDER "Assets")
 endfunction()

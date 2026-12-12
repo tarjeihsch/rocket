@@ -70,6 +70,8 @@ endif()
 # rocket_compile_assets(), which a game that adds Rocket calls to cook its assets, as the tests do.
 include(${CMAKE_CURRENT_SOURCE_DIR}/CMake/RocketAssetCompiler.cmake)
 
+rocket_add_assets(TARGET RocketAssets DIRECTORY ${RK_PATH_ASSETS})
+
 add_subdirectory(Source/Runtime/Core)
 add_subdirectory(Source/Runtime/Platform)
 add_subdirectory(Source/Runtime/RHI)
@@ -106,6 +108,10 @@ function(rocket_set_folders directory)
         if(NOT folder)
             file(RELATIVE_PATH folder "${RK_PATH_SOURCE}" "${directory}")
             string(REGEX REPLACE "/.*" "" folder "${folder}")
+
+            if(folder STREQUAL "..")
+                set(folder "")
+            endif()
         endif()
 
         if(folder)
