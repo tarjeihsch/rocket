@@ -4,7 +4,6 @@
 
 #include "VulkanLoader.h"
 
-
 #if defined(_WIN32)
     #include <windows.h>
 #endif
@@ -94,6 +93,7 @@ namespace RHI
     PFN_vkDestroyCommandPool vkDestroyCommandPool = nullptr;
     PFN_vkResetCommandPool vkResetCommandPool = nullptr;
     PFN_vkAllocateCommandBuffers vkAllocateCommandBuffers = nullptr;
+    PFN_vkFreeCommandBuffers vkFreeCommandBuffers = nullptr;
     PFN_vkBeginCommandBuffer vkBeginCommandBuffer = nullptr;
     PFN_vkEndCommandBuffer vkEndCommandBuffer = nullptr;
     PFN_vkCmdBeginRendering vkCmdBeginRendering = nullptr;
@@ -111,6 +111,7 @@ namespace RHI
     PFN_vkCmdBindIndexBuffer vkCmdBindIndexBuffer = nullptr;
     PFN_vkCmdFillBuffer vkCmdFillBuffer = nullptr;
     PFN_vkCmdDispatch vkCmdDispatch = nullptr;
+    PFN_vkCmdDispatchIndirect vkCmdDispatchIndirect = nullptr;
     PFN_vkCmdCopyBuffer vkCmdCopyBuffer = nullptr;
     PFN_vkCmdCopyBufferToImage vkCmdCopyBufferToImage = nullptr;
     PFN_vkCmdCopyImageToBuffer vkCmdCopyImageToBuffer = nullptr;
@@ -128,19 +129,8 @@ namespace RHI
     PFN_vkCreateSemaphore vkCreateSemaphore = nullptr;
     PFN_vkDestroySemaphore vkDestroySemaphore = nullptr;
     PFN_vkWaitSemaphores vkWaitSemaphores = nullptr;
+    PFN_vkSignalSemaphore vkSignalSemaphore = nullptr;
     PFN_vkGetSemaphoreCounterValue vkGetSemaphoreCounterValue = nullptr;
-    PFN_vkCreateFence vkCreateFence = nullptr;
-    PFN_vkDestroyFence vkDestroyFence = nullptr;
-    PFN_vkWaitForFences vkWaitForFences = nullptr;
-    PFN_vkResetFences vkResetFences = nullptr;
-    PFN_vkCreateQueryPool vkCreateQueryPool = nullptr;
-    PFN_vkResetQueryPool vkResetQueryPool = nullptr;
-    PFN_vkDestroyQueryPool vkDestroyQueryPool = nullptr;
-    PFN_vkCmdResetQueryPool vkCmdResetQueryPool = nullptr;
-    PFN_vkCmdWriteTimestamp vkCmdWriteTimestamp = nullptr;
-    PFN_vkCmdBeginQuery vkCmdBeginQuery = nullptr;
-    PFN_vkCmdEndQuery vkCmdEndQuery = nullptr;
-    PFN_vkGetQueryPoolResults vkGetQueryPoolResults = nullptr;
     PFN_vkSetDebugUtilsObjectNameEXT vkSetDebugUtilsObjectNameEXT = nullptr;
     PFN_vkCmdBeginDebugUtilsLabelEXT vkCmdBeginDebugUtilsLabelEXT = nullptr;
     PFN_vkCmdEndDebugUtilsLabelEXT vkCmdEndDebugUtilsLabelEXT = nullptr;
@@ -169,13 +159,17 @@ namespace RHI
 
     void UnloadVulkanLibrary()
     {
+        if (g_dynamic_library == nullptr)
+        {
+            return;
+        }
 #if defined(_WIN32)
         ::FreeLibrary(static_cast<HMODULE>(g_dynamic_library));
 #endif
-
 #if defined(__linux__)
         dlclose(g_dynamic_library);
 #endif
+        g_dynamic_library = nullptr;
     }
 
     void LoadVulkanGlobals()
@@ -264,6 +258,7 @@ namespace RHI
         LOAD_DEVICE(device, vkDestroyCommandPool);
         LOAD_DEVICE(device, vkResetCommandPool);
         LOAD_DEVICE(device, vkAllocateCommandBuffers);
+        LOAD_DEVICE(device, vkFreeCommandBuffers);
         LOAD_DEVICE(device, vkBeginCommandBuffer);
         LOAD_DEVICE(device, vkEndCommandBuffer);
         LOAD_DEVICE(device, vkCmdBeginRendering);
@@ -281,15 +276,16 @@ namespace RHI
         LOAD_DEVICE(device, vkCmdBindIndexBuffer);
         LOAD_DEVICE(device, vkCmdFillBuffer);
         LOAD_DEVICE(device, vkCmdDispatch);
+        LOAD_DEVICE(device, vkCmdDispatchIndirect);
         LOAD_DEVICE(device, vkCmdCopyBuffer);
         LOAD_DEVICE(device, vkCmdCopyBufferToImage);
         LOAD_DEVICE(device, vkCmdCopyImageToBuffer);
         LOAD_DEVICE(device, vkCmdCopyImage);
         LOAD_DEVICE(device, vkCmdCopyBuffer2);
         LOAD_DEVICE(device, vkCmdBlitImage2);
-        LOAD_DEVICE(device, vkCmdPipelineBarrier2);
         LOAD_DEVICE(device, vkCmdCopyBufferToImage2);
         LOAD_DEVICE(device, vkCmdCopyImageToBuffer2);
+        LOAD_DEVICE(device, vkCmdPipelineBarrier2);
         LOAD_DEVICE(device, vkCreateAccelerationStructureKHR);
         LOAD_DEVICE(device, vkDestroyAccelerationStructureKHR);
         LOAD_DEVICE(device, vkGetAccelerationStructureBuildSizesKHR);
@@ -298,21 +294,10 @@ namespace RHI
         LOAD_DEVICE(device, vkCreateSemaphore);
         LOAD_DEVICE(device, vkDestroySemaphore);
         LOAD_DEVICE(device, vkWaitSemaphores);
+        LOAD_DEVICE(device, vkSignalSemaphore);
         LOAD_DEVICE(device, vkGetSemaphoreCounterValue);
-        LOAD_DEVICE(device, vkCreateFence);
-        LOAD_DEVICE(device, vkDestroyFence);
-        LOAD_DEVICE(device, vkWaitForFences);
-        LOAD_DEVICE(device, vkResetFences);
-        LOAD_DEVICE(device, vkCreateQueryPool);
-        LOAD_DEVICE(device, vkResetQueryPool);
-        LOAD_DEVICE(device, vkDestroyQueryPool);
-        LOAD_DEVICE(device, vkCmdResetQueryPool);
-        LOAD_DEVICE(device, vkCmdWriteTimestamp);
-        LOAD_DEVICE(device, vkGetQueryPoolResults);
-        LOAD_DEVICE(device, vkCmdBeginQuery);
-        LOAD_DEVICE(device, vkCmdEndQuery);
         LOAD_DEVICE(device, vkSetDebugUtilsObjectNameEXT);
         LOAD_DEVICE(device, vkCmdBeginDebugUtilsLabelEXT);
         LOAD_DEVICE(device, vkCmdEndDebugUtilsLabelEXT);
     }
-};
+}

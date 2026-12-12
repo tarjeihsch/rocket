@@ -1,71 +1,58 @@
 #pragma once
 
 #include <cstdint>
-#include <algorithm>
-#include <numeric>
-#include <stdexcept>
 
 #ifdef _WIN32
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
     #include <wtypes.h>
 #endif
 
-#if defined(__linux__)
-    #include <cstring>
-#endif
-
-namespace RHI 
+namespace RHI
 {
-    struct GPUShaderResources;
-    struct GPUShader;
-    struct GPUTexture;
     struct GPUBuffer;
+    struct GPUTexture;
+    struct GPUShader;
     struct GPUMemoryPool;
     struct GPUAccelerationStructure;
+    struct GPUSemaphore;
+    struct GPUCommandAllocator;
+    struct GPUCommandList;
+    struct GPUSwapchain;
 
-    enum class GPUDriver
+    enum class GPUDriver : uint8_t
     {
         Unknown,
-
-        Vulkan,
+        Vulkan
     };
 
-    enum class GPUFormat
+    enum class GPUFormat : uint8_t
     {
         Unknown,
-
-        // 8-bit normalized
         RGBA8_UNORM,
         RGBA8_SRGB,
         BGRA8_UNORM,
         BGRA8_SRGB,
-
-        // 16-bit float
         R16_FLOAT,
         RG16_FLOAT,
         RGBA16_FLOAT,
-
-        // Packed float
         R11G11B10_FLOAT,
-
-        // 32-bit float
         R32_FLOAT,
         RG32_FLOAT,
         RGB32_FLOAT,
         RGBA32_FLOAT,
-
-        // 32-bit unsigned integer
         RGBA32_UINT,
         RGBA32_SINT,
         RGB32_UINT,
         RGB32_SINT,
         R32_UINT,
-
-        // Block compressed
         BC5_UNORM,
         BC7_UNORM,
         BC7_SRGB,
-
-        // Depth / Stencil
         D16_UNORM,
         D32_FLOAT,
         D24_UNORM_S8,
@@ -78,12 +65,11 @@ namespace RHI
         General,
         VertexShaderRead,
         FragmentShaderRead,
+        GraphicsShaderRead,
         ComputeShaderRead,
         ComputeShaderWrite,
         ComputeShaderReadWrite,
         IndirectArgument,
-
-        // Read as the indices of an indexed draw.
         IndexRead,
         TransferSrc,
         TransferDst,
@@ -103,25 +89,39 @@ namespace RHI
         Present
     };
 
-    enum class GPUPipelineStage
+    namespace GPUPipelineStageFlag
     {
-        Top,
-        Bottom
+        enum Bits : uint32_t
+        {
+            None                  = 0U,
+            TopOfPipe             = 1U << 0,
+            VertexShader          = 1U << 1,
+            FragmentShader        = 1U << 2,
+            ComputeShader         = 1U << 3,
+            ColorAttachmentOutput = 1U << 4,
+            Transfer              = 1U << 5,
+            AllGraphics           = 1U << 6,
+            AllCommands           = 1U << 7,
+            BottomOfPipe          = 1U << 8
+        };
+    }
+
+    using GPUPipelineStageFlags = uint32_t;
+
+    enum class GPUQueueType : uint8_t
+    {
+        None = 0,
+        Graphics,
+        Compute,
+        Transfer
     };
 
     enum class GPUHeapType
     {
-        // Invalid state
         Unknown,
-
-        // GPU-local memory (fast for GPU, not accessible by CPU)
         Default,
-
-        // CPU-write, GPU-read memory
         Upload,
-
-        // GPU-write, CPU-read memory
-        Readback,
+        Readback
     };
 
     enum class GPUTextureDimension
@@ -135,21 +135,11 @@ namespace RHI
 
     enum class GPUAdapterVendor
     {
-        Unknown     = 0x0,
-        AMD         = 0x1002,
-        NVIDIA      = 0x10DE,
-        APPLE       = 0x106B,
-        INTEL       = 0x8086,
-    };
-
-    enum class GPUBindGroupEntryType
-    {
-        Unknown,
-        UniformBuffer,
-        StorageBuffer,
-        SampledTexture,
-        StorageTexture,
-        Sampler
+        Unknown = 0x0,
+        AMD     = 0x1002,
+        NVIDIA  = 0x10DE,
+        APPLE   = 0x106B,
+        INTEL   = 0x8086
     };
 
     enum class GPUPrimitiveTopology
@@ -187,17 +177,9 @@ namespace RHI
     enum class GPUPresentMode
     {
         Unknown = 0,
-        
-        // No VSync, tears possilbe
         Immediate,
-
-        // VSync on, always supported
         FIFO,
-
-        // Adaptive VSync
         FIFOAdaptive,
-
-        // Triple buffering, low latency
         Mailbox
     };
 
@@ -210,7 +192,7 @@ namespace RHI
         Greater,
         NotEqual,
         GreaterOrEqual,
-        Always,
+        Always
     };
 
     enum class GPUBlendFactor
@@ -224,7 +206,7 @@ namespace RHI
         SrcAlpha,
         OneMinusSrcAlpha,
         DstAlpha,
-        OneMinusDstAlpha,
+        OneMinusDstAlpha
     };
 
     enum class GPUBlendOp
@@ -233,7 +215,7 @@ namespace RHI
         Subtract,
         ReverseSubtract,
         Min,
-        Max,
+        Max
     };
 
     enum class GPULoadOp
@@ -241,14 +223,14 @@ namespace RHI
         Unknown,
         Load,
         Clear,
-        DontCare,
+        DontCare
     };
 
     enum class GPUStoreOp
     {
         Unknown,
         Store,
-        DontCare,
+        DontCare
     };
 
     enum class GPUFilter
@@ -283,64 +265,47 @@ namespace RHI
     {
         enum Bits : uint32_t
         {
-            None                    = 0U,
-            Vertex                  = 1U << 0,
-            Index                   = 1U << 1,
-            Storage                 = 1U << 2,
-            Uniform                 = 1U << 3,
-            Indirect                = 1U << 4,
-            AccelerationStructure   = 1U << 5
+            None                  = 0U,
+            Vertex                = 1U << 0,
+            Index                 = 1U << 1,
+            Storage               = 1U << 2,
+            Uniform               = 1U << 3,
+            Indirect              = 1U << 4,
+            AccelerationStructure = 1U << 5
         };
-    };
+    }
 
-    typedef uint32_t GPUBufferFlags;
+    using GPUBufferFlags = uint32_t;
 
     namespace GPUTextureFlag
     {
         enum Bits : uint32_t
         {
-            None = 0U,
+            None         = 0U,
             RenderTarget = 1U << 0,
-            DepthTarget = 1U << 1,
-            SRV = 1U << 2,
-            UAV = 1U << 3,
-            TransferSrc = 1U << 4,
-            TransferDst = 1U << 5,
-
-            // Also creates a view that reads an RGBA8 or BGRA8 UNORM texture as
-            // sRGB. SetTexture binds it right after the regular view.
-            SRGBView = 1U << 6
+            DepthTarget  = 1U << 1,
+            SRV          = 1U << 2,
+            UAV          = 1U << 3,
+            TransferSrc  = 1U << 4,
+            TransferDst  = 1U << 5
         };
-    };
+    }
 
-    typedef uint32_t GPUTextureFlags;
+    using GPUTextureFlags = uint32_t;
 
     namespace GPUShaderStageFlag
     {
         enum Bits : uint32_t
         {
-            None = 0U,
-            Vertex = 1U << 0,
+            None     = 0U,
+            Vertex   = 1U << 0,
             Fragment = 1U << 1,
-            Compute = 1U << 2,
-            All = Vertex | Fragment | Compute
-        };
-    };
-
-    typedef uint32_t GPUShaderStageFlags;
-
-    namespace GPUQueueFlag
-    {
-        enum Bits : uint32_t
-        {
-            None = 0,
-            Graphics = 1U << 0,
-            Compute = 1U << 1,
-            Transfer = 1U << 2
+            Compute  = 1U << 2,
+            All      = Vertex | Fragment | Compute
         };
     }
 
-    typedef uint32_t GPUQueueFlags;
+    using GPUShaderStageFlags = uint32_t;
 
     struct GPUClearValue
     {
@@ -355,63 +320,34 @@ namespace RHI
             uint32_t stencil;
         };
 
-        union 
+        union
         {
             ColorClearValue color;
             DepthClearValue depth_stencil;
         };
 
-        static GPUClearValue Color(float P_Red = 1.0f, float P_Green = 1.0f, float P_Blue = 1.0f, float P_Alpha = 1.0f)
-        {
-            GPUClearValue Value;
-            Value.color = { P_Red, P_Green, P_Blue, P_Alpha };
-            return Value;
-        }
-
-        static GPUClearValue Depth(float P_Depth = 0.0f, uint32_t P_Stencil = 0)
-        {
-            GPUClearValue Value;
-            Value.depth_stencil = { P_Depth, P_Stencil };
-            return Value;
-        }
+        static GPUClearValue Color(float r = 0.0f, float g = 0.0f, float b = 0.0f, float a = 1.0f);
+        static GPUClearValue Depth(float depth = 0.0f, uint32_t stencil = 0);
     };
 
-    #if defined(_WIN32)
-
+#if defined(_WIN32)
     struct GPUWindowPlatform
     {
         HWND hwnd = nullptr;
     };
-
-    #elif defined(__linux__)
-
+#elif defined(__linux__)
     struct GPUWindowPlatform
     {
-        void* display;
-        uint64_t window;
+        void* display = nullptr;
+        uint64_t window = 0;
     };
-
-    #endif
-
-    struct GPUTimingQueryResult
-    {
-        double gpu_time_ms = 0;
-    };
-
-    struct GPUPipelineQueryResult
-    {
-        uint64_t vertices;
-        uint64_t primitives;
-        uint64_t vertex_invocations;
-        uint64_t fragment_invocations;
-        uint64_t compute_invocations;
-    };
+#endif
 
     struct GPUAdapter final
     {
-        char device_name[256];
+        char device_name[256] = {};
         GPUAdapterVendor vendor = GPUAdapterVendor::Unknown;
-        uint32_t device_id;
+        uint32_t device_id = 0;
 
         float timestamp_period = 0;
         uint32_t timestamp_valid_bits = 0;
@@ -442,46 +378,49 @@ namespace RHI
     };
 
     struct GPUColorAttachment
-    {        
-        GPUTexture* M_Texture;
-        GPUClearValue M_Clear_Value;
-        GPULoadOp loadOp;
-        GPUStoreOp storeOp;
+    {
+        GPUTexture* texture = nullptr;
+        GPUClearValue clear_value = {};
+        GPULoadOp load_op = GPULoadOp::Load;
+        GPUStoreOp store_op = GPUStoreOp::Store;
+        uint32_t mip = 0;
+        uint32_t layer = 0;
+
+        static GPUColorAttachment MakeColorAttachment(GPUTexture* texture, GPULoadOp load_op = GPULoadOp::Load, GPUStoreOp store_op = GPUStoreOp::Store, GPUClearValue clear_value = {}, uint32_t mip = 0, uint32_t layer = 0);
     };
 
     struct GPUDepthAttachment
     {
         GPUTexture* texture = nullptr;
-        GPUClearValue clear_value;
+        GPUClearValue clear_value = {};
         GPULoadOp load_op = GPULoadOp::Load;
-        GPUStoreOp store_op = GPUStoreOp::Unknown;
+        GPUStoreOp store_op = GPUStoreOp::Store;
+        uint32_t mip = 0;
+        uint32_t layer = 0;
+
+        static GPUDepthAttachment MakeDepthAttachment(GPUTexture* texture, GPULoadOp load_op = GPULoadOp::Load, GPUStoreOp store_op = GPUStoreOp::Store, GPUClearValue clear_value = {}, uint32_t mip = 0, uint32_t layer = 0);
     };
 
     struct GPURenderPass
     {
         const GPUColorAttachment* color_attachments[8] = {};
         uint32_t color_attachment_count = 0;
-
         const GPUDepthAttachment* depth_attachment = nullptr;
-
         uint32_t render_width = 0;
         uint32_t render_height = 0;
+
+        static GPURenderPass MakeRenderPass(const GPUColorAttachment* color, uint32_t width, uint32_t height, const GPUDepthAttachment* depth = nullptr);
     };
 
-    // A barrier whose src_queue and dst_queue differ hands the resource from one
-    // queue to the other. The same barrier is recorded on both: the source queue
-    // releases the resource, and the destination queue acquires it once a fence
-    // has ordered the two. On a GPU where both are one queue, such as one without
-    // a transfer queue of its own, the release is the whole handover and the
-    // acquire records nothing. None leaves the resource on the queue the barrier
-    // is recorded on.
     struct GPUBufferBarrier
     {
         GPUBuffer* buffer = nullptr;
         GPUAccessType src_access = GPUAccessType::Undefined;
         GPUAccessType dst_access = GPUAccessType::Undefined;
-        GPUQueueFlags src_queue = GPUQueueFlag::None;
-        GPUQueueFlags dst_queue = GPUQueueFlag::None;
+        GPUQueueType src_queue = GPUQueueType::None;
+        GPUQueueType dst_queue = GPUQueueType::None;
+
+        static GPUBufferBarrier MakeBufferBarrier(GPUBuffer* buffer, GPUAccessType src_access, GPUAccessType dst_access, GPUQueueType src_queue = GPUQueueType::None, GPUQueueType dst_queue = GPUQueueType::None);
     };
 
     struct GPUTextureBarrier
@@ -489,33 +428,45 @@ namespace RHI
         GPUTexture* texture = nullptr;
         GPUTextureLayout old_layout = GPUTextureLayout::Undefined;
         GPUTextureLayout new_layout = GPUTextureLayout::Undefined;
-        GPUQueueFlags src_queue = GPUQueueFlag::None;
-        GPUQueueFlags dst_queue = GPUQueueFlag::None;
+        GPUQueueType src_queue = GPUQueueType::None;
+        GPUQueueType dst_queue = GPUQueueType::None;
+        uint32_t base_mip = 0;
+        uint32_t mip_count = 0;
+        uint32_t base_layer = 0;
+        uint32_t layer_count = 0;
+
+        static GPUTextureBarrier MakeTextureBarrier(GPUTexture* texture, GPUTextureLayout old_layout, GPUTextureLayout new_layout, GPUQueueType src_queue = GPUQueueType::None, GPUQueueType dst_queue = GPUQueueType::None, uint32_t base_mip = 0, uint32_t mip_count = 0, uint32_t base_layer = 0, uint32_t layer_count = 0);
     };
 
-    // Memory that resources are created in together, apart from the memory the
-    // other resources share. A block pool places its resources in blocks it takes
-    // as the ones it has fill, and gives a resource too large for a block memory
-    // of its own. A dedicated pool gives every resource memory of exactly its size.
+    struct GPUSemaphoreSubmit
+    {
+        GPUSemaphore* semaphore = nullptr;
+        uint64_t value = 0;
+        GPUPipelineStageFlags stage = GPUPipelineStageFlag::AllCommands;
+
+        static GPUSemaphoreSubmit MakeSemaphoreSubmit(GPUSemaphore* semaphore, uint64_t value, GPUPipelineStageFlags stage = GPUPipelineStageFlag::AllCommands);
+    };
+
+    struct GPUSubmitInfo
+    {
+        GPUCommandList* const* command_lists = nullptr;
+        uint32_t command_list_count = 0;
+        const GPUSemaphoreSubmit* waits = nullptr;
+        uint32_t wait_count = 0;
+        const GPUSemaphoreSubmit* signals = nullptr;
+        uint32_t signal_count = 0;
+        GPUSwapchain* swapchain = nullptr;
+
+        static GPUSubmitInfo MakeSubmitInfo(GPUCommandList* const* command_lists, uint32_t command_list_count, const GPUSemaphoreSubmit* waits = nullptr, uint32_t wait_count = 0, const GPUSemaphoreSubmit* signals = nullptr, uint32_t signal_count = 0, GPUSwapchain* swapchain = nullptr);
+    };
+
     struct GPUMemoryPoolDesc
     {
         GPUHeapType heap_type = GPUHeapType::Unknown;
         bool dedicated = false;
 
-        static GPUMemoryPoolDesc Blocks(GPUHeapType heap_type)
-        {
-            GPUMemoryPoolDesc desc;
-            desc.heap_type = heap_type;
-            return desc;
-        }
-
-        static GPUMemoryPoolDesc Dedicated(GPUHeapType heap_type)
-        {
-            GPUMemoryPoolDesc desc;
-            desc.heap_type = heap_type;
-            desc.dedicated = true;
-            return desc;
-        }
+        static GPUMemoryPoolDesc Blocks(GPUHeapType heap_type);
+        static GPUMemoryPoolDesc Dedicated(GPUHeapType heap_type);
     };
 
     struct GPUBufferDesc
@@ -523,62 +474,16 @@ namespace RHI
         uint64_t size = 0;
         GPUHeapType heap_type = GPUHeapType::Unknown;
         GPUBufferFlags flags = GPUBufferFlag::None;
-
-        // The pool the buffer is created in, which has the buffer's heap type, or
-        // none for the memory the other resources share.
         GPUMemoryPool* pool = nullptr;
 
-        static GPUBufferDesc DefaultBuffer(uint64_t size, GPUBufferFlags flags = GPUBufferFlag::None)
-        {
-            GPUBufferDesc desc;
-            desc.size = size;
-            desc.heap_type = GPUHeapType::Default;
-            desc.flags = flags;
-            return desc;
-        }
-
-        static GPUBufferDesc UploadBuffer(uint64_t size, GPUBufferFlags flags = GPUBufferFlag::None)
-        {
-            GPUBufferDesc desc;
-            desc.size = size;
-            desc.heap_type = GPUHeapType::Upload;
-            desc.flags = flags;
-            return desc;
-        }
-
-        static GPUBufferDesc ReadbackBuffer(uint64_t size, GPUBufferFlags flags = GPUBufferFlag::None)
-        {
-            GPUBufferDesc desc;
-            desc.size = size;
-            desc.heap_type = GPUHeapType::Readback;
-            desc.flags = flags;
-            return desc;
-        }
-
-        static GPUBufferDesc VertexBuffer(uint64_t size)
-        {
-            return DefaultBuffer(size, GPUBufferFlag::Vertex);
-        }
-
-        static GPUBufferDesc IndexBuffer(uint64_t size)
-        {
-            return DefaultBuffer(size, GPUBufferFlag::Index);
-        }
-
-        static GPUBufferDesc StorageBuffer(uint64_t size)
-        {
-            return UploadBuffer(size, GPUBufferFlag::Storage);
-        }
-
-        static GPUBufferDesc UniformBuffer(uint64_t size)
-        {
-            return UploadBuffer(size, GPUBufferFlag::Uniform);
-        }
-
-        static GPUBufferDesc IndirectBuffer(uint64_t size)
-        {
-            return DefaultBuffer(size, GPUBufferFlag::Indirect | GPUBufferFlag::Storage);
-        }
+        static GPUBufferDesc DefaultBuffer(uint64_t size, GPUBufferFlags flags = GPUBufferFlag::None);
+        static GPUBufferDesc UploadBuffer(uint64_t size, GPUBufferFlags flags = GPUBufferFlag::None);
+        static GPUBufferDesc ReadbackBuffer(uint64_t size, GPUBufferFlags flags = GPUBufferFlag::None);
+        static GPUBufferDesc VertexBuffer(uint64_t size);
+        static GPUBufferDesc IndexBuffer(uint64_t size);
+        static GPUBufferDesc StorageBuffer(uint64_t size);
+        static GPUBufferDesc UniformBuffer(uint64_t size);
+        static GPUBufferDesc IndirectBuffer(uint64_t size);
     };
 
     enum class GPUAccelerationStructureType
@@ -587,7 +492,6 @@ namespace RHI
         TopLevel
     };
 
-    // One geometry of a bottom level structure, whose triangles are indexed by u32.
     struct GPUAccelerationStructureTriangles
     {
         GPUBuffer* vertex_buffer = nullptr;
@@ -601,8 +505,6 @@ namespace RHI
         uint32_t index_count = 0;
     };
 
-    // An instance of a bottom level structure in a top level one. The transform is
-    // row-major, and the custom index has 24 bits.
     struct GPUAccelerationStructureInstance
     {
         float transform[3][4] = {};
@@ -610,12 +512,7 @@ namespace RHI
         const GPUAccelerationStructure* blas = nullptr;
     };
 
-    // The size of an instance in the form IRHI::WriteAccelerationStructureInstance
-    // writes it, which is the same in every API.
     constexpr uint32_t ACCELERATION_STRUCTURE_INSTANCE_SIZE = 64;
-
-    // The alignment of the address of scratch memory, which is the most any device
-    // asks for.
     constexpr uint32_t ACCELERATION_STRUCTURE_SCRATCH_ALIGNMENT = 256;
 
     struct GPUAccelerationStructureSizes
@@ -624,8 +521,6 @@ namespace RHI
         uint64_t scratch_size = 0;
     };
 
-    // Source layout of a mip/layer in a transfer buffer. Compressed textures
-    // count rows of blocks. size includes all depth slices and row padding.
     struct GPUTextureCopyFootprint
     {
         uint64_t size = 0;
@@ -641,92 +536,22 @@ namespace RHI
         GPUFormat format = GPUFormat::Unknown;
         GPUTextureFlags flags = GPUTextureFlag::None;
         GPUTextureDimension dimension = GPUTextureDimension::Unknown;
-
         const GPUClearValue* clear_value = nullptr;
-
         uint32_t width = 1;
         uint32_t height = 1;
         uint32_t depth = 1;
         uint32_t mip_level_count = 1;
         uint32_t layer_count = 1;
         uint32_t sample_count = 1;
-
-        // The pool the texture is created in, which has the Default heap type, or
-        // none for the memory the other resources share.
         GPUMemoryPool* pool = nullptr;
 
-        static GPUTextureDesc Texture1D(GPUFormat format, uint32_t width, GPUTextureFlags flags = GPUTextureFlag::SRV, uint32_t mip_level_count = 1)
-        {
-            GPUTextureDesc desc;
-            desc.format = format;
-            desc.flags = flags;
-            desc.dimension = GPUTextureDimension::Texture1D;
-            desc.width = width;
-            desc.mip_level_count = mip_level_count;
-            return desc;
-        }
-
-        static GPUTextureDesc Texture2D(GPUFormat format, uint32_t width, uint32_t height, GPUTextureFlags flags = GPUTextureFlag::SRV, uint32_t mip_level_count = 1, uint32_t sample_count = 1)
-        {
-            GPUTextureDesc desc;
-            desc.format = format;
-            desc.flags = flags;
-            desc.dimension = GPUTextureDimension::Texture2D;
-            desc.width = width;
-            desc.height = height;
-            desc.mip_level_count = mip_level_count;
-            desc.sample_count = sample_count;
-            return desc;
-        }
-
-        static GPUTextureDesc Texture3D(GPUFormat format, uint32_t width, uint32_t height, uint32_t depth, GPUTextureFlags flags = GPUTextureFlag::SRV, uint32_t mip_level_count = 1)
-        {
-            GPUTextureDesc desc;
-            desc.format = format;
-            desc.flags = flags;
-            desc.dimension = GPUTextureDimension::Texture3D;
-            desc.width = width;
-            desc.height = height;
-            desc.depth = depth;
-            desc.mip_level_count = mip_level_count;
-            return desc;
-        }
-
-        static GPUTextureDesc TextureCube(GPUFormat format, uint32_t size, GPUTextureFlags flags = GPUTextureFlag::SRV, uint32_t mip_level_count = 1)
-        {
-            GPUTextureDesc desc;
-            desc.format = format;
-            desc.flags = flags;
-            desc.dimension = GPUTextureDimension::TextureCube;
-            desc.width = size;
-            desc.height = size;
-            desc.layer_count = 6;
-            desc.mip_level_count = mip_level_count;
-            return desc;
-        }
-
-        static GPUTextureDesc Texture2DArray(GPUFormat format, uint32_t width, uint32_t height, uint32_t layer_count, GPUTextureFlags flags = GPUTextureFlag::SRV, uint32_t mip_level_count = 1)
-        {
-            GPUTextureDesc desc;
-            desc.format = format;
-            desc.flags = flags;
-            desc.dimension = GPUTextureDimension::Texture2D;
-            desc.width = width;
-            desc.height = height;
-            desc.layer_count = layer_count;
-            desc.mip_level_count = mip_level_count;
-            return desc;
-        }
-
-        static GPUTextureDesc RenderTarget(GPUFormat format, uint32_t width, uint32_t height, uint32_t sample_count = 1)
-        {
-            return Texture2D(format, width, height, GPUTextureFlag::RenderTarget | GPUTextureFlag::SRV | GPUTextureFlag::TransferSrc | GPUTextureFlag::TransferDst, 1, sample_count);
-        }
-
-        static GPUTextureDesc DepthTarget(GPUFormat format, uint32_t width, uint32_t height, uint32_t sample_count = 1)
-        {
-            return Texture2D(format, width, height, GPUTextureFlag::DepthTarget | GPUTextureFlag::SRV | GPUTextureFlag::TransferSrc | GPUTextureFlag::TransferDst, 1, sample_count);
-        }
+        static GPUTextureDesc Texture1D(GPUFormat format, uint32_t width, GPUTextureFlags flags = GPUTextureFlag::SRV, uint32_t mip_level_count = 1);
+        static GPUTextureDesc Texture2D(GPUFormat format, uint32_t width, uint32_t height, GPUTextureFlags flags = GPUTextureFlag::SRV, uint32_t mip_level_count = 1, uint32_t sample_count = 1);
+        static GPUTextureDesc Texture3D(GPUFormat format, uint32_t width, uint32_t height, uint32_t depth, GPUTextureFlags flags = GPUTextureFlag::SRV, uint32_t mip_level_count = 1);
+        static GPUTextureDesc TextureCube(GPUFormat format, uint32_t size, GPUTextureFlags flags = GPUTextureFlag::SRV, uint32_t mip_level_count = 1);
+        static GPUTextureDesc Texture2DArray(GPUFormat format, uint32_t width, uint32_t height, uint32_t layer_count, GPUTextureFlags flags = GPUTextureFlag::SRV, uint32_t mip_level_count = 1);
+        static GPUTextureDesc RenderTarget(GPUFormat format, uint32_t width, uint32_t height, uint32_t sample_count = 1);
+        static GPUTextureDesc DepthTarget(GPUFormat format, uint32_t width, uint32_t height, uint32_t sample_count = 1);
     };
 
     struct GPUSamplerDesc
@@ -751,64 +576,25 @@ namespace RHI
         uint8_t anisotropyEnable : 1 = false;
         uint8_t compareEnable : 1 = false;
 
-        static GPUSamplerDesc PointClamp()
-        {
-            GPUSamplerDesc samplerDesc;
-            memset(&samplerDesc, 0, sizeof(GPUSamplerDesc));
-            samplerDesc.minFilter = GPUFilter::Nearest;
-            samplerDesc.magFilter = GPUFilter::Nearest;
-            samplerDesc.mipFilter = GPUFilter::Nearest;
-            samplerDesc.addressU  = GPUSamplerAddressMode::ClampToEdge;
-            samplerDesc.addressV  = GPUSamplerAddressMode::ClampToEdge;
-            samplerDesc.addressW  = GPUSamplerAddressMode::ClampToEdge;
-            return samplerDesc;
-        }
-
-        static GPUSamplerDesc LinearClamp()
-        {
-            GPUSamplerDesc samplerDesc;
-            memset(&samplerDesc, 0, sizeof(GPUSamplerDesc));
-            samplerDesc.minFilter = GPUFilter::Linear;
-            samplerDesc.magFilter = GPUFilter::Linear;
-            samplerDesc.mipFilter = GPUFilter::Linear;
-            samplerDesc.addressU  = GPUSamplerAddressMode::ClampToEdge;
-            samplerDesc.addressV  = GPUSamplerAddressMode::ClampToEdge;
-            samplerDesc.addressW  = GPUSamplerAddressMode::ClampToEdge;
-            return samplerDesc;
-        }
-
-        static GPUSamplerDesc LinearRepeat()
-        {
-            GPUSamplerDesc samplerDesc;
-            memset(&samplerDesc, 0, sizeof(GPUSamplerDesc));
-            samplerDesc.minFilter = GPUFilter::Linear;
-            samplerDesc.magFilter = GPUFilter::Linear;
-            samplerDesc.mipFilter = GPUFilter::Linear;
-            return samplerDesc;
-        }
-
-        static GPUSamplerDesc LinearClampMin()
-        {
-            GPUSamplerDesc samplerDesc = LinearClamp();
-            samplerDesc.maxLod = 16.0f;
-            samplerDesc.reductionMode = GPUSamplerReductionMode::Min;
-            return samplerDesc;
-        }
+        static GPUSamplerDesc PointClamp();
+        static GPUSamplerDesc LinearClamp();
+        static GPUSamplerDesc LinearRepeat();
+        static GPUSamplerDesc LinearClampMin();
     };
 
     struct GPUGraphicsPipelineDesc
     {
         const GPUShader* vertex_shader = nullptr;
         const GPUShader* fragment_shader = nullptr;
-        
-        GPUPrimitiveTopology topology = GPUPrimitiveTopology::Unknown;
+
+        GPUPrimitiveTopology topology = GPUPrimitiveTopology::TriangleList;
         GPUCullMode cull_mode = GPUCullMode::Back;
         GPUFrontFace front_face = GPUFrontFace::CounterClockwise;
         GPUPolygonMode polygon_mode = GPUPolygonMode::Fill;
 
         GPUFormat color_formats[8] = {};
         uint32_t color_format_count = 0;
-        
+
         GPUFormat depth_format = GPUFormat::Unknown;
         GPUCompareOp depth_compare_op = GPUCompareOp::Less;
 
@@ -823,23 +609,28 @@ namespace RHI
         uint8_t depth_test_enable : 1 = false;
         uint8_t depth_write_enable : 1 = false;
         uint8_t blend_enable : 1 = false;
+
+        static GPUGraphicsPipelineDesc MakeGraphicsPipelineDesc(const GPUShader* vertex_shader, const GPUShader* fragment_shader, GPUFormat color_format, GPUFormat depth_format = GPUFormat::Unknown);
     };
 
     struct GPUComputePipelineDesc
     {
-        const GPUShader* computeShader = nullptr;
+        const GPUShader* compute_shader = nullptr;
+
+        static GPUComputePipelineDesc MakeComputePipelineDesc(const GPUShader* compute_shader);
     };
 
     struct GPUSwapchainDesc
     {
         GPUWindowPlatform window_platform;
-
         uint32_t backbuffer_width = 0;
         uint32_t backbuffer_height = 0;
         GPUFormat backbuffer_format = GPUFormat::Unknown;
+        uint32_t backbuffer_count = 3;
+        uint32_t max_frames_in_flight = 3;
+        GPUPresentMode present_mode = GPUPresentMode::FIFO;
 
-        uint32_t backbuffer_count = 0;
-        GPUPresentMode present_mode = GPUPresentMode::Unknown;
+        static GPUSwapchainDesc MakeSwapchainDesc(uint32_t width, uint32_t height, GPUFormat format, uint32_t backbuffer_count = 3, GPUPresentMode present_mode = GPUPresentMode::FIFO, GPUWindowPlatform window_platform = {});
     };
 
     struct GPUShaderDesc
@@ -847,80 +638,11 @@ namespace RHI
         const void* bytecode = nullptr;
         uint64_t bytecode_size = 0;
         GPUShaderStageFlag::Bits stage_flag = GPUShaderStageFlag::None;
+
+        static GPUShaderDesc MakeShaderDesc(const void* bytecode, uint64_t bytecode_size, GPUShaderStageFlag::Bits stage_flag);
     };
 
-    struct GPUCommandListDesc
-    {
-        GPUQueueFlags queue_flags;
-    };
-
-    constexpr uint32_t GetFormatBytesPerPixel(GPUFormat format)
-    {
-        switch (format)
-        {
-            case GPUFormat::D16_UNORM:          return 2;
-            case GPUFormat::R16_FLOAT:          return 2;
-            case GPUFormat::RGBA8_UNORM:        return 4;
-            case GPUFormat::RGBA8_SRGB:         return 4;
-            case GPUFormat::BGRA8_UNORM:        return 4;
-            case GPUFormat::BGRA8_SRGB:         return 4;
-            case GPUFormat::RG16_FLOAT:         return 4;
-            case GPUFormat::R11G11B10_FLOAT:    return 4;
-            case GPUFormat::R32_FLOAT:          return 4;
-            case GPUFormat::R32_UINT:           return 4;
-            case GPUFormat::D32_FLOAT:          return 4;
-            case GPUFormat::D24_UNORM_S8:       return 4;
-            case GPUFormat::D32_FLOAT_S8:       return 5;
-            case GPUFormat::RG32_FLOAT:         return 8;
-            case GPUFormat::RGBA16_FLOAT:       return 8;
-            case GPUFormat::RGB32_FLOAT:        return 12;
-            case GPUFormat::RGB32_UINT:         return 12;
-            case GPUFormat::RGB32_SINT:         return 12;
-            case GPUFormat::RGBA32_FLOAT:       return 16;
-            case GPUFormat::RGBA32_UINT:        return 16;
-            case GPUFormat::RGBA32_SINT:        return 16;
-            default:                            return 0;
-        }
-    }
-
-    inline GPUTextureCopyFootprint GetTightlyPackedTextureCopyFootprint(const GPUTextureDesc& desc, uint32_t mip, uint32_t layer)
-    {
-        if (!desc.width || !desc.height || !desc.depth || mip >= desc.mip_level_count || mip >= 32 ||
-            layer >= desc.layer_count || desc.sample_count != 1 ||
-            desc.format == GPUFormat::D16_UNORM || desc.format == GPUFormat::D32_FLOAT ||
-            desc.format == GPUFormat::D24_UNORM_S8 || desc.format == GPUFormat::D32_FLOAT_S8)
-        {
-            throw std::invalid_argument("Invalid texture subresource for a copy footprint");
-        }
-        const bool compressed = desc.format == GPUFormat::BC5_UNORM ||
-            desc.format == GPUFormat::BC7_UNORM || desc.format == GPUFormat::BC7_SRGB;
-        const uint32_t block_size = compressed ? 16 : GetFormatBytesPerPixel(desc.format);
-        if (!block_size)
-        {
-            throw std::invalid_argument("Texture copy format is required");
-        }
-        const uint32_t width = std::max<uint32_t>(1u, desc.width >> mip);
-        const uint32_t height = std::max<uint32_t>(1u, desc.height >> mip);
-        GPUTextureCopyFootprint footprint;
-        footprint.row_size = compressed ? static_cast<uint64_t>((width + 3) / 4) * 16 :
-            static_cast<uint64_t>(width) * GetFormatBytesPerPixel(desc.format);
-        footprint.row_pitch = footprint.row_size;
-        footprint.row_count = compressed ? (height + 3) / 4 : height;
-        footprint.slice_pitch = footprint.row_pitch * footprint.row_count;
-        footprint.size = footprint.slice_pitch * std::max<uint32_t>(1u, desc.depth >> mip);
-        footprint.offset_alignment = std::lcm(4u, block_size);
-        return footprint;
-    }
-
-    inline const char* LexToString(GPUAdapterVendor adapter_vendor)
-    {
-        switch (adapter_vendor)
-        {
-            case GPUAdapterVendor::AMD:         return "AMD";
-            case GPUAdapterVendor::APPLE:       return "Apple";
-            case GPUAdapterVendor::NVIDIA:      return "Nvidia";
-            case GPUAdapterVendor::INTEL:       return "Intel";
-            default:                            return "Unknown vendor";
-        }
-    }
+    uint32_t GetFormatBytesPerPixel(GPUFormat format);
+    GPUTextureCopyFootprint GetTightlyPackedTextureCopyFootprint(const GPUTextureDesc& desc, uint32_t mip, uint32_t layer);
+    const char* LexToString(GPUAdapterVendor adapter_vendor);
 }

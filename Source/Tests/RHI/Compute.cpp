@@ -21,7 +21,6 @@ namespace
     constexpr uint32_t SubmissionCount = 8;
     constexpr uint32_t BufferSize = 512;
 
-    // Matches PushConstants in Compute.hlsl.
     struct PushConstants
     {
         uint64_t inputs[2] = {};
@@ -52,22 +51,23 @@ namespace
             throw std::runtime_error("Could not open compute shader");
         }
         const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-        RHI::GPUShaderDesc shader_desc;
-        shader_desc.bytecode = bytes.data();
-        shader_desc.bytecode_size = bytes.size();
-        shader_desc.stage_flag = RHI::GPUShaderStageFlag::Compute;
+        const RHI::GPUShaderDesc shader_desc = RHI::GPUShaderDesc::MakeShaderDesc(bytes.data(), bytes.size(), RHI::GPUShaderStageFlag::Compute);
         std::unique_ptr<RHI::GPUShader> shader(RHI::GetRHI()->CreateShader(shader_desc));
-        return std::unique_ptr<RHI::GPUComputePipeline>(RHI::GetRHI()->CreateComputePipeline({ shader.get() }));
+        return std::unique_ptr<RHI::GPUComputePipeline>(RHI::GetRHI()->CreateComputePipeline(RHI::GPUComputePipelineDesc::MakeComputePipelineDesc(shader.get())));
     }
 
     void Run(const char* write_path, const char* read_path)
     {
-        auto* rhi = RHI::GetRHI();
-        // Vulkan's shared geometry buffers name the graphics and transfer families.
-        const auto processing_queue = RHI::GPUQueueFlag::Graphics;
-        std::unique_ptr<RHI::GPUCommandList> transfer(rhi->CreateCommandList({ RHI::GPUQueueFlag::Transfer }));
-        std::unique_ptr<RHI::GPUCommandList> commands(rhi->CreateCommandList({ processing_queue }));
-        std::unique_ptr<RHI::GPUFence> fence(rhi->CreateFence());
+        RHI::IRHI* rhi = RHI::GetRHI();
+        const RHI::GPUQueueType processing_queue_type = RHI::GPUQueueType::Graphics;
+        RHI::GPUQueue* transfer_queue = rhi->GetQueue(RHI::GPUQueueType::Transfer);
+        RHI::GPUQueue* processing_queue = rhi->GetQueue(processing_queue_type);
+
+        std::unique_ptr<RHI::GPUCommandAllocator> transfer_alloc(rhi->CreateCommandAllocator(RHI::GPUQueueType::Transfer));
+        std::unique_ptr<RHI::GPUCommandList> transfer(rhi->CreateCommandList(transfer_alloc.get()));
+        std::unique_ptr<RHI::GPUCommandAllocator> cmd_alloc(rhi->CreateCommandAllocator(processing_queue_type));
+        std::unique_ptr<RHI::GPUCommandList> commands(rhi->CreateCommandList(cmd_alloc.get()));
+        std::unique_ptr<RHI::GPUSemaphore> semaphore(rhi->CreateSemaphore(0));
         std::unique_ptr<RHI::GPUBuffer> upload(rhi->CreateBuffer(RHI::GPUBufferDesc::UploadBuffer(8192)));
         std::unique_ptr<RHI::GPUBuffer> readback(rhi->CreateBuffer(RHI::GPUBufferDesc::ReadbackBuffer(BufferSize * SubmissionCount)));
 
@@ -84,10 +84,12 @@ namespace
         }
         std::unique_ptr<RHI::GPUBuffer> parameters(rhi->CreateBuffer(storage_desc));
 
-        auto texture_desc = RHI::GPUTextureDesc::Texture2D(RHI::GPUFormat::RGBA8_UNORM, Width, Height,
-            RHI::GPUTextureFlag::SRV | RHI::GPUTextureFlag::SRGBView | RHI::GPUTextureFlag::TransferDst, 2);
-        const auto mip0 = rhi->GetTextureCopyFootprint(texture_desc, 0, 0);
-        const auto mip1 = rhi->GetTextureCopyFootprint(texture_desc, 1, 0);
+        const auto unorm_desc = RHI::GPUTextureDesc::Texture2D(RHI::GPUFormat::RGBA8_UNORM, Width, Height,
+            RHI::GPUTextureFlag::SRV | RHI::GPUTextureFlag::TransferDst, 2);
+        const auto srgb_desc = RHI::GPUTextureDesc::Texture2D(RHI::GPUFormat::RGBA8_SRGB, Width, Height,
+            RHI::GPUTextureFlag::SRV | RHI::GPUTextureFlag::TransferDst, 2);
+        const auto mip0 = rhi->GetTextureCopyFootprint(unorm_desc, 0, 0);
+        const auto mip1 = rhi->GetTextureCopyFootprint(unorm_desc, 1, 0);
         const uint64_t mip0_offset = Align(2048, mip0.offset_alignment);
         const uint64_t mip1_offset = Align(mip0_offset + mip0.size, mip1.offset_alignment);
         const uint64_t zero_offset = Align(mip1_offset + mip1.size, 512);
@@ -95,7 +97,8 @@ namespace
         assert(mip0.row_size == Width * 4 && mip0.row_count == Height);
         assert(mip1.row_size == (Width >> 1) * 4 && mip1.row_count == 1);
 
-        std::unique_ptr<RHI::GPUTexture> texture(rhi->CreateTexture(texture_desc));
+        std::unique_ptr<RHI::GPUTexture> texture_unorm(rhi->CreateTexture(unorm_desc));
+        std::unique_ptr<RHI::GPUTexture> texture_srgb(rhi->CreateTexture(srgb_desc));
         const auto target_desc = RHI::GPUTextureDesc::Texture2D(RHI::GPUFormat::R32_UINT, Width, Height,
             RHI::GPUTextureFlag::SRV | RHI::GPUTextureFlag::UAV);
         std::unique_ptr<RHI::GPUTexture> target(rhi->CreateTexture(target_desc));
@@ -127,27 +130,37 @@ namespace
         upload->Unlock();
 
         std::array<RHI::GPUBufferBarrier, 4> handovers;
+        std::array<RHI::GPUTextureBarrier, 2> texture_handovers;
+        transfer_alloc->Reset();
         transfer->Begin();
         for (uint32_t index = 0; index < 4; ++index)
         {
             auto* buffer = index < 3 ? inputs[index].get() : parameters.get();
-            transfer->Barrier({ buffer, RHI::GPUAccessType::Undefined, RHI::GPUAccessType::TransferDst });
+            transfer->Barrier(RHI::GPUBufferBarrier::MakeBufferBarrier(buffer, RHI::GPUAccessType::Undefined, RHI::GPUAccessType::TransferDst));
             transfer->CopyBufferToBuffer(upload.get(), buffer, BufferSize, index * BufferSize, 0);
-            handovers[index] = { buffer, RHI::GPUAccessType::TransferDst, RHI::GPUAccessType::ComputeShaderRead,
-                RHI::GPUQueueFlag::Transfer, processing_queue };
+            handovers[index] = RHI::GPUBufferBarrier::MakeBufferBarrier(buffer, RHI::GPUAccessType::TransferDst, RHI::GPUAccessType::ComputeShaderRead,
+                RHI::GPUQueueType::Transfer, processing_queue_type);
             transfer->Barrier(handovers[index]);
         }
-        transfer->Barrier({ texture.get(), RHI::GPUTextureLayout::Undefined, RHI::GPUTextureLayout::TransferDst });
-        transfer->CopyBufferToTexture(upload.get(), mip0_offset, texture.get(), Width, Height, 0, 0);
-        transfer->CopyBufferToTexture(upload.get(), mip1_offset, texture.get(), Width >> 1, Height >> 1, 1, 0);
-        const RHI::GPUTextureBarrier texture_handover = { texture.get(), RHI::GPUTextureLayout::TransferDst,
-            RHI::GPUTextureLayout::ShaderReadOnly, RHI::GPUQueueFlag::Transfer, processing_queue };
-        transfer->Barrier(texture_handover);
-        transfer->End();
-        rhi->Submit(transfer.get(), fence.get(), 1);
-        rhi->Wait(processing_queue, fence.get(), 1);
 
-        rhi->SetTexture(0, texture.get());
+        RHI::GPUTexture* src_textures[2] = { texture_unorm.get(), texture_srgb.get() };
+        for (uint32_t t = 0; t < 2; ++t)
+        {
+            transfer->Barrier(RHI::GPUTextureBarrier::MakeTextureBarrier(src_textures[t], RHI::GPUTextureLayout::Undefined, RHI::GPUTextureLayout::TransferDst));
+            transfer->CopyBufferToTexture(upload.get(), mip0_offset, src_textures[t], Width, Height, 0, 0);
+            transfer->CopyBufferToTexture(upload.get(), mip1_offset, src_textures[t], Width >> 1, Height >> 1, 1, 0);
+            texture_handovers[t] = RHI::GPUTextureBarrier::MakeTextureBarrier(src_textures[t], RHI::GPUTextureLayout::TransferDst,
+                RHI::GPUTextureLayout::ShaderReadOnly, RHI::GPUQueueType::Transfer, processing_queue_type);
+            transfer->Barrier(texture_handovers[t]);
+        }
+        transfer->End();
+
+        RHI::GPUCommandList* transfer_list = transfer.get();
+        const RHI::GPUSemaphoreSubmit transfer_signal = RHI::GPUSemaphoreSubmit::MakeSemaphoreSubmit(semaphore.get(), 1);
+        transfer_queue->Submit(RHI::GPUSubmitInfo::MakeSubmitInfo(&transfer_list, 1, nullptr, 0, &transfer_signal, 1));
+
+        rhi->SetTexture(0, texture_unorm.get());
+        rhi->SetTexture(1, texture_srgb.get());
         rhi->SetTexture(2, target.get());
         rhi->SetRWTexture(RHI::RW_TEXTURE_COUNT - 1, target.get(), 0);
         rhi->SetSampler(RHI::SAMPLER_COUNT - 1, sampler.get());
@@ -158,17 +171,21 @@ namespace
             auto* output = outputs[phase].get();
             for (uint32_t submission = 0; submission < SubmissionCount; ++submission)
             {
+                cmd_alloc->Reset();
                 commands->Begin();
                 if (phase == 0 && submission == 0)
                 {
-                    commands->Barrier(handovers.data(), static_cast<uint32_t>(handovers.size()), &texture_handover, 1);
+                    commands->Barrier(handovers.data(), static_cast<uint32_t>(handovers.size()),
+                        texture_handovers.data(), static_cast<uint32_t>(texture_handovers.size()));
                 }
-                commands->Barrier({ output, submission == 0 ? RHI::GPUAccessType::Undefined : RHI::GPUAccessType::TransferSrc,
-                    RHI::GPUAccessType::TransferDst });
+                commands->Barrier(RHI::GPUBufferBarrier::MakeBufferBarrier(output,
+                    submission == 0 ? RHI::GPUAccessType::Undefined : RHI::GPUAccessType::TransferSrc,
+                    RHI::GPUAccessType::TransferDst));
                 commands->CopyBufferToBuffer(upload.get(), output, BufferSize, zero_offset, 0);
-                commands->Barrier({ output, RHI::GPUAccessType::TransferDst, RHI::GPUAccessType::ComputeShaderReadWrite });
-                commands->Barrier({ target.get(), phase == 0 && submission == 0 ? RHI::GPUTextureLayout::Undefined :
-                    RHI::GPUTextureLayout::ShaderReadOnly, RHI::GPUTextureLayout::General });
+                commands->Barrier(RHI::GPUBufferBarrier::MakeBufferBarrier(output, RHI::GPUAccessType::TransferDst, RHI::GPUAccessType::ComputeShaderReadWrite));
+                commands->Barrier(RHI::GPUTextureBarrier::MakeTextureBarrier(target.get(),
+                    phase == 0 && submission == 0 ? RHI::GPUTextureLayout::Undefined : RHI::GPUTextureLayout::ShaderReadOnly,
+                    RHI::GPUTextureLayout::General));
 
                 PushConstants constants;
                 constants.inputs[0] = inputs[0]->GetVirtualAddress();
@@ -178,8 +195,8 @@ namespace
                 commands->SetComputePipeline(write_pipeline.get());
                 commands->SetPushConstants(&constants, sizeof(constants));
                 commands->Dispatch(3, 1, 1);
-                commands->Barrier({ output, RHI::GPUAccessType::General, RHI::GPUAccessType::General });
-                commands->Barrier({ target.get(), RHI::GPUTextureLayout::General, RHI::GPUTextureLayout::General });
+                commands->Barrier(RHI::GPUBufferBarrier::MakeBufferBarrier(output, RHI::GPUAccessType::General, RHI::GPUAccessType::General));
+                commands->Barrier(RHI::GPUTextureBarrier::MakeTextureBarrier(target.get(), RHI::GPUTextureLayout::General, RHI::GPUTextureLayout::General));
 
                 constants.texture_index = 1;
                 constants.output_offset = 128;
@@ -187,8 +204,8 @@ namespace
                 constants.mip = 1;
                 commands->SetPushConstants(&constants, sizeof(constants));
                 commands->Dispatch(3, 1, 1);
-                commands->Barrier({ output, RHI::GPUAccessType::ComputeShaderReadWrite, RHI::GPUAccessType::ComputeShaderReadWrite });
-                commands->Barrier({ target.get(), RHI::GPUTextureLayout::General, RHI::GPUTextureLayout::ShaderReadOnly });
+                commands->Barrier(RHI::GPUBufferBarrier::MakeBufferBarrier(output, RHI::GPUAccessType::ComputeShaderReadWrite, RHI::GPUAccessType::ComputeShaderReadWrite));
+                commands->Barrier(RHI::GPUTextureBarrier::MakeTextureBarrier(target.get(), RHI::GPUTextureLayout::General, RHI::GPUTextureLayout::ShaderReadOnly));
 
                 constants.texture_index = 2;
                 constants.output_offset = 256;
@@ -196,15 +213,21 @@ namespace
                 commands->SetComputePipeline(read_pipeline.get());
                 commands->SetPushConstants(&constants, sizeof(constants));
                 commands->Dispatch(3, 1, 1);
-                commands->Barrier({ output, RHI::GPUAccessType::ComputeShaderReadWrite, RHI::GPUAccessType::TransferSrc });
+                commands->Barrier(RHI::GPUBufferBarrier::MakeBufferBarrier(output, RHI::GPUAccessType::ComputeShaderReadWrite, RHI::GPUAccessType::TransferSrc));
                 commands->CopyBufferToBuffer(output, readback.get(), BufferSize, 0, submission * BufferSize);
                 commands->End();
-                rhi->Submit(commands.get(), fence.get(), ++value);
-                // The caller retires its current frame slot before Begin. This headless test
-                // keeps frame zero.
-                fence->Wait(value);
+
+                RHI::GPUCommandList* cmd_list = commands.get();
+                const RHI::GPUSemaphoreSubmit wait_transfer = RHI::GPUSemaphoreSubmit::MakeSemaphoreSubmit(semaphore.get(), 1);
+                const RHI::GPUSemaphoreSubmit signal_next = RHI::GPUSemaphoreSubmit::MakeSemaphoreSubmit(semaphore.get(), ++value);
+                const bool need_transfer_wait = (phase == 0 && submission == 0);
+                processing_queue->Submit(RHI::GPUSubmitInfo::MakeSubmitInfo(
+                    &cmd_list, 1,
+                    need_transfer_wait ? &wait_transfer : nullptr, need_transfer_wait ? 1u : 0u,
+                    &signal_next, 1));
+                assert(semaphore->Wait(value));
             }
-            fence->Wait(value);
+
             const auto* results = static_cast<const uint32_t*>(readback->Lock());
             for (uint32_t submission = 0; submission < SubmissionCount; ++submission)
             {
@@ -220,6 +243,7 @@ namespace
             }
             readback->Unlock();
         }
+
         rhi->WaitIdle();
     }
 }

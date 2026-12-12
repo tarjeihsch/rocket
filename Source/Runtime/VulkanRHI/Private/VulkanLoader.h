@@ -85,6 +85,7 @@ namespace RHI
     extern PFN_vkDestroyCommandPool vkDestroyCommandPool;
     extern PFN_vkResetCommandPool vkResetCommandPool;
     extern PFN_vkAllocateCommandBuffers vkAllocateCommandBuffers;
+    extern PFN_vkFreeCommandBuffers vkFreeCommandBuffers;
     extern PFN_vkBeginCommandBuffer vkBeginCommandBuffer;
     extern PFN_vkEndCommandBuffer vkEndCommandBuffer;
     extern PFN_vkCmdBeginRendering vkCmdBeginRendering;
@@ -102,6 +103,7 @@ namespace RHI
     extern PFN_vkCmdBindIndexBuffer vkCmdBindIndexBuffer;
     extern PFN_vkCmdFillBuffer vkCmdFillBuffer;
     extern PFN_vkCmdDispatch vkCmdDispatch;
+    extern PFN_vkCmdDispatchIndirect vkCmdDispatchIndirect;
     extern PFN_vkCmdCopyBuffer vkCmdCopyBuffer;
     extern PFN_vkCmdCopyBufferToImage vkCmdCopyBufferToImage;
     extern PFN_vkCmdCopyImageToBuffer vkCmdCopyImageToBuffer;
@@ -119,19 +121,8 @@ namespace RHI
     extern PFN_vkCreateSemaphore vkCreateSemaphore;
     extern PFN_vkDestroySemaphore vkDestroySemaphore;
     extern PFN_vkWaitSemaphores vkWaitSemaphores;
+    extern PFN_vkSignalSemaphore vkSignalSemaphore;
     extern PFN_vkGetSemaphoreCounterValue vkGetSemaphoreCounterValue;
-    extern PFN_vkCreateFence vkCreateFence;
-    extern PFN_vkDestroyFence vkDestroyFence;
-    extern PFN_vkWaitForFences vkWaitForFences;
-    extern PFN_vkResetFences vkResetFences;
-    extern PFN_vkCreateQueryPool vkCreateQueryPool;
-    extern PFN_vkResetQueryPool vkResetQueryPool;
-    extern PFN_vkDestroyQueryPool vkDestroyQueryPool;
-    extern PFN_vkCmdResetQueryPool vkCmdResetQueryPool;
-    extern PFN_vkCmdWriteTimestamp vkCmdWriteTimestamp;
-    extern PFN_vkCmdBeginQuery vkCmdBeginQuery;
-    extern PFN_vkCmdEndQuery vkCmdEndQuery;
-    extern PFN_vkGetQueryPoolResults vkGetQueryPoolResults;
     extern PFN_vkSetDebugUtilsObjectNameEXT vkSetDebugUtilsObjectNameEXT;
     extern PFN_vkCmdBeginDebugUtilsLabelEXT vkCmdBeginDebugUtilsLabelEXT;
     extern PFN_vkCmdEndDebugUtilsLabelEXT vkCmdEndDebugUtilsLabelEXT;

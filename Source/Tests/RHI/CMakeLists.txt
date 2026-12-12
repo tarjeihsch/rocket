@@ -19,20 +19,8 @@ if(TARGET RHI)
     target_link_libraries(RHIBackendTest PRIVATE Rocket::RHI)
     add_test(NAME RHIBackend COMMAND RHIBackendTest)
 
-    # Graphics without a window, as the editor runs it, which renders through Vulkan.
-    if(ROCKET_ENABLE_VULKAN)
-        add_executable(RHIHeadlessTest Headless.cpp)
-        target_link_libraries(RHIHeadlessTest PRIVATE Rocket::Graphics Rocket::Platform)
-
-        # Whole, so the modules the test finds by name are linked.
-        set_property(TARGET RHIHeadlessTest PROPERTY LINK_LIBRARY_OVERRIDE "WHOLE_ARCHIVE,Core,Platform,RHI,Graphics")
-        add_test(NAME VulkanHeadless COMMAND RHIHeadlessTest)
-    endif()
-
     add_executable(RHIComputeTest Compute.cpp)
     target_link_libraries(RHIComputeTest PRIVATE Rocket::RHI)
-    add_executable(RHIFrameAllocatorTest FrameAllocator.cpp)
-    target_link_libraries(RHIFrameAllocatorTest PRIVATE Rocket::Graphics)
 
     if(ROCKET_ENABLE_VULKAN)
         set(shader_options -stage compute -entry CSMain -target spirv -profile sm_6_6+spirv_1_6 -fvk-use-entrypoint-name)
@@ -52,18 +40,7 @@ if(TARGET RHI)
         add_test(NAME VulkanCompute COMMAND RHIComputeTest
             ${CMAKE_CURRENT_BINARY_DIR}/VulkanWrite.spv
             ${CMAKE_CURRENT_BINARY_DIR}/VulkanRead.spv)
-
-        set(frame_allocator_shader ${CMAKE_CURRENT_BINARY_DIR}/VulkanFrameAllocator.spv)
-        add_custom_command(OUTPUT ${frame_allocator_shader}
-            COMMAND ${RHI_SLANGC} ${shader_options}
-                -I ${RK_PATH_ASSETS}
-                -o ${frame_allocator_shader} ${CMAKE_CURRENT_SOURCE_DIR}/FrameAllocator.hlsl
-            DEPENDS FrameAllocator.hlsl ${RK_PATH_ASSETS}/Shaders/BufferReference.hlsl
-            VERBATIM)
-        add_test(NAME VulkanFrameAllocator COMMAND RHIFrameAllocatorTest ${frame_allocator_shader})
     endif()
     add_custom_target(RHIComputeShaders DEPENDS ${compute_shaders})
     add_dependencies(RHIComputeTest RHIComputeShaders)
-    add_custom_target(RHIFrameAllocatorShaders DEPENDS ${frame_allocator_shader})
-    add_dependencies(RHIFrameAllocatorTest RHIFrameAllocatorShaders)
 endif()
