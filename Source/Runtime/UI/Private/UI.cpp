@@ -14,7 +14,6 @@
 
 #include <Asset.h>
 #include <Graphics.h>
-#include <GraphicsGlobals.h>
 #include <GraphicsUtils.h>
 #include <Hash.h>
 #include <Input/Input.hpp>
@@ -26,6 +25,29 @@
 
 #include "UIGlobals.h"
 #include "UIUtils.h"
+
+// The quads of a batch, from its first, and one over the extent of the target in pixels.
+BEGIN_SHADER(UIShader)
+    SHADER_VERTEX("Rocket/Shaders/UI/UI.vert.shader")
+    SHADER_FRAGMENT("Rocket/Shaders/UI/UI.frag.shader")
+    SHADER_BLEND(Alpha)
+    BEGIN_SHADER_PARAMETERS()
+        SHADER_ARRAY(UIQuadData, quads)
+        SHADER_VALUE(Vector2, inverse_extent)
+    END_SHADER_PARAMETERS()
+END_SHADER(UIShader)
+
+static Vector2i GetScreenExtent()
+{
+    if (!Module::IsRegistered("GraphicsModule"))
+    {
+        return Vector2i(0, 0);
+    }
+
+    Graphics::Device device;
+    const Graphics::Image backbuffer = device.Backbuffer();
+    return Vector2i(static_cast<i32>(backbuffer.width), static_cast<i32>(backbuffer.height));
+}
 
 // The buttons whose press belongs to the context it began over.
 static constexpr Button MouseButtons[] = { Button::Left, Button::Middle, Button::Right };
@@ -1199,7 +1221,7 @@ static void TickUIEndFrame(float delta_time)
         return a->layer < b->layer;
     });
 
-    const Vector2i extent = Graphics::GetBackBufferExtent();
+    const Vector2i extent = GetScreenExtent();
     const UIRect screen = { Vector2(0.0f, 0.0f), Vector2(static_cast<float>(extent.x), static_cast<float>(extent.y)) };
 
     context.draw_order.clear();
@@ -1365,12 +1387,12 @@ UI_API float UI_BeginScrollView(const char* id, float height)
 
 UI_API float UI_GetViewportWidth()
 {
-    return static_cast<float>(Graphics::GetBackBufferExtent().x);
+    return static_cast<float>(GetScreenExtent().x);
 }
 
 UI_API float UI_GetViewportHeight()
 {
-    return static_cast<float>(Graphics::GetBackBufferExtent().y);
+    return static_cast<float>(GetScreenExtent().y);
 }
 
 UI_API float UI_MeasureText(const char* text)
@@ -1597,25 +1619,6 @@ UI_API void UI_PopID()
 }
 }
 
-static constexpr u64 UIVertexShaderKey = HashName("Rocket/Shaders/UI/UI.vert.shader");
-static constexpr u64 UIFragmentShaderKey = HashName("Rocket/Shaders/UI/UI.frag.shader");
-
-static constexpr u64 UIShaderKeys[] = { UIVertexShaderKey, UIFragmentShaderKey };
-static bool s_shaders_requested[std::size(UIShaderKeys)] = {};
-
-static void RequestUIShaders()
-{
-    for (size_t index = 0; index < std::size(UIShaderKeys); ++index)
-    {
-        if (!s_shaders_requested[index] && AssetManager::Get().Exists(UIShaderKeys[index]))
-        {
-            AssetManager::Get().Pin(UIShaderKeys[index]);
-            AssetManager::Get().LoadInBackground(UIShaderKeys[index]);
-            s_shaders_requested[index] = true;
-        }
-    }
-}
-
 static Vector4i ClampScissor(const Vector4i& scissor, const Vector2i& extent)
 {
     const i32 left = std::clamp(scissor.x, 0, extent.x);
@@ -1626,24 +1629,12 @@ static Vector4i ClampScissor(const Vector4i& scissor, const Vector2i& extent)
     return Vector4i(left, top, right - left, bottom - top);
 }
 
-// Lets go of the UI shaders, before the asset manager shuts down.
-static void ReleaseUIShaders()
+static void TickUIRender(float)
 {
-    for (size_t index = 0; index < std::size(UIShaderKeys); ++index)
+    if (!Module::IsRegistered("GraphicsModule"))
     {
-        if (s_shaders_requested[index])
-        {
-            AssetManager::Get().Unpin(UIShaderKeys[index]);
-            s_shaders_requested[index] = false;
-        }
+        return;
     }
-}
-
-// Draws the screen UI of the last layout over the back buffer, in a pass after those the
-// earlier listeners of OnRecordFrame added.
-static void RecordUI(Frame& frame)
-{
-    RequestUIShaders();
 
     const UIContext& context = g_ui_context;
 
@@ -1652,23 +1643,6 @@ static void RecordUI(Frame& frame)
         return;
     }
 
-    GraphicsPipelineKey key;
-    key.vertex_shader = UIVertexShaderKey;
-    key.fragment_shader = UIFragmentShaderKey;
-    key.cull = RHI::GPUCullMode::None;
-    key.blend = BlendMode::Alpha;
-    key.depth_test = false;
-    key.depth_write = false;
-    key.color_formats[0] = BackBufferFormat;
-
-    const GraphicsPipelineHandle pipeline = Graphics::GetGraphicsPipeline(key);
-
-    if (!pipeline.IsValid())
-    {
-        return;
-    }
-
-    // The quads of the world roots follow those of the batches, which are all the screen draws.
     const UIDrawBatch& last = context.batches.back();
     const u32 quad_count = last.first_quad + last.quad_count;
 
@@ -1677,23 +1651,29 @@ static void RecordUI(Frame& frame)
         return;
     }
 
-    const ShaderBufferReference quads = frame.upload.Upload(std::span<const UIQuadData>(context.quads.data(), quad_count));
+    Graphics::Device device;
+    const Graphics::Image backbuffer = device.Backbuffer();
 
-    const Vector2i extent = frame.extent;
-    const ShaderBufferReference inverse_extent = PackReference(
-        std::bit_cast<u32>(1.0f / static_cast<float>(extent.x)),
-        std::bit_cast<u32>(1.0f / static_cast<float>(extent.y)));
-
-    RenderPassDesc desc;
-    desc.info = { "UI", false };
-    desc.color_attachments[0] = { frame.back_buffer, RHI::GPULoadOp::Load, RHI::GPUStoreOp::Store };
-    desc.color_attachment_count = 1;
-    desc.width = static_cast<u32>(extent.x);
-    desc.height = static_cast<u32>(extent.y);
-
-    frame.graph.AddRenderPass(desc, [pipeline, quads, inverse_extent, extent, batches = context.batches](PassContext& pass)
+    const Graphics::Array<UIQuadData> quads = Graphics::Malloc<UIQuadData>(device, quad_count, Graphics::MemoryUsage::Frame);
+    if (!quads.IsValid())
     {
-        for (const UIDrawBatch& batch : batches)
+        return;
+    }
+    std::copy_n(context.quads.data(), quad_count, quads.host);
+
+    const Vector2i extent(static_cast<i32>(backbuffer.width), static_cast<i32>(backbuffer.height));
+    const Graphics::ColorAttachment target = { backbuffer, Graphics::LoadOp::Load };
+
+    Graphics::RasterPassDesc pass_desc;
+    pass_desc.color_attachments = { &target, 1 };
+
+    Graphics::CommandList list = device.CreateCommandList();
+    list.AddRasterPass("UI", pass_desc, [&](Graphics::RasterPass& pass)
+    {
+        UIShader::Parameters parameters;
+        parameters.inverse_extent = Vector2(1.0f / static_cast<float>(extent.x), 1.0f / static_cast<float>(extent.y));
+
+        for (const UIDrawBatch& batch : context.batches)
         {
             const Vector4i scissor = ClampScissor(batch.scissor, extent);
 
@@ -1702,15 +1682,14 @@ static void RecordUI(Frame& frame)
                 continue;
             }
 
-            DrawCommand command;
-            command.pipeline = pipeline;
-            command.vertex_count = 6;
-            command.instance_count = batch.quad_count;
-            command.scissor = scissor;
+            parameters.quads = { quads, batch.first_quad };
 
-            pass.Draw(command, { quads.Offset(batch.first_quad * sizeof(UIQuadData)), inverse_extent });
+            pass.SetScissor(scissor.x, scissor.y, static_cast<u32>(scissor.z), static_cast<u32>(scissor.w));
+            pass.Draw<UIShader>(parameters, 6, batch.quad_count);
         }
     });
+
+    device.Submit({ &list, 1 });
 }
 
 // The scripts of the console and the stats overlay, which every game runs.
@@ -1752,22 +1731,18 @@ public:
         TickScheduler::Register(TickScheduler::Stage::PreSimulation, 15, "UINewFrame", TickUINewFrame);
         TickScheduler::Register(TickScheduler::Stage::PostSimulation, 10, "UIEndFrame", TickUIEndFrame);
 
-        record_ui = OnRecordFrame.Add(RecordUI);
+        TickScheduler::Register(TickScheduler::Stage::Render, -10, "UIRender", TickUIRender);
 
         RunEngineScripts();
     }
 
     void Shutdown() override
     {
-        OnRecordFrame.Remove(record_ui);
-        ReleaseUIShaders();
+        TickScheduler::Unregister("UIRender");
 
         TickScheduler::Unregister("UIEndFrame");
         TickScheduler::Unregister("UINewFrame");
     }
-
-private:
-    DelegateHandle record_ui;
 };
 
 DECLARE_MODULE(UIModule);

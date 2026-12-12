@@ -6,7 +6,7 @@
 
 #include <Asset.h>
 #include <Graphics.h>
-#include <GraphicsGlobals.h>
+#include <GraphicsModule.h>
 #include <GraphicsUtils.h>
 #include <Module.h>
 #include <TickScheduler.h>
@@ -17,8 +17,6 @@ namespace
 {
     constexpr u32 Width = 128;
     constexpr u32 Height = 128;
-
-    // Room for the shaders and the font to load and a read-back to come back.
     constexpr u32 MaxFrames = 600;
 
     struct Pixel
@@ -28,7 +26,7 @@ namespace
         u8 b = 0;
     };
 
-    struct Image
+    struct ReadbackFrame
     {
         std::vector<Pixel> pixels;
 
@@ -38,7 +36,6 @@ namespace
         }
     };
 
-    // An opaque fill, its sRGB encoding on the back buffer, and an empty one.
     constexpr float Half = 0.5f;
     constexpr u8 HalfEncoded = 188;
     const Vector4 Transparent(0.0f, 0.0f, 0.0f, 0.0f);
@@ -63,7 +60,6 @@ namespace
         return layout;
     }
 
-    // A red panel, a clipping panel with a green child twice its size, and a line of text.
     void DeclareUI(float)
     {
         g_ui_theme.window_color = Vector4(Half, 0.0f, 0.0f, 1.0f);
@@ -91,69 +87,57 @@ namespace
         UI::EndPanel();
     }
 
-    // Clears the back buffer before the UI draws over it.
-    void ClearBackBuffer(Frame& frame)
+    Graphics::Array<u8> g_readback;
+
+    // Before the UI draws.
+    void ClearBackBuffer(float)
     {
-        RenderGraph& graph = frame.graph;
+        Graphics::Device device;
+        const Graphics::ColorAttachment target = { device.Backbuffer(), Graphics::LoadOp::Clear };
 
-        RenderPassDesc desc;
-        desc.info = { "Clear", false };
-        desc.color_attachments[0] = { frame.back_buffer, RHI::GPULoadOp::Clear, RHI::GPUStoreOp::Store, RHI::GPUClearValue::Color(0.0f, 0.0f, 0.0f, 1.0f) };
-        desc.color_attachment_count = 1;
-        desc.width = Width;
-        desc.height = Height;
+        Graphics::RasterPassDesc desc;
+        desc.color_attachments = { &target, 1 };
 
-        graph.AddRenderPass(desc, [](PassContext&)
+        Graphics::CommandList list = device.CreateCommandList();
+        list.AddRasterPass("Clear", desc, [](Graphics::RasterPass&)
         {
         });
+        device.Submit({ &list, 1 });
     }
 
-    // Runs frames until a read-back of the back buffer requested from now on arrives.
-    Image ReadBack()
+    // After the UI draws, before the frame is presented.
+    void CopyBackBuffer(float)
     {
-        const u64 first_frame = RHI::GetFrameCounter();
+        Graphics::Device device;
 
-        for (u32 index = 0; index < MaxFrames; ++index)
-        {
-            Graphics_RequestBackBufferReadback();
-            TickScheduler::Run(0.0f);
-
-            u32 width = 0;
-            u32 height = 0;
-            u32 format = 0;
-            u64 frame = 0;
-
-            if (Graphics_GetLatestReadbackInfo(&width, &height, &format, &frame) && frame >= first_frame)
-            {
-                assert(width == Width && height == Height && format == static_cast<u32>(BackBufferFormat));
-
-                std::vector<u8> pixels(static_cast<size_t>(Width) * Height * 4);
-                assert(Graphics_CopyLatestReadback(pixels.data(), Width * 4, pixels.size()));
-
-                Image image;
-                image.pixels.resize(static_cast<size_t>(Width) * Height);
-
-                for (size_t pixel = 0; pixel < image.pixels.size(); ++pixel)
-                {
-                    const u8* bgra = pixels.data() + pixel * 4;
-                    image.pixels[pixel] = { bgra[2], bgra[1], bgra[0] };
-                }
-
-                return image;
-            }
-        }
-
-        assert(false && "The read-back never arrived");
-        return {};
+        Graphics::CommandList list = device.CreateCommandList();
+        list.Copy(device.Backbuffer(), g_readback);
+        device.Submit({ &list, 1 });
     }
 
-    // Frames until the UI has drawn the fill, which waits for its shaders to load.
-    Image ReadDrawnUI()
+    ReadbackFrame ReadBack()
+    {
+        TickScheduler::Run(0.0f);
+        Graphics::Device device;
+        device.WaitIdle();
+
+        const u8* pixels = g_readback.host;
+
+        ReadbackFrame image;
+        image.pixels.resize(static_cast<size_t>(Width) * Height);
+        for (size_t pixel = 0; pixel < image.pixels.size(); ++pixel)
+        {
+            const u8* bgra = pixels + pixel * 4;
+            image.pixels[pixel] = { bgra[2], bgra[1], bgra[0] };
+        }
+        return image;
+    }
+
+    ReadbackFrame ReadDrawnUI()
     {
         for (u32 attempt = 0; attempt < MaxFrames; ++attempt)
         {
-            const Image image = ReadBack();
-
+            const ReadbackFrame image = ReadBack();
             if (!IsBlack(image.At(28, 28)))
             {
                 return image;
@@ -164,7 +148,7 @@ namespace
         return {};
     }
 
-    bool HasText(const Image& image)
+    bool HasText(const ReadbackFrame& image)
     {
         for (u32 y = 72; y < 120; ++y)
         {
@@ -176,13 +160,10 @@ namespace
                 }
             }
         }
-
         return false;
     }
 }
 
-// Starts the modules a game starts, without a window, and reads back what the UI draws over a
-// back buffer an earlier listener clears, with the shaders and fonts cooked beside the test.
 int main()
 {
     Module::Register(Module::GetModule("CoreModule"));
@@ -194,7 +175,10 @@ int main()
     Module::Register(Module::GetModule("AssetModule"));
     AssetManager::Get().MountCooked(false);
 
-    const DelegateHandle clear = OnRecordFrame.Add(ClearBackBuffer);
+    Graphics::Device device;
+    g_readback = Graphics::Malloc<u8>(device, static_cast<u64>(Width) * Height * 4, Graphics::MemoryUsage::HostReadback, "UIReadback");
+    TickScheduler::Register(TickScheduler::Stage::Render, -20, "UIHeadlessClear", ClearBackBuffer);
+    TickScheduler::Register(TickScheduler::Stage::Render, -5, "UIHeadlessCopy", CopyBackBuffer);
     Module::Register(Module::GetModule("UIModule"));
 
     const u64 font = AssetManager::Get().FindId("Rocket/Fonts/Roboto-Regular.font");
@@ -205,19 +189,16 @@ int main()
 
     TickScheduler::Register(TickScheduler::Stage::Simulation, 0, "UIHeadlessDeclare", DeclareUI);
 
-    Image image = ReadDrawnUI();
+    ReadbackFrame image = ReadDrawnUI();
 
-    // The fill, and black outside every panel.
     const Pixel fill = image.At(28, 28);
     assert(IsNear(fill.r, HalfEncoded) && fill.g == 0 && fill.b == 0);
     assert(IsBlack(image.At(4, 4)) && IsBlack(image.At(56, 28)) && IsBlack(image.At(124, 124)));
 
-    // The child inside its parent, and black where the parent's scissor cuts it.
     const Pixel child = image.At(76, 20);
     assert(child.r == 0 && IsNear(child.g, HalfEncoded) && child.b == 0);
     assert(IsBlack(image.At(100, 20)) && IsBlack(image.At(76, 44)));
 
-    // The text draws once its font atlas is on the GPU.
     for (u32 attempt = 0; attempt < MaxFrames && !HasText(image); ++attempt)
     {
         image = ReadBack();
@@ -229,7 +210,9 @@ int main()
     AssetManager::Get().Unpin(font);
 
     Module::Unregister(Module::GetModule("UIModule"));
-    OnRecordFrame.Remove(clear);
+    TickScheduler::Unregister("UIHeadlessCopy");
+    TickScheduler::Unregister("UIHeadlessClear");
+    Graphics::Free(device, g_readback);
 
     Module::Unregister(Module::GetModule("AssetModule"));
     Module::Unregister(Module::GetModule("GraphicsModule"));

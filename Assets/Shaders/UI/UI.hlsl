@@ -9,7 +9,7 @@ static const uint UI_QUAD_IMAGE = 1;
 static const uint UI_QUAD_TEXT = 2;
 
 // Mirrors UIQuadData in UITypes.h.
-struct UIQuad
+struct UIQuadData
 {
     // x, y, width and height in pixels from the top left of the screen.
     float4 rect;
@@ -34,14 +34,17 @@ struct UIQuad
     uint padding;
 };
 
-// The quads of a batch, from its first, and one over the extent of the target in pixels.
-struct UIPush
+// Mirrors the parameters of UIShader in UI.cpp.
+struct UIParameters
 {
-    UIQuad* quads;
+    // The quads of a batch, from its first.
+    UIQuadData* quads;
+
+    // One over the extent of the target in pixels.
     float2 inverse_extent;
 };
 
-[[vk::push_constant]] UIPush push;
+[[vk::push_constant]] UIParameters parameters;
 
 Texture2D<float4> g_textures[] : register(t0);
 SamplerState g_samplers[] : register(s0);

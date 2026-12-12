@@ -1,5 +1,6 @@
 #include "UIUtils.h"
 
+#include <Asset.h>
 #include <Graphics.h>
 #include <GraphicsUtils.h>
 #include <Math/MathUtils.h>
@@ -50,8 +51,8 @@ void AddRectQuad(std::vector<UIQuadData>& quads, const Vector4& rect, const UINo
 
 void AddImageQuad(std::vector<UIQuadData>& quads, const Vector4& rect, const UINode& node)
 {
-    const Texture2D* texture = Graphics::FindTexture(node.image_id);
-    if (texture == nullptr)
+    const AssetRef<Bitmap> bitmap = AssetManager::Get().Get<Bitmap>({ node.image_id });
+    if (!bitmap.IsValid() || !bitmap->image.IsValid())
     {
         return;
     }
@@ -60,8 +61,7 @@ void AddImageQuad(std::vector<UIQuadData>& quads, const Vector4& rect, const UIN
     quad.rect = rect;
     quad.uv_rect = Vector4(0.0f, 0.0f, 1.0f, 1.0f);
     quad.color = node.image_tint;
-    // A UI image is color art, so it is read through the sRGB view that follows its slot.
-    quad.texture = { texture->texture_index + 1, texture->sampler_index };
+    quad.texture = bitmap->image.GetReference();
     quad.kind = UIQuadKind::Image;
 
     quads.push_back(quad);
@@ -75,8 +75,8 @@ void AddTextQuads(std::vector<UIQuadData>& quads, const Vector2& position, const
         return;
     }
 
-    const Texture2D* atlas = Graphics::FindTexture(font->atlas);
-    if (atlas == nullptr)
+    const AssetRef<Bitmap> atlas = AssetManager::Get().Get<Bitmap>({ font->atlas });
+    if (!atlas.IsValid() || !atlas->image.IsValid())
     {
         return;
     }
@@ -87,7 +87,7 @@ void AddTextQuads(std::vector<UIQuadData>& quads, const Vector2& position, const
 
     UIQuadData quad = {};
     quad.color = Vector4(color.R, color.G, color.B, color.A);
-    quad.texture = { atlas->texture_index, atlas->sampler_index };
+    quad.texture = atlas->image.GetReference();
     quad.unit_range = Vector2(data.range / data.width, data.range / data.height);
     quad.kind = UIQuadKind::Text;
 

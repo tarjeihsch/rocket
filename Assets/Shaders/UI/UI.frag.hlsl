@@ -20,7 +20,7 @@ float4 SampleQuadTexture(ShaderTextureReference texture, float2 uv)
 
 float4 PSMain(UIVaryings input) : SV_Target0
 {
-    UIQuad quad = push.quads[input.quad];
+    UIQuadData quad = parameters.quads[input.quad];
 
     // The quads of a draw differ in kind, so the derivatives are taken before the branches on it.
     float2 uv_width = fwidth(input.uv);

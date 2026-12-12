@@ -8,6 +8,7 @@
 #include <Asset.h>
 #include <CVar.h>
 #include <Graphics.h>
+#include <GraphicsModule.h>
 #include <Log.h>
 #include <Module.h>
 #include <TickScheduler.h>
