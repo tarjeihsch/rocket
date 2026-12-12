@@ -1,8 +1,13 @@
 function(rocket_compile_assets)
-    cmake_parse_arguments(ARG "" "TARGET;PROGRAM;OUTPUT_DIR;CACHE_DIR;PLATFORM;SCHEMA_TARGET;SESSION_FILE" "MOUNTS" ${ARGN})
+    cmake_parse_arguments(ARG "" "TARGET;PROGRAM;COMPILER;OUTPUT_DIR;CACHE_DIR;PLATFORM;SCHEMA_TARGET;SESSION_FILE" "MOUNTS" ${ARGN})
 
-    # The compiler is built with Rocket, in the configuration being built.
-    set(COMPILER "$<TARGET_FILE:RocketAssetCompilationTool>")
+    # The compiler target, built in the configuration being built. A project that cooks types of
+    # its own passes a compiler program that links Rocket::AssetCompiler and registers them.
+    if(NOT ARG_COMPILER)
+        set(ARG_COMPILER RocketAssetCompilationTool)
+    endif()
+
+    set(COMPILER "$<TARGET_FILE:${ARG_COMPILER}>")
 
     # Whether the configuration packs its assets. Dist cooks for shipping into the cache,
     # and packs what it cooked next to the output folder, as the one file it ships. The
@@ -23,7 +28,7 @@ function(rocket_compile_assets)
         --cache "${ARG_CACHE_DIR}"
         --target "${ARG_PLATFORM}"
     )
-    set(COMPILER_DEPENDS RocketAssetCompilationTool)
+    set(COMPILER_DEPENDS ${ARG_COMPILER})
     set(ASSET_SOURCES "")
 
     # A mount is Name=Path, and its assets are cooked under Name/.

@@ -115,9 +115,49 @@ namespace AssetCompiler
         return result;
     }
 
+    static std::vector<AssetKindInfo>& GetAssetKinds()
+    {
+        static std::vector<AssetKindInfo> kinds =
+        {
+            { ::Bitmap::AssetName, ".bitmap", ::Bitmap::AssetVersion },
+            { ::Font::AssetName, ".font", ::Font::AssetVersion },
+            { ::Level::AssetName, ".level", ::Level::AssetVersion },
+            { ::Script::AssetName, ".script", ::Script::AssetVersion },
+            { ::Shader::AssetName, ".shader", ::Shader::AssetVersion },
+            { ::AudioClip::AssetName, ".audio", ::AudioClip::AssetVersion }
+        };
+
+        return kinds;
+    }
+
+    bool RegisterAssetKind(const AssetKindInfo& kind)
+    {
+        std::vector<AssetKindInfo>& kinds = GetAssetKinds();
+        const bool taken = std::ranges::any_of(kinds, [&](const AssetKindInfo& other)
+        {
+            return other.name == kind.name || other.extension == kind.extension;
+        });
+
+        if (taken || kind.extension.empty() || kind.extension.front() != '.')
+        {
+            return false;
+        }
+
+        kinds.push_back(kind);
+        return true;
+    }
+
     const AssetKindInfo& GetAssetKindInfo(AssetKind kind)
     {
-        return AssetKinds[static_cast<size_t>(kind)];
+        const std::vector<AssetKindInfo>& kinds = GetAssetKinds();
+        const auto found = std::ranges::find(kinds, kind, &AssetKindInfo::name);
+
+        if (found == kinds.end())
+        {
+            throw Fail("CK9001", std::format("no kind of asset is named {}", kind));
+        }
+
+        return *found;
     }
 
     const AssetKindInfo* FindAssetKind(std::string_view path)
@@ -130,9 +170,10 @@ namespace AssetCompiler
             return nullptr;
         }
 
-        const auto found = std::ranges::find(AssetKinds, name.substr(dot), &AssetKindInfo::extension);
+        const std::vector<AssetKindInfo>& kinds = GetAssetKinds();
+        const auto found = std::ranges::find(kinds, name.substr(dot), &AssetKindInfo::extension);
 
-        return found != std::end(AssetKinds) ? &*found : nullptr;
+        return found != kinds.end() ? &*found : nullptr;
     }
 
     std::string Digest(std::span<const u8> data)
@@ -173,9 +214,7 @@ namespace AssetCompiler
         return quoted + "\"";
     }
 
-    // An object's members once each, in the order they first appear, with the value the
-    // last of two equal keys gives.
-    static std::vector<std::pair<std::string_view, const JsonNode*>> GetMembers(const JsonNode& node)
+    std::vector<std::pair<std::string_view, const JsonNode*>> GetMembers(const JsonNode& node)
     {
         std::vector<std::pair<std::string_view, const JsonNode*>> members;
 
@@ -474,12 +513,12 @@ namespace AssetCompiler
 
     // Compilers
 
-    static std::vector<Output> Single(const CompilationTask& task, AssetKind kind)
+    std::vector<Output> Single(const CompilationTask& task, AssetKind kind)
     {
         return { { task.stem + std::string(GetAssetKindInfo(kind).extension), kind } };
     }
 
-    static const JsonNode& RequireObject(const JsonDocument& document, const JsonNode& node, std::initializer_list<std::string_view> keys = {})
+    const JsonNode& RequireObject(const JsonDocument& document, const JsonNode& node, std::initializer_list<std::string_view> keys)
     {
         if (node.type != JsonNode::Type::Object)
         {
@@ -497,7 +536,7 @@ namespace AssetCompiler
         return node;
     }
 
-    static double RequireNumber(const JsonDocument& document, const JsonNode& node)
+    double RequireNumber(const JsonDocument& document, const JsonNode& node)
     {
         if (!node.IsNumber())
         {
@@ -507,7 +546,7 @@ namespace AssetCompiler
         return node.AsNumber();
     }
 
-    static std::vector<double> RequireNumbers(const JsonDocument& document, const JsonNode& node, std::initializer_list<size_t> counts)
+    std::vector<double> RequireNumbers(const JsonDocument& document, const JsonNode& node, std::initializer_list<size_t> counts)
     {
         if (node.type != JsonNode::Type::Array || std::ranges::find(counts, node.items.size()) == counts.end())
         {
@@ -573,130 +612,13 @@ namespace AssetCompiler
 
         Script script{ task.GetName(), std::string(text.begin(), text.end()) };
 
-        context.Write(Single(task, AssetKind::Script)[0], [&](const auto& path, const Links& links, std::string& error)
+        context.Write(Single(task, ::Script::AssetName)[0], [&](const auto& path, const Links& links, std::string& error)
         {
             return WriteScript(path, script, links, error);
         });
     }
 
-    struct MapSlot
-    {
-        std::string_view field;
-        std::string_view role;
-        ColorSpace color_space;
-        MaterialMap Material::* map;
-    };
-
-    static constexpr MapSlot MapSlots[] =
-    {
-        { "base_color_map", "BaseColor", ColorSpace::SRGB, &Material::base_color_map },
-        { "metallic_roughness_map", "MetallicRoughness", ColorSpace::Linear, &Material::metallic_roughness_map },
-        { "normal_map", "Normal", ColorSpace::Linear, &Material::normal_map },
-        { "occlusion_map", "Occlusion", ColorSpace::Linear, &Material::occlusion_map },
-        { "emissive_map", "Emissive", ColorSpace::SRGB, &Material::emissive_map }
-    };
-
-    // What a material source starts from: white, metallic and rough, with no maps.
-    static Material GetDefaultMaterial()
-    {
-        Material material;
-        std::memset(&material, 0, sizeof(material));
-        material.parameters.base_color = Vector4(1.0f, 1.0f, 1.0f, 1.0f);
-        material.parameters.metallic = 1.0f;
-        material.parameters.roughness = 1.0f;
-        material.parameters.normal_scale = 1.0f;
-        material.parameters.occlusion_strength = 1.0f;
-
-        for (const MapSlot& slot : MapSlots)
-        {
-            (material.*slot.map).uv_scale = 1.0f;
-        }
-
-        return material;
-    }
-
-    static void CompileMaterial(const CompilationTask& task, CompilationContext& context)
-    {
-        const JsonDocument document = ParseJson(context.Read(task.source), task.source);
-        const JsonNode& root = RequireObject(document, document.root, { "metallic", "roughness", "normal_scale", "occlusion_strength", "base_color", "emissive",
-                                                                       "base_color_map", "metallic_roughness_map", "normal_map", "occlusion_map", "emissive_map" });
-        Material material = GetDefaultMaterial();
-        MaterialParameters& parameters = material.parameters;
-        const std::pair<std::string_view, float*> scalars[] = { { "metallic", &parameters.metallic }, { "roughness", &parameters.roughness }, { "normal_scale", &parameters.normal_scale }, { "occlusion_strength", &parameters.occlusion_strength } };
-
-        for (const auto& [key, node] : GetMembers(root))
-        {
-            if (const auto scalar = std::ranges::find(scalars, key, &std::pair<std::string_view, float*>::first); scalar != std::end(scalars))
-            {
-                *scalar->second = static_cast<float>(RequireNumber(document, *node));
-            }
-            else if (key == "base_color" || key == "emissive")
-            {
-                const std::vector<double> values = RequireNumbers(document, *node, { key == "base_color" ? 4u : 3u });
-                float* target = key == "base_color" ? parameters.base_color.data : parameters.emissive.data;
-                std::ranges::transform(values, target, [](double value)
-                {
-                    return static_cast<float>(value);
-                });
-            }
-        }
-
-        for (const auto& [key, node] : GetMembers(root))
-        {
-            const auto slot = std::ranges::find(MapSlots, key, &MapSlot::field);
-
-            if (slot == std::end(MapSlots))
-            {
-                continue;
-            }
-
-            RequireObject(document, *node, { "bitmap", "color_space", "uv", "uv_scale" });
-
-            const JsonNode* bitmap = node->Find("bitmap");
-            const JsonNode* color_space = node->Find("color_space");
-            const JsonNode* uv = node->Find("uv");
-            const JsonNode* uv_scale = node->Find("uv_scale");
-
-            if (bitmap == nullptr || bitmap->type != JsonNode::Type::String)
-            {
-                throw document.Fail("CK2012", "a map needs the path of its 'bitmap'", bitmap != nullptr ? *bitmap : *node);
-            }
-
-            if (color_space == nullptr || (color_space->string != "linear" && color_space->string != "srgb") || color_space->type != JsonNode::Type::String)
-            {
-                throw document.Fail("CK2012", "a map needs a 'color_space' of 'linear' or 'srgb'", color_space != nullptr ? *color_space : *node);
-            }
-
-            const double uv_set = uv == nullptr ? 0.0 : uv->type == JsonNode::Type::Boolean ? static_cast<double>(uv->boolean) : uv->IsNumber() ? uv->AsNumber() : -1.0;
-
-            if (uv_set != 0.0 && uv_set != 1.0)
-            {
-                throw document.Fail("CK2012", "expected 0 or 1", *uv);
-            }
-
-            MaterialMap& map = material.*slot->map;
-            map.bitmap = context.Reference(bitmap->string, AssetKind::Bitmap, document.Locate(*bitmap), true);
-            map.uv_set = static_cast<u8>(uv_set);
-            map.color_space = color_space->string == "srgb" ? ColorSpace::SRGB : ColorSpace::Linear;
-            map.uv_scale = uv_scale != nullptr ? static_cast<float>(RequireNumber(document, *uv_scale)) : 1.0f;
-        }
-
-        context.Write(Single(task, AssetKind::Material)[0], [&](const auto& path, const Links& links, std::string& error)
-        {
-            return WriteMaterial(path, material, links, error);
-        });
-    }
-
-    struct Dds
-    {
-        u32 width;
-        u32 height;
-        u32 mip_count;
-        std::vector<u8> data;
-    };
-
-    // Compresses the image with texconv, through a TGA it reads and the DX10 DDS it writes.
-    static Dds Compress(CompilationContext& context, const Image& image, BitmapFormat format, bool mips)
+    Dds Compress(CompilationContext& context, const Image& image, BitmapFormat format, bool mips)
     {
         constexpr size_t DdsData = 4 + 124 + 20;
         const std::filesystem::path& directory = context.GetTemporaryDirectory();
@@ -743,8 +665,7 @@ namespace AssetCompiler
         return { read(16), read(12), read(28), std::vector<u8>(data.begin() + DdsData, data.end()) };
     }
 
-    static SaveResult WriteImageBitmap(const std::filesystem::path& path, u32 width, u32 height, BitmapFormat format, u32 mip_count, std::span<const u8> texels, BitmapFlags flags,
-                                       const Links& links, std::string& error)
+    SaveResult WriteImageBitmap(const std::filesystem::path& path, u32 width, u32 height, BitmapFormat format, u32 mip_count, std::span<const u8> texels, BitmapFlags flags, const Links& links, std::string& error)
     {
         Bitmap bitmap;
         bitmap.width = width;
@@ -778,7 +699,7 @@ namespace AssetCompiler
         }
 
         Image image = DecodeImage(context.Read(task.source));
-        const Output output = Single(task, AssetKind::Bitmap)[0];
+        const Output output = Single(task, ::Bitmap::AssetName)[0];
         const BitmapFlags flags = cpu_readable ? BitmapFlags::CpuReadable : BitmapFlags::None;
 
         if (compression == "none")
@@ -807,7 +728,7 @@ namespace AssetCompiler
 
     static std::vector<Output> FontOutputs(const CompilationTask& task)
     {
-        return { Single(task, AssetKind::Font)[0], Single(task, AssetKind::Bitmap)[0] };
+        return { Single(task, ::Font::AssetName)[0], Single(task, ::Bitmap::AssetName)[0] };
     }
 
     static void CompileFont(const CompilationTask& task, CompilationContext& context)
@@ -882,7 +803,7 @@ namespace AssetCompiler
             return WriteImageBitmap(path, image.width, image.height, BitmapFormat::RGBA8, 1, image.pixels, BitmapFlags::None, links, error);
         });
 
-        font.atlas = context.Reference(outputs[1].path, AssetKind::Bitmap);
+        font.atlas = context.Reference(outputs[1].path, ::Bitmap::AssetName);
 
         context.Write(outputs[0], [&](const auto& path, const Links& links, std::string& error)
         {
@@ -912,477 +833,10 @@ namespace AssetCompiler
 
         const AudioClipDesc clip{ wav.sample_rate, wav.channel_count, compression == "qoa" ? AudioCompression::Qoa : AudioCompression::None, std::move(wav.samples) };
 
-        context.Write(Single(task, AssetKind::AudioClip)[0], [&](const auto& path, const Links& links, std::string& error)
+        context.Write(Single(task, ::AudioClip::AssetName)[0], [&](const auto& path, const Links& links, std::string& error)
         {
             return WriteAudioClip(path, clip, links, error);
         });
-    }
-
-    // The materials, textures and images of a model, each cooked beside it: a material of the
-    // model a mesh draws with, the image and UV set each of its maps samples, the cooked path
-    // of each image those sample, and the images only normal maps sample, which keep two
-    // channels.
-    struct Extraction
-    {
-        std::map<i64, std::string> materials;
-        std::map<i64, std::array<std::optional<std::pair<i64, u8>>, std::size(MapSlots)>> samples;
-        std::map<i64, std::string> images;
-        std::set<i64> normal_only;
-    };
-
-    static std::string GetMaterialName(const JsonNode& material, i64 index)
-    {
-        const JsonNode* name = material.Find("name");
-
-        return name != nullptr && name->type == JsonNode::Type::String ? name->string : std::format("Material{}", index);
-    }
-
-    static const JsonNode* FindPath(const JsonNode* node, std::initializer_list<std::string_view> keys)
-    {
-        for (const std::string_view key : keys)
-        {
-            node = node != nullptr ? node->Find(key) : nullptr;
-        }
-
-        return node;
-    }
-
-    static Extraction Extract(const Glb& glb, const std::string& stem)
-    {
-        static const JsonNode None;
-        const JsonNode* materials = glb.json.Find("materials");
-        std::map<i64, std::string> stems;
-        std::set<std::string> taken;
-
-        for (size_t index = 0; materials != nullptr && index < materials->items.size(); ++index)
-        {
-            std::string name;
-
-            // Every character outside [A-Za-z0-9._-] becomes one underscore.
-            for (const char character : GetMaterialName(materials->items[index], static_cast<i64>(index)))
-            {
-                const bool kept = (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') || character == '.' || character == '_' || character == '-';
-
-                if ((static_cast<u8>(character) & 0xC0) != 0x80)
-                {
-                    name += kept ? character : '_';
-                }
-            }
-
-            stems[static_cast<i64>(index)] = taken.insert(name).second ? name : std::format("{}_{}", name, index);
-        }
-
-        std::set<i64> used;
-
-        for (const GlbSceneNode& scene_node : GetGlbSceneNodes(glb))
-        {
-            if (const JsonNode* mesh = scene_node.node->Find("mesh"); mesh != nullptr)
-            {
-                for (const JsonNode& primitive : GetMember(GetItem(GetMember(glb.json, "meshes", glb.path), mesh->integer, glb.path), "primitives", glb.path).items)
-                {
-                    if (const JsonNode* material = primitive.Find("material"); material != nullptr)
-                    {
-                        used.insert(material->integer);
-                    }
-                }
-            }
-        }
-
-        constexpr std::initializer_list<std::string_view> TextureInfos[] = { { "pbrMetallicRoughness", "baseColorTexture" }, { "pbrMetallicRoughness", "metallicRoughnessTexture" },
-                                                                             { "normalTexture" }, { "occlusionTexture" }, { "emissiveTexture" } };
-        Extraction extraction;
-        std::set<i64> shared;
-
-        for (const i64 index : used)
-        {
-            const JsonNode& material = GetItem(GetMember(glb.json, "materials", glb.path), index, glb.path);
-
-            for (size_t slot = 0; slot < std::size(MapSlots); ++slot)
-            {
-                const JsonNode* info = FindPath(&material, TextureInfos[slot]);
-
-                if (info == nullptr)
-                {
-                    continue;
-                }
-
-                const i64 image = GetInteger(GetItem(GetMember(glb.json, "textures", glb.path), GetInteger(*info, "index", glb.path), glb.path), "source", glb.path);
-                extraction.images.try_emplace(image, std::format("{}/Textures/{}_{}{}", stem, stems[index], MapSlots[slot].role, GetAssetKindInfo(AssetKind::Bitmap).extension));
-                extraction.samples[index][slot] = std::pair(image, static_cast<u8>(GetNumber(info->Find("texCoord"), 0.0)));
-
-                if (MapSlots[slot].field != "normal_map")
-                {
-                    shared.insert(image);
-                }
-            }
-
-            extraction.samples.try_emplace(index);
-            extraction.materials[index] = std::format("{}/Materials/{}{}", stem, stems[index], GetAssetKindInfo(AssetKind::Material).extension);
-        }
-
-        for (const auto& [image, path] : extraction.images)
-        {
-            if (!shared.contains(image))
-            {
-                extraction.normal_only.insert(image);
-            }
-        }
-
-        return extraction;
-    }
-
-    static std::vector<Output> MeshOutputs(const CompilationTask& task)
-    {
-        const Extraction extraction = Extract(Glb{ task.source, ReadGlbJson(task.source) }, task.stem);
-        std::vector<Output> outputs = Single(task, AssetKind::Mesh);
-
-        for (const auto& [index, path] : extraction.materials)
-        {
-            outputs.push_back({ path, AssetKind::Material });
-        }
-
-        for (const auto& [index, path] : extraction.images)
-        {
-            outputs.push_back({ path, AssetKind::Bitmap });
-        }
-
-        return outputs;
-    }
-
-    using Vector3Array = std::array<double, 3>;
-    using Matrix3d = std::array<std::array<double, 3>, 3>;
-
-    template<typename Matrix>
-    static Vector3Array Transform(const Matrix& matrix, const double* vector, bool translate)
-    {
-        Vector3Array result;
-
-        for (u32 row = 0; row < 3; ++row)
-        {
-            result[row] = 0.0 + matrix[row][0] * vector[0] + matrix[row][1] * vector[1] + matrix[row][2] * vector[2];
-
-            if constexpr (std::tuple_size_v<typename Matrix::value_type> == 4)
-            {
-                result[row] = translate ? result[row] + matrix[row][3] : result[row];
-            }
-        }
-
-        return result;
-    }
-
-    static Vector3Array Normalize(const Vector3Array& vector)
-    {
-        const double length = std::sqrt(0.0 + vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]);
-
-        return { vector[0] / length, vector[1] / length, vector[2] / length };
-    }
-
-    // The inverse transpose of the upper 3x3 of the matrix, which transforms normals.
-    static Matrix3d GetNormalMatrix(const Matrix4d& m)
-    {
-        Matrix3d cofactors;
-
-        for (u32 row = 0; row < 3; ++row)
-        {
-            for (u32 column = 0; column < 3; ++column)
-            {
-                cofactors[row][column] = m[(row + 1) % 3][(column + 1) % 3] * m[(row + 2) % 3][(column + 2) % 3] - m[(row + 1) % 3][(column + 2) % 3] * m[(row + 2) % 3][(column + 1) % 3];
-            }
-        }
-
-        const double determinant = 0.0 + m[0][0] * cofactors[0][0] + m[0][1] * cofactors[0][1] + m[0][2] * cofactors[0][2];
-
-        for (auto& row : cofactors)
-        {
-            for (double& value : row)
-            {
-                value /= determinant;
-            }
-        }
-
-        return cofactors;
-    }
-
-    static double GetDeterminant(const Matrix4d& m)
-    {
-        return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-    }
-
-    // The materials the .model.json beside a model maps its material names to, by name.
-    static std::map<std::string, std::pair<std::string, SourceLocation>> ReadSidecar(const CompilationTask& task, CompilationContext& context, const Glb& glb)
-    {
-        std::filesystem::path path = task.source;
-        path.replace_extension(".model.json");
-        context.Depend(path);
-
-        std::error_code error;
-
-        if (!std::filesystem::is_regular_file(path, error))
-        {
-            return {};
-        }
-
-        const JsonDocument document = ParseJson(context.Read(path), path);
-        const JsonNode* materials = RequireObject(document, document.root, { "materials" }).Find("materials");
-        std::set<std::string> names;
-        std::map<std::string, std::pair<std::string, SourceLocation>> mapped;
-
-        if (const JsonNode* sources = glb.json.Find("materials"); sources != nullptr)
-        {
-            for (size_t index = 0; index < sources->items.size(); ++index)
-            {
-                names.insert(GetMaterialName(sources->items[index], static_cast<i64>(index)));
-            }
-        }
-
-        if (materials == nullptr)
-        {
-            return mapped;
-        }
-
-        for (const auto& [name, node] : GetMembers(RequireObject(document, *materials)))
-        {
-            if (!names.contains(std::string(name)) || node->type != JsonNode::Type::String)
-            {
-                throw document.Fail("CK2010", std::format("the model has no material '{}', or its value is not a material path", name), *node);
-            }
-
-            mapped[std::string(name)] = { node->string, document.Locate(*node) };
-        }
-
-        return mapped;
-    }
-
-    static void WriteModelMesh(const CompilationTask& task, CompilationContext& context, const Glb& glb, const Extraction& extraction)
-    {
-        const auto mapped = ReadSidecar(task, context, glb);
-        const SourceLocation location{ task.source };
-        MeshDesc mesh;
-        std::vector<std::optional<i64>> slots;
-
-        for (const GlbSceneNode& scene_node : GetGlbSceneNodes(glb))
-        {
-            const JsonNode* mesh_index = scene_node.node->Find("mesh");
-
-            if (mesh_index == nullptr)
-            {
-                continue;
-            }
-
-            const Matrix4d& matrix = scene_node.world;
-            const Matrix3d normal_matrix = GetNormalMatrix(matrix);
-            const bool mirrored = GetDeterminant(matrix) < 0.0;
-
-            for (const JsonNode& primitive : GetMember(GetItem(GetMember(glb.json, "meshes", glb.path), mesh_index->integer, glb.path), "primitives", glb.path).items)
-            {
-                const JsonNode& attributes = GetMember(primitive, "attributes", glb.path);
-
-                if (GetNumber(primitive.Find("mode"), 4.0) != 4.0 || attributes.Find("POSITION") == nullptr || attributes.Find("NORMAL") == nullptr)
-                {
-                    throw Fail("CK2020", "only triangle primitives with positions and normals are supported", location);
-                }
-
-                const auto accessor = [&](std::string_view name, u32 width) -> std::optional<GlbArray>
-                {
-                    const JsonNode* index = attributes.Find(name);
-
-                    if (index == nullptr)
-                    {
-                        return std::nullopt;
-                    }
-
-                    GlbArray values = ReadGlbAccessor(glb, static_cast<u32>(index->integer));
-
-                    if (values.width < width)
-                    {
-                        throw Fail("CK2020", std::format("the {} of a primitive have {} components, not {}", name, values.width, width), location);
-                    }
-
-                    return values;
-                };
-
-                const GlbArray positions = *accessor("POSITION", 3);
-                const GlbArray normals = *accessor("NORMAL", 3);
-                const std::optional<GlbArray> uv0 = accessor("TEXCOORD_0", 2);
-                const std::optional<GlbArray> uv1 = accessor("TEXCOORD_1", 2);
-                const std::optional<GlbArray> colors = accessor("COLOR_0", 3);
-                const std::optional<GlbArray> tangents = accessor("TANGENT", 4);
-                const u32 count = positions.GetCount();
-
-                for (const GlbArray* stream : { &normals, uv0 ? &*uv0 : nullptr, uv1 ? &*uv1 : nullptr, colors ? &*colors : nullptr, tangents ? &*tangents : nullptr })
-                {
-                    if (stream != nullptr && stream->GetCount() != count)
-                    {
-                        throw Fail("CK2020", "the attributes of a primitive have different counts", location);
-                    }
-                }
-
-                std::vector<u32> indices;
-
-                if (const JsonNode* index = primitive.Find("indices"); index != nullptr)
-                {
-                    indices = ReadGlbIndices(glb, static_cast<u32>(index->integer));
-                }
-                else
-                {
-                    indices.resize(count);
-                    std::iota(indices.begin(), indices.end(), 0u);
-                }
-
-                const JsonNode* material = primitive.Find("material");
-                std::vector<Vector3Array> world_positions(count);
-                std::vector<Vector3Array> world_normals(count);
-                std::vector<std::array<double, 2>> uvs[2] = { std::vector<std::array<double, 2>>(count), std::vector<std::array<double, 2>>(count) };
-
-                for (u32 vertex = 0; vertex < count; ++vertex)
-                {
-                    world_positions[vertex] = Transform(matrix, positions[vertex], true);
-                    world_normals[vertex] = Normalize(Transform(normal_matrix, normals[vertex], false));
-
-                    for (u32 set = 0; set < 2; ++set)
-                    {
-                        const std::optional<GlbArray>& source = set == 0 ? uv0 : uv1;
-                        uvs[set][vertex] = source ? std::array<double, 2>{ (*source)[vertex][0], (*source)[vertex][1] } : std::array<double, 2>{ 0.0, 0.0 };
-                    }
-                }
-
-                std::vector<std::array<double, 4>> world_tangents;
-
-                if (tangents)
-                {
-                    world_tangents.resize(count);
-
-                    for (u32 vertex = 0; vertex < count; ++vertex)
-                    {
-                        const Vector3Array tangent = Normalize(Transform(matrix, (*tangents)[vertex], false));
-                        world_tangents[vertex] = { tangent[0], tangent[1], tangent[2], (*tangents)[vertex][3] * (mirrored ? -1.0 : 1.0) };
-                    }
-                }
-                else
-                {
-                    const JsonNode* normal_set = material != nullptr ? FindPath(&GetItem(GetMember(glb.json, "materials", glb.path), material->integer, glb.path), { "normalTexture", "texCoord" }) : nullptr;
-                    world_tangents = GenerateTangents(world_positions, world_normals, uvs[GetNumber(normal_set, 0.0) == 1.0 ? 1 : 0], indices);
-                }
-
-                const u32 first_vertex = static_cast<u32>(mesh.vertices.size());
-                const u32 first_index = static_cast<u32>(mesh.indices.size());
-
-                for (u32 vertex = 0; vertex < count; ++vertex)
-                {
-                    const double white[] = { 1.0, 1.0, 1.0, 1.0 };
-                    const auto& p = world_positions[vertex];
-                    const auto& n = world_normals[vertex];
-                    const auto& t = world_tangents[vertex];
-
-                    Vertex& target = mesh.vertices.emplace_back();
-                    target.position = Vector3(static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]));
-                    target.normal = Vector3(static_cast<float>(n[0]), static_cast<float>(n[1]), static_cast<float>(n[2]));
-                    target.color.data = colors ? EncodeColor((*colors)[vertex], colors->width) : EncodeColor(white, 4);
-                    target.uv0 = Vector2(static_cast<float>(uvs[0][vertex][0]), static_cast<float>(uvs[0][vertex][1]));
-                    target.uv1 = Vector2(static_cast<float>(uvs[1][vertex][0]), static_cast<float>(uvs[1][vertex][1]));
-                    target.tangent = Vector4(static_cast<float>(t[0]), static_cast<float>(t[1]), static_cast<float>(t[2]), static_cast<float>(t[3]));
-                }
-
-                for (const u32 index : indices)
-                {
-                    mesh.indices.push_back(index + first_vertex);
-                }
-
-                const std::optional<i64> slot_material = material != nullptr ? std::optional<i64>(material->integer) : std::nullopt;
-                auto slot = std::ranges::find(slots, slot_material);
-
-                if (slot == slots.end())
-                {
-                    slot = slots.insert(slots.end(), slot_material);
-                }
-
-                mesh.submeshes.push_back({ first_index, static_cast<u32>(indices.size()), {}, static_cast<u32>(slot - slots.begin()) });
-            }
-        }
-
-        if (mesh.submeshes.empty())
-        {
-            throw Fail("CK2020", "the default scene draws no mesh", location);
-        }
-
-        for (const std::optional<i64>& material : slots)
-        {
-            if (!material)
-            {
-                mesh.material_slots.push_back({ 0, 0 });
-                continue;
-            }
-
-            const std::string name = GetMaterialName(GetItem(GetMember(glb.json, "materials", glb.path), *material, glb.path), *material);
-            const auto found = mapped.find(name);
-            const std::string& path = found != mapped.end() ? found->second.first : extraction.materials.at(*material);
-            const std::optional<SourceLocation> reference_location = found != mapped.end() ? std::optional(found->second.second) : std::nullopt;
-
-            mesh.material_slots.push_back({ HashName(name), context.Reference(path, AssetKind::Material, reference_location) });
-        }
-
-        context.Write(Single(task, AssetKind::Mesh)[0], [&](const auto& path, const Links& links, std::string& error)
-        {
-            return WriteMesh(path, mesh, links, error);
-        });
-    }
-
-    static void CompileMesh(const CompilationTask& task, CompilationContext& context)
-    {
-        const Glb glb = ReadGlb(context.Read(task.source), task.source);
-        const Extraction extraction = Extract(glb, task.stem);
-
-        for (const auto& [index, path] : extraction.images)
-        {
-            const BitmapFormat format = extraction.normal_only.contains(index) ? BitmapFormat::BC5 : BitmapFormat::BC7;
-            const Dds dds = Compress(context, DecodeImage(ReadGlbImage(glb, static_cast<u32>(index))), format, true);
-
-            context.Write({ path, AssetKind::Bitmap }, [&](const auto& cooked, const Links& links, std::string& error)
-            {
-                return WriteImageBitmap(cooked, dds.width, dds.height, format, dds.mip_count, dds.data, BitmapFlags::None, links, error);
-            });
-        }
-
-        for (const auto& [index, path] : extraction.materials)
-        {
-            const JsonNode& source = GetItem(GetMember(glb.json, "materials", glb.path), index, glb.path);
-            const JsonNode* pbr = source.Find("pbrMetallicRoughness");
-            const double strength = GetNumber(FindPath(&source, { "extensions", "KHR_materials_emissive_strength", "emissiveStrength" }), 1.0);
-            Material material = GetDefaultMaterial();
-
-            for (size_t slot = 0; slot < std::size(MapSlots); ++slot)
-            {
-                if (const auto& sample = extraction.samples.at(index)[slot])
-                {
-                    MaterialMap& map = material.*MapSlots[slot].map;
-                    map.bitmap = context.Reference(extraction.images.at(sample->first), AssetKind::Bitmap, std::nullopt, true);
-                    map.uv_set = sample->second;
-                    map.color_space = MapSlots[slot].color_space;
-                }
-            }
-
-            const auto factors = [](const JsonNode* node, float* target, u32 count, double scale)
-            {
-                for (u32 index = 0; node != nullptr && index < (std::min<size_t>)(count, node->items.size()); ++index)
-                {
-                    target[index] = static_cast<float>(node->items[index].AsNumber() * scale);
-                }
-            };
-
-            factors(FindPath(pbr, { "baseColorFactor" }), material.parameters.base_color.data, 4, 1.0);
-            factors(source.Find("emissiveFactor"), material.parameters.emissive.data, 3, strength);
-            material.parameters.metallic = static_cast<float>(GetNumber(FindPath(pbr, { "metallicFactor" }), 1.0));
-            material.parameters.roughness = static_cast<float>(GetNumber(FindPath(pbr, { "roughnessFactor" }), 1.0));
-            material.parameters.normal_scale = static_cast<float>(GetNumber(FindPath(&source, { "normalTexture", "scale" }), 1.0));
-            material.parameters.occlusion_strength = static_cast<float>(GetNumber(FindPath(&source, { "occlusionTexture", "strength" }), 1.0));
-
-            context.Write({ path, AssetKind::Material }, [&](const auto& cooked, const Links& links, std::string& error)
-            {
-                return WriteMaterial(cooked, material, links, error);
-            });
-        }
-
-        WriteModelMesh(task, context, glb, extraction);
     }
 
     struct FieldType
@@ -1474,7 +928,7 @@ namespace AssetCompiler
                     throw document.Fail("CK1002", std::format("{} is not the path of a compiled asset", node.string), node);
                 }
 
-                value = context.Reference(node.string, kind->kind, document.Locate(node));
+                value = context.Reference(node.string, kind->name, document.Locate(node));
             }
             else
             {
@@ -1607,7 +1061,7 @@ namespace AssetCompiler
 
         const u32 actor_count = static_cast<u32>(actors->items.size());
 
-        context.Write(Single(task, AssetKind::Level)[0], [&](const auto& path, const Links& links, std::string& error)
+        context.Write(Single(task, ::Level::AssetName)[0], [&](const auto& path, const Links& links, std::string& error)
         {
             return WriteLevel(path, schema->max_actors, actor_count, components, links, error);
         });
@@ -1647,7 +1101,7 @@ namespace AssetCompiler
 
     static std::vector<Output> ShaderOutputs(const CompilationTask& task)
     {
-        return { { std::format("{}.{}{}", task.stem, GetShaderStage(task).name, GetAssetKindInfo(AssetKind::Shader).extension), AssetKind::Shader } };
+        return { { std::format("{}.{}{}", task.stem, GetShaderStage(task).name, GetAssetKindInfo(::Shader::AssetName).extension), ::Shader::AssetName } };
     }
 
     // The files the text includes, found next to the file that includes them or in the
@@ -1771,43 +1225,63 @@ namespace AssetCompiler
 
     static std::vector<Output> ScriptOutputs(const CompilationTask& task)
     {
-        return Single(task, AssetKind::Script);
-    }
-
-    static std::vector<Output> MaterialOutputs(const CompilationTask& task)
-    {
-        return Single(task, AssetKind::Material);
+        return Single(task, ::Script::AssetName);
     }
 
     static std::vector<Output> TextureOutputs(const CompilationTask& task)
     {
-        return Single(task, AssetKind::Bitmap);
+        return Single(task, ::Bitmap::AssetName);
     }
 
     static std::vector<Output> AudioOutputs(const CompilationTask& task)
     {
-        return Single(task, AssetKind::AudioClip);
+        return Single(task, ::AudioClip::AssetName);
     }
 
     static std::vector<Output> LevelOutputs(const CompilationTask& task)
     {
-        return Single(task, AssetKind::Level);
+        return Single(task, ::Level::AssetName);
     }
 
-    std::span<const Compiler> GetCompilers()
+    static std::vector<Compiler>& GetCompilerList()
     {
-        static const Compiler Compilers[] =
+        static std::vector<Compiler> compilers =
         {
             { "ScriptCompilationTool", 1, { ".lua" }, {}, "", {}, ScriptOutputs, CompileScript },
-            { "MaterialCompilationTool", 1, { ".material.json" }, {}, "", {}, MaterialOutputs, CompileMaterial },
             { "TextureCompilationTool", 1, { ".png", ".jpg", ".jpeg" }, {}, "texture", { "texconv" }, TextureOutputs, CompileTexture },
             { "FontCompilationTool", 1, { ".ttf", ".otf" }, {}, "", { "msdf-atlas-gen" }, FontOutputs, CompileFont },
             { "AudioCompilationTool", 1, { ".wav" }, {}, "audio", {}, AudioOutputs, CompileAudio },
-            { "MeshCompilationTool", 1, { ".glb" }, { ".model.json" }, "", { "texconv" }, MeshOutputs, CompileMesh },
             { "LevelCompilationTool", 1, { ".level.json" }, {}, "", {}, LevelOutputs, CompileLevel },
             { "ShaderCompilationTool", 4, { ".vert.hlsl", ".frag.hlsl", ".comp.hlsl" }, { ".hlsl", ".h" }, "shader", { "slangc" }, ShaderOutputs, CompileShader }
         };
 
-        return Compilers;
+        return compilers;
+    }
+
+    bool RegisterCompiler(const Compiler& compiler)
+    {
+        std::vector<Compiler>& compilers = GetCompilerList();
+        const bool taken = std::ranges::any_of(compilers, [&](const Compiler& other)
+        {
+            const bool shares_pattern = std::ranges::any_of(compiler.patterns, [&](std::string_view pattern)
+            {
+                return std::ranges::find(other.patterns, pattern) != other.patterns.end();
+            });
+
+            return other.name == compiler.name || shares_pattern;
+        });
+
+        if (taken || compiler.patterns.empty() || compiler.outputs == nullptr || compiler.compile == nullptr)
+        {
+            return false;
+        }
+
+        compilers.push_back(compiler);
+        return true;
+    }
+
+    std::span<const Compiler> GetCompilers()
+    {
+        return GetCompilerList();
     }
 }

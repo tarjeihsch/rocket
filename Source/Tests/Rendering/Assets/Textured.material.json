@@ -1,5 +1,0 @@
-{
-    "roughness": 0.5,
-    "metallic": 0,
-    "base_color_map": { "bitmap": "RenderingTests/Orange.bitmap", "color_space": "srgb" }
-}

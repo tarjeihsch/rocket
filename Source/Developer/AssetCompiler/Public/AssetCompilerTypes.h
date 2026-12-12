@@ -16,7 +16,6 @@
 #include <AudioTypes.h>
 #include <ECSTypes.h>
 #include <GraphicsTypes.h>
-#include <RenderingTypes.h>
 #include <UITypes.h>
 #include <VMTypes.h>
 
@@ -63,37 +62,15 @@ namespace AssetCompiler
 
     CompilationError Fail(std::string code, std::string message, std::optional<SourceLocation> location = {});
 
-    enum class AssetKind : u8
-    {
-        Bitmap,
-        Material,
-        Mesh,
-        Font,
-        Level,
-        Script,
-        Shader,
-        AudioClip
-    };
+    // A kind of cooked asset, named by the AssetName of its type. The extension of a cooked
+    // file names the kind it holds.
+    using AssetKind = std::string_view;
 
     struct AssetKindInfo
     {
-        AssetKind kind;
-        std::string_view name;
+        AssetKind name;
         std::string_view extension;
         u32 version;
-    };
-
-    // The extension of a cooked file names the kind of asset it holds.
-    inline constexpr AssetKindInfo AssetKinds[] =
-    {
-        { AssetKind::Bitmap, ::Bitmap::AssetName, ".bitmap", ::Bitmap::AssetVersion },
-        { AssetKind::Material, ::Material::AssetName, ".material", ::Material::AssetVersion },
-        { AssetKind::Mesh, ::Mesh::AssetName, ".model", ::Mesh::AssetVersion },
-        { AssetKind::Font, ::Font::AssetName, ".font", ::Font::AssetVersion },
-        { AssetKind::Level, ::Level::AssetName, ".level", ::Level::AssetVersion },
-        { AssetKind::Script, ::Script::AssetName, ".script", ::Script::AssetVersion },
-        { AssetKind::Shader, ::Shader::AssetName, ".shader", ::Shader::AssetVersion },
-        { AssetKind::AudioClip, ::AudioClip::AssetName, ".audio", ::AudioClip::AssetVersion }
     };
 
     struct Target
@@ -133,16 +110,6 @@ namespace AssetCompiler
         UpToDate,
         Unchanged,
         Failed
-    };
-
-    // The vertices and indices of a mesh, with the submeshes that draw ranges of the indices
-    // and the material slots they name. The writer computes the bounds.
-    struct MeshDesc
-    {
-        std::vector<Vertex> vertices;
-        std::vector<u32> indices;
-        std::vector<Submesh> submeshes;
-        std::vector<MaterialSlot> material_slots;
     };
 
     // The samples are interleaved by channel.
@@ -194,39 +161,6 @@ namespace AssetCompiler
 
         SourceLocation Locate(const JsonNode& node) const;
         CompilationError Fail(std::string code, std::string message, const JsonNode& node) const;
-    };
-
-    // A glTF binary: its JSON chunk and its binary chunk.
-    struct Glb
-    {
-        std::filesystem::path path;
-        JsonNode json;
-        std::vector<u8> binary;
-    };
-
-    // The rows of a glTF accessor as doubles, normalized when the accessor is.
-    struct GlbArray
-    {
-        u32 width = 0;
-        std::vector<double> values;
-
-        u32 GetCount() const
-        {
-            return width != 0 ? static_cast<u32>(values.size() / width) : 0;
-        }
-
-        const double* operator[](u32 row) const
-        {
-            return values.data() + static_cast<size_t>(row) * width;
-        }
-    };
-
-    using Matrix4d = std::array<std::array<double, 4>, 4>;
-
-    struct GlbSceneNode
-    {
-        const JsonNode* node;
-        Matrix4d world;
     };
 
     // Four bytes per pixel, rows top first.

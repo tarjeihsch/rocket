@@ -12,8 +12,8 @@
 #include "AssetCompilerUtils.h"
 
 static constexpr const char* Usage =
-    "Usage: RocketAssetCompilationTool --mount NAME=PATH [--mount NAME=PATH ...] --output DIR --cache DIR\n"
-    "                                  [--package FILE] [--target TARGET] [--schema FILE] [--jobs N] [--force] [--watch]\n"
+    "Usage: <compiler> --mount NAME=PATH [--mount NAME=PATH ...] --output DIR --cache DIR\n"
+    "                  [--package FILE] [--target TARGET] [--schema FILE] [--jobs N] [--force] [--watch]\n"
     "\n"
     "Compiles every authored asset under the source roots it mounts into the cooked folder.\n"
     "\n"
@@ -33,7 +33,7 @@ static int Refuse(const std::string& message)
     return 2;
 }
 
-int main(int argc, char** argv)
+int AssetCompiler::Run(int argc, char** argv)
 {
     CommandLine::Init(argc, argv);
 

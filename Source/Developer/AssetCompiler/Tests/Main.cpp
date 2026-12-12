@@ -16,12 +16,13 @@
 
 #include <Archive.h>
 #include <AssetCompiler.h>
+#include <AssetCompilerUtils.h>
 #include <AssetTypes.h>
 #include <AudioTypes.h>
 #include <ECSTypes.h>
 #include <ECSUtils.h>
 #include <GraphicsUtils.h>
-#include <RenderingTypes.h>
+#include <GraphicsTypes.h>
 #include <Hash.h>
 #include <Utils/File.h>
 #include <VMTypes.h>
@@ -78,14 +79,6 @@ static Bitmap MakeBitmap(u32 width, u32 height, u32 mip_count, BitmapFormat form
     return bitmap;
 }
 
-static Material MakeMaterial()
-{
-    Material material;
-    std::memset(&material, 0, sizeof(material));
-
-    return material;
-}
-
 static void TestWriters()
 {
     const Links links = { { 11 }, { 22, 33 } };
@@ -109,39 +102,6 @@ static void TestWriters()
     Bitmap read_readable;
     ReadAsset("Readable.bitmap", header, read_readable);
     assert(HasBitmapFlags(read_readable.flags, BitmapFlags::CpuReadable) && read_readable.cpu_texels.empty());
-
-    Material material = MakeMaterial();
-    material.parameters.metallic = 0.5f;
-    material.normal_map = { 77, 2.0f, 1, ColorSpace::Linear };
-    assert(WriteMaterial(PathOf("Material.material"), material, {}, error) == SaveResult::Written);
-
-    Material read_material;
-    ReadAsset("Material.material", header, read_material);
-    assert(read_material.parameters.metallic == 0.5f && read_material.normal_map.bitmap == 77 && read_material.normal_map.uv_set == 1);
-
-    MeshDesc mesh;
-    const float positions[] = { 0, 0, 0, 2, 0, 0, 0, 3, 0 };
-
-    for (u32 vertex = 0; vertex < 3; ++vertex)
-    {
-        Vertex& target = mesh.vertices.emplace_back();
-        target.position = Vector3(positions[vertex * 3], positions[vertex * 3 + 1], positions[vertex * 3 + 2]);
-        target.normal = Vector3(0.0f, 0.0f, 1.0f);
-        target.color.data = ~0u;
-        target.uv0 = Vector2(0.0f, 0.0f);
-        target.uv1 = Vector2(0.0f, 0.0f);
-        target.tangent = Vector4(1.0f, 0.0f, 0.0f, 1.0f);
-    }
-
-    mesh.indices = { 0, 1, 2 };
-    mesh.submeshes = { { 0, 3, {}, 0 } };
-    mesh.material_slots = { { 5, 6 } };
-    assert(WriteMesh(PathOf("Mesh.model"), mesh, {}, error) == SaveResult::Written);
-
-    Mesh read_mesh;
-    const std::vector<u8> geometry = ReadAsset("Mesh.model", header, read_mesh);
-    assert(geometry.size() == 3 * sizeof(Vertex) + 3 * sizeof(u32) && read_mesh.aabb.max.x == 2.0f && read_mesh.aabb.max.y == 3.0f);
-    assert(read_mesh.submeshes.size() == 1 && read_mesh.submeshes[0].aabb.max.x == 2.0f && read_mesh.material_slots[0].material == 6);
 
     Font font;
     std::memset(&font, 0, sizeof(font));
@@ -221,15 +181,6 @@ static void TestValidation()
 
     Bitmap no_mips = MakeBitmap(1, 1, 0);
     assert(WriteBitmap(path, no_mips, { texels, 4 }, {}, error) == SaveResult::Failed);
-
-    Material material = MakeMaterial();
-    material.base_color_map.uv_set = 2;
-    assert(WriteMaterial(path, material, {}, error) == SaveResult::Failed);
-
-    MeshDesc mesh;
-    mesh.vertices.resize(1);
-    mesh.indices = { 0, 0, 1 };
-    assert(WriteMesh(path, mesh, {}, error) == SaveResult::Failed);
 
     Shader shader;
     shader.stage = static_cast<ShaderStage>(3);
@@ -430,6 +381,17 @@ static void TestJson()
 
     assert(FailureOf([] { ParseJson(Bytes("[1] 2"), "x.json"); }) == "CK2001");
     assert(FailureOf([] { ParseJson(Bytes("\"open"), "x.json"); }) == "CK2001");
+
+    // The last of two equal keys wins, and both stay in order.
+    const JsonDocument repeated = ParseJson(Bytes("{\"k\": 1, \"k\": 2}"), "x.json");
+    assert(repeated.root.keys.size() == 2 && repeated.root.Find("k")->integer == 2);
+
+    const JsonDocument big = ParseJson(Bytes("18446744073709551616"), "x.json");
+    assert(big.root.type == JsonNode::Type::Number && big.root.number == 18446744073709551616.0);
+
+    // Columns count characters, not bytes.
+    const JsonDocument wide = ParseJson(Bytes("{\"\xC3\xA9\": [true]}"), "x.json");
+    assert(wide.root.Find("\xC3\xA9")->column == 7);
 }
 
 static void TestExplain()
@@ -486,59 +448,8 @@ static void AppendU32(std::vector<u8>& data, u32 value)
     }
 }
 
-static void TestGlb()
+static void TestBleed()
 {
-    std::vector<u8> binary;
-
-    for (const float value : { 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f })
-    {
-        u32 bits;
-        std::memcpy(&bits, &value, 4);
-        AppendU32(binary, bits);
-    }
-
-    binary.insert(binary.end(), { 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255 });
-
-    std::string json = R"({"buffers": [{"byteLength": 48}], "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36, "byteStride": 12}, {"buffer": 0, "byteOffset": 36, "byteLength": 12}],)"
-                       R"( "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}, {"bufferView": 1, "componentType": 5121, "count": 3, "type": "VEC4", "normalized": true}],)"
-                       R"( "nodes": [{"translation": [1, 2, 3], "children": [1]}, {"scale": [2, 2, 2]}], "scenes": [{"nodes": [0]}]})";
-    json.resize((json.size() + 3) / 4 * 4, ' ');
-
-    std::vector<u8> data = Bytes("glTF");
-    AppendU32(data, 2);
-    AppendU32(data, static_cast<u32>(12 + 8 + json.size() + 8 + binary.size()));
-    AppendU32(data, static_cast<u32>(json.size()));
-    data.insert(data.end(), { 'J', 'S', 'O', 'N' });
-    data.insert(data.end(), json.begin(), json.end());
-    AppendU32(data, static_cast<u32>(binary.size()));
-    data.insert(data.end(), { 'B', 'I', 'N', 0 });
-    data.insert(data.end(), binary.begin(), binary.end());
-
-    const Glb glb = ReadGlb(data, "x.glb");
-    const GlbArray positions = ReadGlbAccessor(glb, 0);
-    const GlbArray colors = ReadGlbAccessor(glb, 1);
-    const std::vector<GlbSceneNode> nodes = GetGlbSceneNodes(glb);
-
-    assert(positions.GetCount() == 3 && positions[1][0] == 1.0 && positions[1][1] == 0.0);
-    assert(colors.width == 4 && colors[0][0] == 1.0 && colors[0][1] == 0.0 && colors[0][3] == 1.0);
-    assert(nodes.size() == 2 && nodes[0].world[0][3] == 1.0 && nodes[1].world[0][3] == 1.0 && nodes[0].world[0][0] == 1.0 && nodes[1].world[0][0] == 2.0);
-
-    assert(FailureOf([] { ReadGlb(Bytes("glTF"), "x.glb"); }) == "CK2001");
-}
-
-static void TestKernels()
-{
-    const std::array<double, 3> positions[] = { { 0.0, 0.0, 0.0 }, { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 } };
-    const std::array<double, 3> normals[] = { { 0.0, 0.0, 1.0 }, { 0.0, 0.0, 1.0 }, { 0.0, 0.0, 1.0 } };
-    const std::array<double, 2> uvs[] = { { 0.0, 0.0 }, { 1.0, 0.0 }, { 0.0, 1.0 } };
-    const u32 indices[] = { 0, 1, 2 };
-
-    assert((GenerateTangents(positions, normals, uvs, indices)[0] == std::array<double, 4>{ 1.0, 0.0, 0.0, 1.0 }));
-
-    const double red[] = { 1.0, 0.0, 0.0, 1.0 };
-    const double green[] = { 0.0, 1.0, 0.0, 0.0 };
-    assert(EncodeColor(red, 4) == 0xFF0000FFu && EncodeColor(green, 4) == 0x0000FF00u && EncodeColor(red, 3) == 0xFF0000FFu);
-
     Image image{ 3, 1, { 10, 20, 30, 255, 0, 0, 0, 0, 0, 0, 0, 0 } };
     BleedImage(image);
     assert(image.pixels[4] == 10 && image.pixels[8] == 10 && image.pixels[7] == 0);
@@ -651,7 +562,19 @@ struct CookTest
 
         WriteText(game / "AssetRules.json", R"({"rules": [{"match": "**", "texture": {"compression": "none", "mips": false, "bleed": false}, "audio": {"compression": "none"}}]})");
         WriteText(game / "Alpha.lua", "return 1");
-        WriteText(game / "Beta.material.json", R"({"metallic": 0, "base_color_map": {"bitmap": "Game/Image.bitmap", "color_space": "srgb"}})");
+
+        // A level whose one actor names the image, so the level references the bitmap.
+        Schema schema;
+        schema.max_actors = 4;
+        schema.components.push_back({ "sprite", 1, 8, 4, std::vector<u8>(8), { { "image", "uint64_t", 0, {} } } });
+
+        std::vector<u8> data;
+        MemoryWriter writer(data);
+        writer << schema;
+        settings.schema = root / "Components.schema";
+        assert(SaveFileAtomic(settings.schema, data) == SaveResult::Written);
+
+        WriteText(game / "Beta.level.json", R"({"actors": [{"sprite": {"image": "Game/Image.bitmap"}}]})");
     }
 
     // The status of each source the cook compiled, or the failure when it failed.
@@ -689,10 +612,10 @@ static void TestCookCompilesOnlyWhatChanged()
     std::tie(succeeded, statuses) = test.Cook();
     assert(succeeded && statuses["Game/Alpha.lua"] == Status::Compiled);
 
-    // The material reads its map, so it fails once the bitmap goes, and the bitmap is deleted.
+    // The level references the bitmap, so it fails once the bitmap goes, and the bitmap is deleted.
     std::filesystem::remove(test.game / "Image.png");
     std::tie(succeeded, statuses) = test.Cook();
-    assert(!succeeded && statuses["Game/Beta.material.json"] == Status::Failed);
+    assert(!succeeded && statuses["Game/Beta.level.json"] == Status::Failed);
     assert(!std::filesystem::exists(test.settings.output / "Game/Image.bitmap"));
 }
 
@@ -711,14 +634,14 @@ static void TestMountsReferenceEachOther()
 {
     CookTest test;
     const std::filesystem::path rocket = test.root / "Rocket";
-    WriteText(rocket / "Gamma.material.json", R"({"base_color_map": {"bitmap": "Game/Image.bitmap", "color_space": "linear"}})");
+    WriteText(rocket / "Gamma.level.json", R"({"actors": [{"sprite": {"image": "Game/Image.bitmap"}}]})");
     test.settings.mounts.push_back({ "Rocket", rocket });
 
     assert(test.Cook().first);
-    assert(std::filesystem::is_regular_file(test.settings.output / "Game/Beta.material") && std::filesystem::is_regular_file(test.settings.output / "Rocket/Gamma.material"));
+    assert(std::filesystem::is_regular_file(test.settings.output / "Game/Beta.level") && std::filesystem::is_regular_file(test.settings.output / "Rocket/Gamma.level"));
 
     // A reference to what no source cooks fails.
-    WriteText(rocket / "Gamma.material.json", R"({"base_color_map": {"bitmap": "Game/Missing.bitmap", "color_space": "linear"}})");
+    WriteText(rocket / "Gamma.level.json", R"({"actors": [{"sprite": {"image": "Game/Missing.bitmap"}}]})");
     assert(!test.Cook().first);
 }
 
@@ -796,6 +719,43 @@ static void TestAudioSamplesAre16Bit()
     assert(!test.Cook().first);
 }
 
+// What a project's compiler adds: a kind of its own, cooked from a source of its own.
+static std::vector<Output> NoteOutputs(const CompilationTask& task)
+{
+    return Single(task, "Note");
+}
+
+static void CompileNote(const CompilationTask& task, CompilationContext& context)
+{
+    Script script;
+    script.source = std::string(context.Read(task.source).size(), 'x');
+
+    context.Write(Single(task, "Note")[0], [&](const auto& path, const Links& links, std::string& error)
+    {
+        return WriteScript(path, script, links, error);
+    });
+}
+
+static void TestProjectCompiler()
+{
+    assert(RegisterAssetKind({ "Note", ".note", 1 }));
+    assert(!RegisterAssetKind({ "Note", ".other", 1 }) && !RegisterAssetKind({ "Other", ".bitmap", 1 }));
+    assert(RegisterCompiler({ "NoteCompilationTool", 1, { ".note.txt" }, {}, "", {}, NoteOutputs, CompileNote }));
+    assert(!RegisterCompiler({ "OtherCompilationTool", 1, { ".lua" }, {}, "", {}, NoteOutputs, CompileNote }));
+
+    CookTest test;
+    WriteText(test.game / "Delta.note.txt", "abc");
+
+    auto [succeeded, statuses] = test.Cook();
+    assert(succeeded && statuses["Game/Delta.note.txt"] == Status::Compiled);
+    assert(std::filesystem::is_regular_file(test.settings.output / "Game/Delta.note"));
+
+    // A level references the note by its path, as a level of the project would.
+    WriteText(test.game / "Beta.level.json", R"({"actors": [{"sprite": {"image": "Game/Delta.note"}}]})");
+    std::tie(succeeded, statuses) = test.Cook();
+    assert(succeeded && statuses["Game/Beta.level.json"] == Status::Compiled);
+}
+
 int main()
 {
     std::filesystem::remove_all(Directory);
@@ -809,14 +769,14 @@ int main()
     TestJson();
     TestExplain();
     TestRules();
-    TestGlb();
-    TestKernels();
+    TestBleed();
     TestCookCompilesOnlyWhatChanged();
     TestPlanningErrorKeepsOutputs();
     TestMountsReferenceEachOther();
     TestPackageIndexesTheManifestFirst();
     TestTextureSettingsReachTheBitmap();
     TestAudioSamplesAre16Bit();
+    TestProjectCompiler();
 
     std::filesystem::remove_all(Directory);
 

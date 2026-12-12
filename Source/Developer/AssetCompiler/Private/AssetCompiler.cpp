@@ -19,6 +19,7 @@
 #include <thread>
 
 #include <ECSUtils.h>
+#include <GraphicsUtils.h>
 #include <Utils/DirectoryWatcher.h>
 
 #include "AssetCompilerUtils.h"
@@ -34,8 +35,6 @@
 #include <unistd.h>
 #endif
 
-static_assert(sizeof(Vertex) == 60 && offsetof(Vertex, normal) == 12 && offsetof(Vertex, color) == 24 && offsetof(Vertex, uv0) == 28 && offsetof(Vertex, uv1) == 36 && offsetof(Vertex, tangent) == 44);
-
 namespace AssetCompiler
 {
     static constexpr std::string_view RulesFile = "AssetRules.json";
@@ -45,39 +44,6 @@ namespace AssetCompiler
     static constexpr std::string_view ReasonNames[] = { "new", "target_changed", "compiler_changed", "format_changed", "tool_changed", "settings_changed",
                                                         "source_changed", "dependency_changed", "output_missing", "reference_changed", "forced" };
     static constexpr std::string_view StatusNames[] = { "compiled", "up_to_date", "unchanged", "failed" };
-
-    template<typename T>
-    static SaveResult Save(const std::filesystem::path& path, T& asset, const Links& links, std::string& error, std::span<const u8> bulk = {})
-    {
-        const SaveResult result = ::SaveAsset(path, asset, links, bulk);
-
-        if (result == SaveResult::Failed)
-        {
-            error = std::format("failed to write {}", ToUtf8(path));
-        }
-
-        return result;
-    }
-
-    static AABB GetBounds(const MeshDesc& mesh, u32 first_index, u32 index_count)
-    {
-        AABB aabb;
-        aabb.min = Vector3((std::numeric_limits<float>::max)());
-        aabb.max = Vector3(std::numeric_limits<float>::lowest());
-
-        for (u32 corner = first_index; corner < first_index + index_count; ++corner)
-        {
-            const Vector3& position = mesh.vertices[mesh.indices[corner]].position;
-
-            for (u32 axis = 0; axis < 3; ++axis)
-            {
-                aabb.min.data[axis] = (std::min)(aabb.min.data[axis], position.data[axis]);
-                aabb.max.data[axis] = (std::max)(aabb.max.data[axis], position.data[axis]);
-            }
-        }
-
-        return aabb;
-    }
 
     SaveResult WriteBitmap(const std::filesystem::path& path, Bitmap& bitmap, std::span<const u8> texels, const Links& links, std::string& error)
     {
@@ -105,91 +71,6 @@ namespace AssetCompiler
         }
 
         return Save(path, bitmap, links, error, texels);
-    }
-
-    SaveResult WriteMaterial(const std::filesystem::path& path, Material& material, const Links& links, std::string& error)
-    {
-        // The material is written as it lies in memory, so its padding starts zeroed.
-        Material asset;
-        std::memset(&asset, 0, sizeof(asset));
-        asset.parameters.base_color = material.parameters.base_color;
-        asset.parameters.emissive = material.parameters.emissive;
-        asset.parameters.metallic = material.parameters.metallic;
-        asset.parameters.roughness = material.parameters.roughness;
-        asset.parameters.normal_scale = material.parameters.normal_scale;
-        asset.parameters.occlusion_strength = material.parameters.occlusion_strength;
-
-        MaterialMap Material::* const maps[] = { &Material::base_color_map, &Material::metallic_roughness_map, &Material::normal_map, &Material::occlusion_map, &Material::emissive_map };
-
-        for (u32 index = 0; index < std::size(maps); ++index)
-        {
-            const MaterialMap& source = material.*maps[index];
-            MaterialMap& target = asset.*maps[index];
-
-            if (source.uv_set >= 2 || source.color_space > ColorSpace::SRGB)
-            {
-                error = std::format("material map {} has UV set {} and color space {}", index, source.uv_set, static_cast<u32>(source.color_space));
-                return SaveResult::Failed;
-            }
-
-            target.bitmap = source.bitmap;
-            target.uv_scale = source.uv_scale;
-            target.uv_set = source.uv_set;
-            target.color_space = source.color_space;
-        }
-
-        return Save(path, asset, links, error);
-    }
-
-    SaveResult WriteMesh(const std::filesystem::path& path, const MeshDesc& mesh, const Links& links, std::string& error)
-    {
-        const u32 vertex_count = static_cast<u32>(mesh.vertices.size());
-        const u32 index_count = static_cast<u32>(mesh.indices.size());
-
-        if (vertex_count == 0 || index_count == 0 || index_count % 3 != 0)
-        {
-            error = std::format("a mesh of {} vertices cannot have {} indices", vertex_count, index_count);
-            return SaveResult::Failed;
-        }
-
-        const auto out_of_range = [&](u32 index)
-        {
-            return index >= vertex_count;
-        };
-
-        if (std::ranges::any_of(mesh.indices, out_of_range))
-        {
-            error = std::format("a mesh index is past the {} vertices", vertex_count);
-            return SaveResult::Failed;
-        }
-
-        Mesh asset;
-        asset.aabb = GetBounds(mesh, 0, index_count);
-        asset.vertex_count = vertex_count;
-        asset.index_count = index_count;
-
-        for (u32 index = 0; index < mesh.submeshes.size(); ++index)
-        {
-            const Submesh& submesh = mesh.submeshes[index];
-
-            if (submesh.index_count == 0 || static_cast<u64>(submesh.first_index) + submesh.index_count > index_count || submesh.material_slot >= mesh.material_slots.size())
-            {
-                error = std::format("mesh submesh {} is out of range", index);
-                return SaveResult::Failed;
-            }
-
-            asset.submeshes.push_back({ submesh.first_index, submesh.index_count, GetBounds(mesh, submesh.first_index, submesh.index_count), submesh.material_slot });
-        }
-
-        asset.material_slots = mesh.material_slots;
-
-        const size_t vertex_size = mesh.vertices.size() * sizeof(Vertex);
-        std::vector<u8> bulk(vertex_size + mesh.indices.size() * sizeof(u32));
-        std::memcpy(bulk.data(), mesh.vertices.data(), vertex_size);
-        std::memcpy(bulk.data() + vertex_size, mesh.indices.data(), mesh.indices.size() * sizeof(u32));
-        asset.geometry = { 0, bulk.size() };
-
-        return Save(path, asset, links, error, bulk);
     }
 
     SaveResult WriteFont(const std::filesystem::path& path, Font& font, const Links& links, std::string& error)
@@ -1026,7 +907,7 @@ namespace AssetCompiler
                 const auto planned = outputs.find(reference);
                 const AssetKindInfo* kind = FindAssetKind(reference);
 
-                if (planned == outputs.end() || kind == nullptr || planned->second.first != kind->kind)
+                if (planned == outputs.end() || kind == nullptr || planned->second.first != kind->name)
                 {
                     return std::pair(Reason::ReferenceChanged, reference);
                 }
