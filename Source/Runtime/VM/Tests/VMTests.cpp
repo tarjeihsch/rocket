@@ -456,11 +456,14 @@ static void CheckLogQueue()
     Log::Printf(Log::Sinks::Terminal | Log::Sinks::Console, "both\nlines");
 
     assert(VM::RunString(R"(
-        local message, level = PopConsoleMessage()
+        local message, level, time = PopConsoleMessage()
         assert(message == 'queued 1' and level == LogLevel.Info)
+        assert(time >= 0 and time <= GetLogTime())
 
-        message = PopConsoleMessage()
+        local later
+        message, level, later = PopConsoleMessage()
         assert(message == 'both\nlines')
+        assert(later >= time and later <= GetLogTime())
         assert(PopConsoleMessage() == nil)
     )", "=pop"));
 

@@ -9,6 +9,8 @@
 #include <string>
 #include <utility>
 
+#include <Utils/Time.h>
+
 #if defined(_WIN32)
     #include <io.h>
     #define IsTerminal _isatty
@@ -29,9 +31,18 @@ namespace
     // The most messages the console queue keeps, and the queue.
     constexpr size_t kConsoleQueueCapacity = 256;
 
+    struct ConsoleMessage
+    {
+        Log::Level level;
+        std::string text;
+        u64 ticks;
+    };
+
     std::mutex g_console_queue_mutex;
-    std::deque<std::pair<Log::Level, std::string>> g_console_queue;
+    std::deque<ConsoleMessage> g_console_queue;
     bool g_console_queue_enabled = false;
+
+    const u64 g_start_ticks = Clock::GetTicks();
 
     void DefaultSink(Log::Level level, const char* message)
     {
@@ -51,6 +62,8 @@ namespace
 
     void PrintV(Log::Level level, Log::Sinks sinks, const char* format, va_list arguments)
     {
+        const u64 ticks = Clock::GetTicks();
+
         char message[kMessageLength];
         std::vsnprintf(message, sizeof(message), format, arguments);
 
@@ -76,7 +89,7 @@ namespace
                     g_console_queue.pop_front();
                 }
 
-                g_console_queue.emplace_back(level, message);
+                g_console_queue.push_back({ level, message, ticks });
             }
         }
     }
@@ -102,7 +115,12 @@ namespace Log
         g_console_queue.clear();
     }
 
-    bool PopConsoleMessage(Level& level, char* message, u32 capacity)
+    double GetElapsedSeconds()
+    {
+        return Clock::GetDelta(g_start_ticks, Clock::GetTicks()).ToSeconds();
+    }
+
+    bool PopConsoleMessage(Level& level, char* message, u32 capacity, double& seconds)
     {
         std::lock_guard lock(g_console_queue_mutex);
 
@@ -111,11 +129,12 @@ namespace Log
             return false;
         }
 
-        const auto& [queued_level, queued_message] = g_console_queue.front();
-        const size_t length = std::min<size_t>(queued_message.size(), capacity - 1);
+        const ConsoleMessage& queued = g_console_queue.front();
+        const size_t length = std::min<size_t>(queued.text.size(), capacity - 1);
 
-        level = queued_level;
-        std::memcpy(message, queued_message.data(), length);
+        level = queued.level;
+        seconds = Clock::GetDelta(g_start_ticks, queued.ticks).ToSeconds();
+        std::memcpy(message, queued.text.data(), length);
         message[length] = '\0';
 
         g_console_queue.pop_front();

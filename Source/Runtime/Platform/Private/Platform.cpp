@@ -27,16 +27,16 @@ static_assert(u8(Key::Left) == 42 && u8(Key::Right) == 43 && u8(Key::Up) == 44 &
 static_assert(u8(Key::Insert) == 46 && u8(Key::Delete) == 47 && u8(Key::Home) == 48 && u8(Key::End) == 49 && u8(Key::PageUp) == 50 && u8(Key::PageDown) == 51);
 static_assert(u8(Key::LeftShift) == 52 && u8(Key::RightShift) == 53 && u8(Key::LeftCtrl) == 54 && u8(Key::RightCtrl) == 55);
 static_assert(u8(Key::LeftAlt) == 56 && u8(Key::RightAlt) == 57 && u8(Key::LeftMeta) == 58 && u8(Key::RightMeta) == 59);
-static_assert(u8(Key::F1) == 60 && u8(Key::F12) == 71);
+static_assert(u8(Key::F1) == 60 && u8(Key::F12) == 71 && u8(Key::Grave) == 72);
 static_assert(u8(Button::Unknown) == 0 && u8(Button::Left) == 1 && u8(Button::Middle) == 2 && u8(Button::Right) == 3 && u8(Button::X1) == 4 && u8(Button::X2) == 5);
 static_assert(u8(Input::ModifierKey::None) == 0 && u8(Input::ModifierKey::Ctrl) == 1 && u8(Input::ModifierKey::Shift) == 2 && u8(Input::ModifierKey::Alt) == 4);
-static_assert(u8(Input::Context::UI) == 0 && u8(Input::Context::Game) == 1);
+static_assert(u8(Input::Context::Console) == 0 && u8(Input::Context::UI) == 1 && u8(Input::Context::Game) == 2);
 
 // A script names a key or a button by its number, which has to be one of the enum, the
 // last of which these name, or the arrays that hold their state would be read past the end.
 static bool IsKey(uint32_t key)
 {
-    return key <= static_cast<uint32_t>(Key::F12);
+    return key <= static_cast<uint32_t>(Key::Grave);
 }
 
 static bool IsButton(uint32_t button)

@@ -135,12 +135,15 @@ void UI_BeginColumn();
 void UI_EndColumn();
 void UI_BeginPanel(const char* id, const UILayout* layout);
 void UI_EndPanel();
+void UI_BeginOverlay(const char* id, const UILayout* layout);
+void UI_ClearActive();
 void UI_BeginWorldPanel(const char* id, const float* transform, const UILayout* layout);
 float UI_BeginScrollView(const char* id, float height);
 void UI_EndScrollView();
 float UI_GetViewportWidth();
 float UI_GetViewportHeight();
 float UI_MeasureText(const char* text);
+float UI_GetTextHeight();
 void UI_SetNextSize(const UISize* width, const UISize* height);
 void UI_GetDefaultLayout(UILayout* layout);
 bool UI_Button(const char* label);
@@ -204,7 +207,8 @@ void Audio_SetBusVolume(uint32_t bus, float volume);
 void Audio_GetDefaultParams(PlayParams* params);
 
 void Log_SetConsoleQueue(bool enabled);
-bool Log_PopConsoleMessage(char* message, uint32_t capacity, uint8_t* level);
+bool Log_PopConsoleMessage(char* message, uint32_t capacity, uint8_t* level, double* seconds);
+double Log_GetElapsedSeconds();
 
 uint32_t Stats_GetGroupCount();
 void* Stats_GetGroup(uint32_t index);
@@ -364,6 +368,7 @@ LogLevel = { Info = 0, Warning = 1, Error = 2 }
 local MessageCapacity = 2048
 local message = ffi.new("char[?]", MessageCapacity)
 local level = ffi.new("uint8_t[1]")
+local seconds = ffi.new("double[1]")
 
 -- Keeps the messages sent to the console, up to the most recent ones, until they are taken. Turning
 -- it off or on again empties it.
@@ -371,13 +376,19 @@ function SetConsoleQueue(enabled)
     C.Log_SetConsoleQueue(enabled)
 end
 
--- The oldest message of the queue and its Level, or nil when there is none.
+-- The oldest message of the queue, its Level and the seconds since the log started at which it
+-- was logged, or nil when there is none.
 function PopConsoleMessage()
-    if not C.Log_PopConsoleMessage(message, MessageCapacity, level) then
+    if not C.Log_PopConsoleMessage(message, MessageCapacity, level, seconds) then
         return nil
     end
 
-    return ffi.string(message), level[0]
+    return ffi.string(message), level[0], seconds[0]
+end
+
+-- The seconds since the log started, on the clock of the times PopConsoleMessage gives.
+function GetLogTime()
+    return C.Log_GetElapsedSeconds()
 end
 
 -- The names of the commands, and of the variables, in the order they were registered.
@@ -580,13 +591,14 @@ Key = enum({
     "Insert", "Delete", "Home", "End", "PageUp", "PageDown",
     "LeftShift", "RightShift", "LeftCtrl", "RightCtrl", "LeftAlt", "RightAlt", "LeftMeta", "RightMeta",
     "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+    "Grave",
 })
 
 Button = enum({ "Unknown", "Left", "Middle", "Right", "X1", "X2" })
 
 -- The modifiers are flags, which a set of them is made of with bit.bor.
 Modifier = { None = 0, Ctrl = 1, Shift = 2, Alt = 4 }
-Context = { UI = 0, Game = 1 }
+Context = { Console = 0, UI = 1, Game = 2 }
 Device = { Mouse = 0, Keyboard = 1 }
 
 local Game = Context.Game
@@ -989,6 +1001,16 @@ function EndPanel()
     C.UI_EndPanel()
 end
 
+-- A panel drawn over every window, which takes the mouse from what is under it. Closed with EndPanel.
+function BeginOverlay(id, fields)
+    C.UI_BeginOverlay(id, getLayout(fields))
+end
+
+-- Ends the edit of the active widget, such as a text field.
+function ClearActive()
+    C.UI_ClearActive()
+end
+
 -- The transform is the 16 numbers of a Matrix4x4f, in the order they lie in memory.
 function BeginWorldPanel(id, transform, fields)
     C.UI_BeginWorldPanel(id, ffi.new("float[16]", transform), getLayout(fields))
@@ -1196,6 +1218,16 @@ end
 
 function GetViewportHeight()
     return C.UI_GetViewportHeight()
+end
+
+-- The width of the text on one line, and the height of a line, in the font and size of the
+-- theme. Both are 0 while the font is not loaded.
+function MeasureText(text)
+    return C.UI_MeasureText(text)
+end
+
+function GetTextHeight()
+    return C.UI_GetTextHeight()
 end
 
 function PushID(id)

@@ -43,6 +43,13 @@ namespace UI
     void BeginPanel(const char* id, const UILayout& layout);
     void EndPanel();
 
+    // A panel root drawn over every window, which takes the mouse from what is
+    // under it. Overlays keep the order they are declared in. Closed with EndPanel.
+    void BeginOverlay(const char* id, const UILayout& layout);
+
+    // Ends the edit of the active widget, such as a text field.
+    void ClearActive();
+
     // A panel placed in the level instead of on the screen, which takes the same
     // widgets and is closed with EndPanel. The transform takes the layout to the
     // level: a pixel is a unit of it, so its scale is the size of a pixel in the
@@ -121,6 +128,8 @@ extern "C"
     UI_API void UI_EndColumn();
     UI_API void UI_BeginPanel(const char* id, const UILayout* layout);
     UI_API void UI_EndPanel();
+    UI_API void UI_BeginOverlay(const char* id, const UILayout* layout);
+    UI_API void UI_ClearActive();
     UI_API void UI_BeginWorldPanel(const char* id, const float* transform, const UILayout* layout);
     UI_API float UI_BeginScrollView(const char* id, float height);
     UI_API void UI_EndScrollView();
@@ -130,6 +139,10 @@ extern "C"
     // The width of text set on one line in the font and size of the theme, or 0 while the
     // font is not loaded.
     UI_API float UI_MeasureText(const char* text);
+
+    // The height of a line of text in the font and size of the theme, or 0 while the font is
+    // not loaded.
+    UI_API float UI_GetTextHeight();
     UI_API void UI_SetNextSize(const UISize* width, const UISize* height);
     UI_API void UI_GetDefaultLayout(UILayout* layout);
     UI_API bool UI_Button(const char* label);

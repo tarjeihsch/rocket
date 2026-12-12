@@ -45,9 +45,13 @@ namespace Log
     // messages, and turning it off or on again empties it. Any thread can log.
     void SetConsoleQueue(bool enabled);
 
+    // The seconds since the log started, on the clock the queued messages are stamped with.
+    double GetElapsedSeconds();
+
     // Takes the oldest message out of the queue and copies it to the buffer, cut to the
-    // capacity with its terminator. Returns false when the queue is empty.
-    bool PopConsoleMessage(Level& level, char* message, u32 capacity);
+    // capacity with its terminator, with the seconds since the log started at which it was
+    // logged. Returns false when the queue is empty.
+    bool PopConsoleMessage(Level& level, char* message, u32 capacity, double& seconds);
 
     // Without sinks, the message goes to the terminal.
     void Printf(const char* format, ...);

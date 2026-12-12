@@ -8,9 +8,11 @@ namespace Input
 {
     // The readers of the frame's input, in the order they read it. A context that
     // captures a device hides it from every context after it until the frame
-    // ends, so a click on a button does not also turn the camera.
+    // ends, so a click on a button does not also turn the camera. The console
+    // reads first, so the keys typed into it reach neither the UI nor the game.
     enum class Context : u8
     {
+        Console,
         UI,
         Game,
     };

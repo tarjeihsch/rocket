@@ -126,6 +126,8 @@ static Key GetKey(int32_t key)
 		case GLFW_KEY_F11: return Key::F11;
 		case GLFW_KEY_F12: return Key::F12;
 
+		case GLFW_KEY_GRAVE_ACCENT: return Key::Grave;
+
 		default: return Key::Unknown;
     }
 }

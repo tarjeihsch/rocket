@@ -264,6 +264,33 @@ static void CheckWorldPanel()
     assert(g_ui_context.world_roots[0].node->layout.width.value == 10.0f);
 }
 
+// An overlay is a root above every window that takes the mouse, and ClearActive ends the edit of
+// a text field.
+static void CheckOverlay()
+{
+    BeginFrame();
+
+    assert(VM::RunString(R"(
+
+        BeginOverlay('over', { width = { sizing = Sizing.Fixed, value = 10 } })
+        Text('on top')
+        EndPanel()
+
+        assert(GetTextHeight() == 0 and MeasureText('x') == 0)
+    )", "=overlay"));
+
+    CheckBalanced();
+
+    const UINode& overlay = g_ui_context.elements.at(HashName("over", Seed));
+
+    assert(overlay.layer == UIOverlayLayer && overlay.interactive && overlay.parent == nullptr);
+    assert(g_ui_context.roots.size() == 1 && g_ui_context.roots[0] == &overlay);
+
+    g_ui_context.active = HashName("field", Seed);
+    assert(VM::RunString("ClearActive()", "=clear"));
+    assert(g_ui_context.active == InvalidUIId);
+}
+
 // Each variable of the theme has a function that sets it and gives back the value it replaced.
 static void CheckTheme()
 {
@@ -379,6 +406,7 @@ int main(int argc, char** argv)
     CheckNextSize();
     CheckWidgets();
     CheckWorldPanel();
+    CheckOverlay();
     CheckTheme();
 
     Module::Unregister(Module::GetModule("VMModule"));

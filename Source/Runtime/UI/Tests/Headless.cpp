@@ -87,6 +87,25 @@ namespace
         UI::EndPanel();
     }
 
+    // An overlay declared before a window still draws over it.
+    void DeclareLayered(float)
+    {
+        g_ui_theme.window_color = Vector4(0.0f, 0.0f, Half, 1.0f);
+        UI::BeginOverlay("Over", MakeRootLayout(16.0f, 16.0f, { UISizing::Fixed, 24.0f }, { UISizing::Fixed, 24.0f }));
+        UI::EndPanel();
+
+        g_ui_theme.window_color = Vector4(0.0f, Half, 0.0f, 1.0f);
+        g_ui_theme.window_position = Vector2(0.0f, 0.0f);
+        UI::SetNextSize({ UISizing::Fixed, 64.0f }, { UISizing::Fixed, 64.0f });
+        UI::BeginWindow("Under");
+        UI::EndWindow();
+    }
+
+    bool IsOverlayColor(Pixel pixel)
+    {
+        return pixel.r == 0 && pixel.g == 0 && IsNear(pixel.b, HalfEncoded);
+    }
+
     Graphics::Array<u8> g_readback;
 
     // Before the UI draws.
@@ -205,6 +224,19 @@ int main()
     }
 
     assert(HasText(image));
+
+    TickScheduler::Unregister("UIHeadlessDeclare");
+    TickScheduler::Register(TickScheduler::Stage::Simulation, 0, "UIHeadlessDeclare", DeclareLayered);
+
+    for (u32 attempt = 0; attempt < MaxFrames && !IsOverlayColor(image.At(28, 28)); ++attempt)
+    {
+        image = ReadBack();
+    }
+
+    assert(IsOverlayColor(image.At(28, 28)));
+
+    const Pixel window = image.At(56, 56);
+    assert(!IsBlack(window) && !IsOverlayColor(window));
 
     TickScheduler::Unregister("UIHeadlessDeclare");
     AssetManager::Get().Unpin(font);

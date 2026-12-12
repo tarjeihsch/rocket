@@ -162,24 +162,32 @@ extern "C"
 
     // The queue of the log for a console in a script. While it is on, the messages sent to
     // the console are kept, and Log_PopConsoleMessage takes the oldest out into the buffer,
-    // cut to its capacity, with 0 an info, 1 a warning and 2 an error written to level.
-    // Returns false when there is none.
+    // cut to its capacity, with 0 an info, 1 a warning and 2 an error written to level, and
+    // the seconds since the log started at which it was logged written to seconds. Returns
+    // false when there is none.
     CORE_API inline void Log_SetConsoleQueue(bool enabled)
     {
         Log::SetConsoleQueue(enabled);
     }
 
-    CORE_API inline bool Log_PopConsoleMessage(char* message, uint32_t capacity, uint8_t* level)
+    CORE_API inline bool Log_PopConsoleMessage(char* message, uint32_t capacity, uint8_t* level, double* seconds)
     {
         Log::Level popped = Log::Level::Info;
-        const bool found = Log::PopConsoleMessage(popped, message, capacity);
+        double popped_seconds = 0.0;
+        const bool found = Log::PopConsoleMessage(popped, message, capacity, popped_seconds);
 
         if (found)
         {
             *level = static_cast<uint8_t>(popped);
+            *seconds = popped_seconds;
         }
 
         return found;
+    }
+
+    CORE_API inline double Log_GetElapsedSeconds()
+    {
+        return Log::GetElapsedSeconds();
     }
 
     // The stats of the engine, for the overlay of a script. A group and a stat are handles the

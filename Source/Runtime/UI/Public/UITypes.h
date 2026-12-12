@@ -23,6 +23,9 @@ using UIId = u64;
 
 inline constexpr UIId InvalidUIId = 0;
 
+// The layer of every overlay, above any a window gets.
+inline constexpr u32 UIOverlayLayer = 0xFFFFFFFFu;
+
 struct FontGlyph
 {
     u32 unicode;

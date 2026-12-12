@@ -13,6 +13,7 @@
 #include <string_view>
 
 #include <Asset.h>
+#include <CVar.h>
 #include <Graphics.h>
 #include <GraphicsUtils.h>
 #include <Hash.h>
@@ -411,6 +412,30 @@ void UI::EndPanel()
 {
     CloseElement();
     g_ui_context.id_stack.Pop();
+}
+
+void UI::BeginOverlay(const char* id, const UILayout& layout)
+{
+    UIContext& context = g_ui_context;
+
+    ensure(context.parent_stack.Size() == 0);
+
+    const UIId overlay_id = GetID(id);
+
+    UILayout overlay_layout = layout;
+    TakeNextSize(overlay_layout);
+
+    UINode& overlay = DeclareElement(overlay_id, overlay_layout, true);
+    overlay.layer = UIOverlayLayer;
+    SetRect(overlay, g_ui_theme.window_color, 0.0f);
+
+    context.id_stack.Push(overlay_id);
+    OpenElement(overlay, overlay_id);
+}
+
+void UI::ClearActive()
+{
+    g_ui_context.active = InvalidUIId;
 }
 
 void UI::BeginWorldPanel(const char* id, const Matrix4x4f& transform, const UILayout& layout)
@@ -1372,6 +1397,16 @@ UI_API void UI_EndPanel()
     UI::EndPanel();
 }
 
+UI_API void UI_BeginOverlay(const char* id, const UILayout* layout)
+{
+    UI::BeginOverlay(id, *layout);
+}
+
+UI_API void UI_ClearActive()
+{
+    UI::ClearActive();
+}
+
 UI_API void UI_BeginWorldPanel(const char* id, const float* transform, const UILayout* layout)
 {
     Matrix4x4f matrix;
@@ -1400,6 +1435,13 @@ UI_API float UI_MeasureText(const char* text)
     const Font* font = FindFont(g_ui_theme.font);
 
     return font != nullptr ? MeasureText(*font, text, g_ui_theme.font_size).x : 0.0f;
+}
+
+UI_API float UI_GetTextHeight()
+{
+    const Font* font = FindFont(g_ui_theme.font);
+
+    return font != nullptr ? MeasureText(*font, "", g_ui_theme.font_size).y : 0.0f;
 }
 
 UI_API void UI_EndScrollView()
@@ -1691,6 +1733,10 @@ static void TickUIRender(float)
 
     device.Submit({ &list, 1 });
 }
+
+// Read by the console script each frame.
+static CVar<float> CVarConsoleHeight("console_height", 0.4f, { 0.1f, 1.0f });
+static CVar<bool> CVarConsoleTimestamps("console_timestamps", true);
 
 // The scripts of the console and the stats overlay, which every game runs.
 static constexpr const char* EngineScripts[] = { "Rocket/Scripts/Console.script", "Rocket/Scripts/StatsOverlay.script" };
