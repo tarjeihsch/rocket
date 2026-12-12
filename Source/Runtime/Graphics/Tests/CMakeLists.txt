@@ -1,9 +1,13 @@
+cmake_minimum_required(VERSION 3.24)
+
 # Graphics without a window, through Vulkan, as the editor runs it.
 add_executable(GraphicsTest GraphicsTests.cpp)
 target_link_libraries(GraphicsTest PRIVATE Rocket::Graphics Rocket::Platform)
 
 # Whole, so the modules the test finds by name are linked.
 set_property(TARGET GraphicsTest PROPERTY LINK_LIBRARY_OVERRIDE "WHOLE_ARCHIVE,Core,Platform,RHI,Graphics")
+
+add_test(NAME GraphicsBoundary COMMAND ${CMAKE_COMMAND} "-DROOTS=${RK_PATH_SOURCE}/Runtime/UI" -P ${CMAKE_CURRENT_SOURCE_DIR}/Boundary.cmake)
 
 if(RK_RHI_VULKAN)
     set(graphics_slangc ${RK_PATH_BINARIES}/ThirdParty/slangc.exe)

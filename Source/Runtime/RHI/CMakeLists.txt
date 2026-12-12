@@ -23,8 +23,8 @@ file(GLOB_RECURSE RHI_PRIVATE_HEADERS
 )
 
 file(GLOB_RECURSE RHI_PRIVATE_SOURCES
-    ${CMAKE_CURRENT_LIST_DIR}/*.c
-    ${CMAKE_CURRENT_LIST_DIR}/*.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Private/*.c
+    ${CMAKE_CURRENT_LIST_DIR}/Private/*.cpp
 )
 
 target_sources(RHI PRIVATE 
@@ -61,3 +61,7 @@ if(RK_RHI_VULKAN)
 endif()
 
 set_target_properties(RHI PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(ROCKET_BUILD_TESTS)
+    add_subdirectory(Tests)
+endif()

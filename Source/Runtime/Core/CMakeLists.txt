@@ -37,3 +37,7 @@ target_include_directories(Core
 )
 
 set_target_properties(Core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(ROCKET_BUILD_TESTS)
+    add_subdirectory(Tests)
+endif()

@@ -67,6 +67,9 @@ if(ROCKET_BUILD_TESTS)
     enable_testing()
 endif()
 
+# rocket_compile_assets(), which a game that adds Rocket calls to cook its assets, as the tests do.
+include(${CMAKE_CURRENT_SOURCE_DIR}/CMake/RocketAssetCompiler.cmake)
+
 add_subdirectory(Source/Runtime/Core)
 add_subdirectory(Source/Runtime/Platform)
 add_subdirectory(Source/Runtime/RHI)
@@ -79,11 +82,13 @@ add_subdirectory(Source/Runtime/VM)
 add_subdirectory(Source/Runtime/ECS)
 add_subdirectory(Source/Developer/AssetCompiler)
 
-# rocket_compile_assets(), which a game that adds Rocket calls to cook its assets, as the tests do.
-include(${CMAKE_CURRENT_SOURCE_DIR}/CMake/RocketAssetCompiler.cmake)
-
 if(ROCKET_BUILD_TESTS)
-    add_subdirectory(Source/Tests)
+    add_custom_target(Tests)
+    add_dependencies(Tests RHIBackendTest RHIComputeTest CoreTest GraphicsTest VMTest ECSTest ECSScriptTest PlatformTest UIScriptTest AudioTest AssetCompilerTest)
+
+    if(RK_RHI_VULKAN)
+        add_dependencies(Tests UIHeadlessTest UIEngineScriptsTest)
+    endif()
 endif()
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
@@ -91,7 +96,7 @@ set_target_properties(glfw PROPERTIES FOLDER "ThirdParty/glfw")
 
 # Puts every target of Rocket under the Rocket folder, so a game that adds Rocket keeps its
 # own targets apart in an IDE that shows folders. A target with no folder of its own takes
-# the one its directory is in under Source: Runtime, Developer or Tests.
+# the one its directory is in under Source: Runtime or Developer.
 function(rocket_set_folders directory)
     get_property(targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
 

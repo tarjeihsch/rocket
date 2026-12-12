@@ -46,3 +46,7 @@ target_link_libraries(Platform
 )
 
 set_target_properties(Platform PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(ROCKET_BUILD_TESTS)
+    add_subdirectory(Tests)
+endif()

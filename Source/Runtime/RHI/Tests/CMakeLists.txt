@@ -7,7 +7,7 @@ endif()
 
 enable_testing()
 # The shader compiler Rocket ships.
-set(RHI_SLANGC ${CMAKE_CURRENT_SOURCE_DIR}/../../../Binaries/ThirdParty/slangc.exe)
+set(RHI_SLANGC ${CMAKE_CURRENT_SOURCE_DIR}/../../../../Binaries/ThirdParty/slangc.exe)
 
 add_test(NAME VulkanShaderBufferPointers
     COMMAND ${RHI_SLANGC} ${CMAKE_CURRENT_SOURCE_DIR}/ShaderBufferPointers.slang

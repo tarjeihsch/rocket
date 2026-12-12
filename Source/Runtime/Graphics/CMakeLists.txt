@@ -16,8 +16,8 @@ file(GLOB_RECURSE GRAPHICS_PRIVATE_HEADERS
 )
 
 file(GLOB_RECURSE GRAPHICS_PRIVATE_SOURCES
-    ${CMAKE_CURRENT_LIST_DIR}/*.c
-    ${CMAKE_CURRENT_LIST_DIR}/*.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Private/*.c
+    ${CMAKE_CURRENT_LIST_DIR}/Private/*.cpp
 )
 
 target_sources(Graphics PRIVATE 
@@ -52,3 +52,7 @@ else()
 endif()
 
 set_target_properties(Graphics PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(ROCKET_BUILD_TESTS)
+    add_subdirectory(Tests)
+endif()

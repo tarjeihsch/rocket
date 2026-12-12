@@ -16,7 +16,7 @@ file(GLOB_RECURSE AUDIO_PRIVATE_HEADERS
 )
 
 file(GLOB_RECURSE AUDIO_PRIVATE_SOURCES
-    ${CMAKE_CURRENT_LIST_DIR}/*.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Private/*.cpp
 )
 
 target_sources(Audio PRIVATE
@@ -49,3 +49,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 set_target_properties(Audio PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(ROCKET_BUILD_TESTS)
+    add_subdirectory(Tests)
+endif()

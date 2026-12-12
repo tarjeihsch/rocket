@@ -16,8 +16,8 @@ file(GLOB_RECURSE PHYSICS_PRIVATE_HEADERS
 )
 
 file(GLOB_RECURSE PHYSICS_PRIVATE_SOURCES
-    ${CMAKE_CURRENT_LIST_DIR}/*.c
-    ${CMAKE_CURRENT_LIST_DIR}/*.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Private/*.c
+    ${CMAKE_CURRENT_LIST_DIR}/Private/*.cpp
 )
 
 # Box3D is compiled straight into this module. Only its library sources and
