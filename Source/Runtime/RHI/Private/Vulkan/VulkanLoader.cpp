@@ -1,3 +1,5 @@
+#if RK_RHI_VULKAN
+
 #define VMA_IMPLEMENTATION
 #define VMA_STATIC_VULKAN_FUNCTIONS 0
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 0
@@ -301,3 +303,5 @@ namespace RHI
         LOAD_DEVICE(device, vkCmdEndDebugUtilsLabelEXT);
     }
 }
+
+#endif

@@ -6,7 +6,7 @@
 #include <stdexcept>
 
 #if RK_RHI_VULKAN
-    #include <VulkanRHIModule.h>
+    #include "Vulkan/VulkanRHIModule.h"
 #endif
 
 static RHI::IRHI* s_rhi = nullptr;

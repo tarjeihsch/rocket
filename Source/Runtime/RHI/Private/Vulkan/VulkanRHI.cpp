@@ -1,9 +1,11 @@
+#if RK_RHI_VULKAN
+
 #include "VulkanRHI.h"
 
 #include "Application.h"
 #include "Common/RHI.h"
 #include "VulkanRHITypes.h"
-#include <VulkanRHIModule.h>
+#include "VulkanRHIModule.h"
 
 #include <algorithm>
 #include <cstring>
@@ -2481,3 +2483,5 @@ namespace RHI
         RHI::vkDeviceWaitIdle(g_logical_device);
     }
 }
+
+#endif
