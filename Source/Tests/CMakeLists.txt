@@ -27,7 +27,7 @@ add_subdirectory(Audio)
 add_test(NAME Audio COMMAND AudioTest)
 
 add_custom_target(Tests)
-add_dependencies(Tests RHIBackendTest RHIComputeTest CoreTest GraphicsTest VMTest ECSTest ECSScriptTest PlatformTest UIScriptTest AudioTest ProjectCreationTest AssetCompilerTest)
+add_dependencies(Tests RHIBackendTest RHIComputeTest CoreTest GraphicsTest VMTest ECSTest ECSScriptTest PlatformTest UIScriptTest AudioTest AssetCompilerTest)
 if(ROCKET_ENABLE_VULKAN)
     add_dependencies(Tests UIHeadlessTest UIEngineScriptsTest)
 endif()

@@ -17,15 +17,9 @@ Every configuration builds inside `Build`.
 
 ## Creating a project
 
-Rocket is used where it is checked out; there is no install step. Build
-`ProjectCreationTool` and run it to create a game from one of the `Templates`:
-
-```
-ProjectCreationTool --template EmptyProject_2D --name MyGame --output <folder>
-```
-
-The game's presets set `ROCKET_ROOT` to this checkout, and its `CMakeLists.txt` adds Rocket
-with `add_subdirectory(${ROCKET_ROOT} Rocket)`, so Rocket builds with the game, in the same
+Rocket is used where it is checked out; there is no install step. A game sets `ROCKET_ROOT`
+to this checkout, and its `CMakeLists.txt` adds Rocket with
+`add_subdirectory(${ROCKET_ROOT} Rocket)`, so Rocket builds with the game, in the same
 configuration. Point a game at another checkout with `-DROCKET_ROOT=<path>`.
 
 ## Cooking

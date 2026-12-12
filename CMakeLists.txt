@@ -43,14 +43,12 @@ add_compile_definitions($<$<CONFIG:Release,Dist>:RK_RELEASE=1>)
 # these are paths into this checkout.
 set(RK_PATH_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 set(RK_PATH_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
-set(RK_PATH_TEMPLATES "${CMAKE_CURRENT_SOURCE_DIR}/Templates")
 set(RK_PATH_BINARIES "${CMAKE_CURRENT_SOURCE_DIR}/Binaries")
 set(RK_PATH_ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/Assets")
 
 add_compile_definitions(
     "RK_PATH_ROOT=\"${RK_PATH_ROOT}\""
     "RK_PATH_SOURCE=\"${RK_PATH_SOURCE}\""
-    "RK_PATH_TEMPLATES=\"${RK_PATH_TEMPLATES}\""
     "RK_PATH_BINARIES=\"${RK_PATH_BINARIES}\""
     "RK_PATH_ASSETS=\"${RK_PATH_ASSETS}\""
 )
@@ -83,7 +81,6 @@ add_subdirectory(Source/Runtime/Physics)
 add_subdirectory(Source/Runtime/VM)
 add_subdirectory(Source/Runtime/ECS)
 add_subdirectory(Source/Developer/AssetCompiler)
-add_subdirectory(Source/Developer/ProjectCreationTool)
 
 # rocket_compile_assets(), which a game that adds Rocket calls to cook its assets, as the tests do.
 include(${CMAKE_CURRENT_SOURCE_DIR}/CMake/RocketAssetCompiler.cmake)
