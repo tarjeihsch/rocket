@@ -1,12 +1,12 @@
 # Fails when a client of Graphics reaches the RHI itself: the clients record through Graphics'
-# passes and commands, and use the RHI's value types only.
+# primitives and commands, and use the RHI's value types only.
 # cmake -DROOTS=<dir>;<dir> -P Boundary.cmake
 
 set(FORBIDDEN
     "RHI::Get[A-Za-z]*\\("
     "GetCommandList\\("
     "GPUCommandList"
-    "RHI::GPU(Buffer|Texture|Sampler|Shader|GraphicsPipeline|ComputePipeline|Fence)[^A-Za-z]"
+    "RHI::GPU(Buffer|Texture|Sampler|Shader|GraphicsPipeline|ComputePipeline|Semaphore|Queue|CommandAllocator|Fence)[^A-Za-z]"
 )
 
 set(VIOLATIONS "")

@@ -1,66 +1,58 @@
 #pragma once
 
 #ifndef GRAPHICS_API
-#if defined(_WIN32)
-#define GRAPHICS_API __declspec(dllexport)
-#else
-#define GRAPHICS_API __attribute__((visibility("default")))
-#endif
+    #if defined(_WIN32)
+        #define GRAPHICS_API __declspec(dllexport)
+    #else
+        #define GRAPHICS_API __attribute__((visibility("default")))
+    #endif
 #endif
 
-// The bindless tables of the RHI. Every texture takes a pair of slots: its regular view and its
-// sRGB view.
+#ifndef GRAPHICS_FRAMES_IN_FLIGHT
+    #define GRAPHICS_FRAMES_IN_FLIGHT 2u
+#endif
+
+#ifndef GRAPHICS_MAX_COLOR_ATTACHMENTS
+    #define GRAPHICS_MAX_COLOR_ATTACHMENTS 8u
+#endif
+
+#ifndef GRAPHICS_PUSH_CONSTANT_SIZE
+    #define GRAPHICS_PUSH_CONSTANT_SIZE 128u
+#endif
+
 #ifndef GRAPHICS_TEXTURE_SLOT_COUNT
-#define GRAPHICS_TEXTURE_SLOT_COUNT 2048
+    #define GRAPHICS_TEXTURE_SLOT_COUNT 16384u
 #endif
 
 #ifndef GRAPHICS_STORAGE_TEXTURE_SLOT_COUNT
-#define GRAPHICS_STORAGE_TEXTURE_SLOT_COUNT 64
-#endif
-
-// Push data, per-frame buffers and the writes into buffer pools of one frame.
-#ifndef GRAPHICS_FRAME_UPLOAD_CAPACITY
-#define GRAPHICS_FRAME_UPLOAD_CAPACITY (16ull << 20)
-#endif
-
-// The bytes of buffer pool writes a frame makes, out of GRAPHICS_FRAME_UPLOAD_CAPACITY.
-#ifndef GRAPHICS_POOL_WRITE_FRAME_BUDGET
-#define GRAPHICS_POOL_WRITE_FRAME_BUDGET (8ull << 20)
-#endif
-
-// The vertices and indices the geometry pools have room for at first.
-#ifndef GRAPHICS_VERTEX_POOL_CAPACITY
-#define GRAPHICS_VERTEX_POOL_CAPACITY (1ull << 19)
-#endif
-
-#ifndef GRAPHICS_INDEX_POOL_CAPACITY
-#define GRAPHICS_INDEX_POOL_CAPACITY (1ull << 21)
-#endif
-
-// The staging memory of asset uploads in flight. It holds the largest cooked bitmap twice over, so
-// the next asset can fill its block while the last one copies.
-#ifndef GRAPHICS_UPLOAD_RING_CAPACITY
-#define GRAPHICS_UPLOAD_RING_CAPACITY (64ull << 21)
-#endif
-
-#ifndef GRAPHICS_UPLOAD_ALIGNMENT
-#define GRAPHICS_UPLOAD_ALIGNMENT 16ull
-#endif
-
-// The batches of asset uploads the transfer queue can have in flight.
-#ifndef GRAPHICS_UPLOAD_COMMAND_LIST_COUNT
-#define GRAPHICS_UPLOAD_COMMAND_LIST_COUNT 3
+    #define GRAPHICS_STORAGE_TEXTURE_SLOT_COUNT 1024u
 #endif
 
 #ifndef GRAPHICS_MAX_ANISOTROPY
-#define GRAPHICS_MAX_ANISOTROPY 16.0f
+    #define GRAPHICS_MAX_ANISOTROPY 16.0f
 #endif
 
-// The longest side of a stat thumbnail, in pixels.
-#ifndef GRAPHICS_STAT_THUMBNAIL_SIZE
-#define GRAPHICS_STAT_THUMBNAIL_SIZE 320u
+// The host memory uploads stage their data in, reused once the copies are done. An upload
+// that does not fit gets staging of its own.
+#ifndef GRAPHICS_UPLOAD_RING_SIZE
+    #define GRAPHICS_UPLOAD_RING_SIZE (64ull * 1024 * 1024)
 #endif
 
-#ifndef GRAPHICS_HWRT_MAX_INSTANCES
-#define GRAPHICS_HWRT_MAX_INSTANCES (1u << 14)
+// The staged bytes the copy queue is given each frame. A frame that uploads more spreads its
+// uploads over the frames after it, unless a list uses them first.
+#ifndef GRAPHICS_UPLOAD_BUDGET
+    #define GRAPHICS_UPLOAD_BUDGET (32ull * 1024 * 1024)
+#endif
+
+// The ring frame arrays come from. A frame that needs more gets buffers of its own for the rest.
+#ifndef GRAPHICS_FRAME_RING_SIZE
+    #define GRAPHICS_FRAME_RING_SIZE (16ull * 1024 * 1024)
+#endif
+
+#ifndef GRAPHICS_HEADLESS_WIDTH
+    #define GRAPHICS_HEADLESS_WIDTH 1280u
+#endif
+
+#ifndef GRAPHICS_HEADLESS_HEIGHT
+    #define GRAPHICS_HEADLESS_HEIGHT 720u
 #endif

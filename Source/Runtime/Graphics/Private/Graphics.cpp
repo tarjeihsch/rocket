@@ -1,1612 +1,3109 @@
 #include "Graphics.h"
 
 #include <algorithm>
-#include <array>
-#include <cstddef>
+#include <bit>
 #include <cstring>
+#include <deque>
+#include <format>
 #include <memory>
 #include <string>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 
 #include <Application.h>
-#include <Asset.h>
 #include <Assertion.h>
+#include <Asset.h>
+#include <CVar.h>
+#include <Common/RHI.h>
+#include <Hash.h>
 #include <Jobs/JobResume.h>
-#include <Jobs/JobSystem.h>
 #include <Log.h>
-#include <Math/MathUtils.h>
-#include <Module.h>
-#include <TickScheduler.h>
 #include <Window.h>
 
-#include "GraphicsGlobals.h"
 #include "GraphicsUtils.h"
 
-// The Vertex the scripts' FFI declares, with the color as its packed u32.
-static_assert(sizeof(Vertex) == 60 && sizeof(Color32) == 4);
-static_assert(offsetof(Vertex, normal) == 12 && offsetof(Vertex, color) == 24 && offsetof(Vertex, uv0) == 28 && offsetof(Vertex, uv1) == 36 && offsetof(Vertex, tangent) == 44);
+namespace Graphics
+{
+    enum class ResourceKind : u8
+    {
+        Free,
+        Array,
+        Image,
+        Pipeline,
+        Backbuffer
+    };
+
+    struct Resource
+    {
+        ResourceKind kind = ResourceKind::Free;
+        u32 generation = 0;
+        bool freed = false;
+
+        RHI::GPUBuffer* buffer = nullptr;
+        bool mapped = false;
+
+        RHI::GPUTexture* texture = nullptr;
+        Image image;
+
+        RHI::GPUGraphicsPipeline* raster = nullptr;
+        RHI::GPUComputePipeline* compute = nullptr;
+
+        // An array tracks its last write and the reads that have seen it; an image tracks the
+        // access that set its layout, or the reads that share it.
+        ResourceAccess last_write = ResourceAccess::Undefined;
+        ResourceAccess readers = ResourceAccess::Undefined;
+        ResourceAccess state = ResourceAccess::Undefined;
+
+        // The last upload that copies from or to it, and whether the graphics queue has yet
+        // to take over what it copied.
+        u64 upload_ticket = 0;
+        bool uploading = false;
+
+        // The frame ring, or a buffer standing in for it. Free leaves it alone.
+        bool frame = false;
+    };
+
+    struct IndexPool
+    {
+        std::vector<bool> used;
+
+        u32 Allocate(u32 count)
+        {
+            u32 run = 0;
+            for (u32 index = 0; index < used.size(); ++index)
+            {
+                run = used[index] ? 0 : run + 1;
+                if (run == count)
+                {
+                    const u32 first = index + 1 - count;
+                    std::fill(used.begin() + first, used.begin() + first + count, true);
+                    return first;
+                }
+            }
+            return InvalidResourceIndex;
+        }
+
+        void Release(u32 first, u32 count)
+        {
+            std::fill(used.begin() + first, used.begin() + first + count, false);
+        }
+    };
+
+    enum class CommandType : u8
+    {
+        CopyArray,
+        CopyArrayToImage,
+        CopyImageToArray,
+        CopyImage,
+        FillArray,
+        BeginComputePass,
+        BeginRasterPass,
+        EndPass,
+        SetShader,
+        Push,
+        SetViewport,
+        SetScissor,
+        Dispatch,
+        DispatchIndirect,
+        Draw,
+        DrawIndexed,
+        DrawIndirect,
+        DrawIndexedIndirect
+    };
+
+    struct Command
+    {
+        CommandType type = CommandType::EndPass;
+        Handle first;
+        Handle second;
+        u64 first_offset = 0;
+        u64 second_offset = 0;
+        u64 size = 0;
+        u32 args[6] = {};
+    };
+
+    struct Use
+    {
+        Handle handle;
+        ResourceAccess access = ResourceAccess::Undefined;
+    };
+
+    struct PassRecord
+    {
+        u32 label = 0;
+        u32 first_use = 0;
+        u32 use_count = 0;
+        u32 first_color = 0;
+        u32 color_count = 0;
+        bool has_depth = false;
+        DepthAttachment depth;
+        u32 render_width = 0;
+        u32 render_height = 0;
+    };
+
+    struct Recording
+    {
+        std::vector<Command> commands;
+        std::vector<Use> uses;
+        std::vector<PassRecord> passes;
+        std::vector<ColorAttachment> colors;
+        std::vector<u8> push_data;
+        std::string labels;
+        u32 open_pass = InvalidResourceIndex;
+        u32 shader = InvalidResourceIndex;
+
+        // The staging of its own an upload batch frees once it is translated.
+        std::vector<Handle> staging;
+
+        void Reset()
+        {
+            commands.clear();
+            uses.clear();
+            passes.clear();
+            colors.clear();
+            push_data.clear();
+            labels.clear();
+            open_pass = InvalidResourceIndex;
+            shader = InvalidResourceIndex;
+            staging.clear();
+        }
+    };
+
+    struct FrameSlot
+    {
+        RHI::GPUCommandAllocator* allocator = nullptr;
+        std::vector<RHI::GPUCommandList*> lists;
+        u32 used = 0;
+        u64 value = 0;
+    };
+
+    // Released once the graphics timeline reaches value and the upload timeline upload_value.
+    struct Release
+    {
+        u32 index = 0;
+        u64 value = 0;
+        u64 upload_value = 0;
+    };
+}
 
 namespace
 {
-    // From when the module has started until it stops. Releases run at once while it is false.
-    bool g_graphics_running = false;
+    using namespace Graphics;
 
-    // The memory resources are created in, kept apart by what they are for.
-    std::unique_ptr<RHI::GPUMemoryPool> g_graphics_render_graph_pool;
-    std::unique_ptr<RHI::GPUMemoryPool> g_graphics_upload_pool;
-    std::unique_ptr<RHI::GPUMemoryPool> g_graphics_geometry_pool;
-    std::unique_ptr<RHI::GPUMemoryPool> g_graphics_texture_pool;
-#if RK_HWRT
-    std::unique_ptr<RHI::GPUMemoryPool> g_graphics_hwrt_pool;
-#endif
+    constexpr u32 BackbufferIndex = 0;
+    constexpr RHI::GPUFormat BackbufferFormat = RHI::GPUFormat::BGRA8_SRGB;
 
-    SlotAllocator g_graphics_texture_slots{ 0, GRAPHICS_TEXTURE_SLOT_COUNT, TextureSlotStride };
-    SlotAllocator g_graphics_storage_texture_slots{ 0, GRAPHICS_STORAGE_TEXTURE_SLOT_COUNT };
-    std::array<std::unique_ptr<RHI::GPUSampler>, static_cast<size_t>(SamplerType::Count)> g_graphics_samplers;
-
-    DeferredReleaseQueue g_graphics_releases;
-
-    // The main window, or null when the frames are drawn without one.
-    OSWindow* g_graphics_window = nullptr;
-    DelegateHandle g_graphics_resize_handle;
-    DelegateHandle g_graphics_vsync_handle;
-
-    std::unique_ptr<RHI::GPUSwapchain> g_graphics_swapchain;
-
-    // The extent the back buffers are made at when the swapchain is next resized. A host without a
-    // window sets it before the module starts.
-    Vector2i g_graphics_target_extent;
-
-    // The back buffers no longer match: a target extent was set, or the swapchain reported that it is
-    // out of date.
-    bool g_graphics_swapchain_stale = false;
-
-    std::unique_ptr<RHI::GPUCommandList> g_graphics_command_list;
-    RenderGraph g_graphics_render_graph;
-    FrameAllocator g_graphics_frame_upload;
-    bool g_graphics_frame_active = false;
-
-    StreamingUploader g_graphics_uploader;
-    BufferPool<Vertex> g_graphics_vertex_pool;
-    BufferPool<u32> g_graphics_index_pool;
-    std::unordered_map<u64, Texture2D> g_graphics_textures;
-    std::unordered_map<u64, Mesh> g_graphics_meshes;
-
-    PipelineCache g_graphics_pipelines;
-
-    // A bit for each of Graphics' own shaders requested so far.
-    u32 g_graphics_shaders_requested = 0;
-
-#if RK_HWRT
-    HWRTState g_graphics_hwrt;
-#endif
-
-    ReadbackRequest g_graphics_readback_request;
-
-    // The size of each stat thumbnail texture, under its key.
-    std::unordered_map<u64, std::pair<u32, u32>> g_graphics_thumbnail_sizes;
-
-    // One list per frame in flight, as the timestamps of a frame are read when its slot comes round
-    // again. The key owns the name the stat points at.
-    std::array<std::vector<GPUTiming>, RHI::CONCURRENT_FRAME_COUNT> g_graphics_gpu_timings;
-    std::unordered_map<std::string, std::unique_ptr<StatCycle>> g_graphics_gpu_stats;
-
-    // When the last frame ended, and its smoothed duration, for the frame stats.
-    u64 g_graphics_last_frame_end_ticks = 0;
-    float g_graphics_smoothed_frame_ms = 0.0f;
-
-    DECLARE_FLOAT_STAT(FrameTime, "Frame Time (ms)", GPU);
-    DECLARE_FLOAT_STAT(FPS, "FPS", GPU);
-
-    DECLARE_FLOAT_STAT(RenderGraphMemory, "VRAM Render Graph (MB)", GPU);
-    DECLARE_FLOAT_STAT(UploadMemory, "VRAM Upload (MB)", GPU);
-    DECLARE_FLOAT_STAT(GeometryMemory, "VRAM Geometry (MB)", GPU);
-    DECLARE_FLOAT_STAT(TextureMemory, "VRAM Textures (MB)", GPU);
-#if RK_HWRT
-    DECLARE_FLOAT_STAT(HWRTMemory, "VRAM HWRT (MB)", GPU);
-#endif
-
-    // A call between two frames is counted with the next one, which is later than it has to be,
-    // never earlier.
-    void Retire(std::move_only_function<void()> release)
+    struct PipelineFormats
     {
-        if (!g_graphics_running)
-        {
-            release();
-            return;
-        }
+        RHI::GPUFormat colors[MaxColorAttachments] = {};
+        u32 color_count = 0;
+        RHI::GPUFormat depth = RHI::GPUFormat::Unknown;
+    };
 
-        g_graphics_releases.Add(RHI::GetFrameCounter(), std::move(release));
-    }
-
-    float GetPoolMegabytes(const RHI::GPUMemoryPool* pool)
+    struct PassTarget
     {
-        return pool != nullptr ? static_cast<float>(RHI::GetRHI()->GetMemoryPoolUsage(pool) / (1024.0 * 1024.0)) : 0.0f;
-    }
-
-    void RequestGraphicsShaders()
-    {
-        AssetManager& assets = AssetManager::Get();
-
-        for (u32 index = 0; index < std::size(GraphicsShaderKeys); ++index)
-        {
-            const u32 bit = 1u << index;
-
-            if ((g_graphics_shaders_requested & bit) == 0 && assets.Exists(GraphicsShaderKeys[index]))
-            {
-                assets.Pin(GraphicsShaderKeys[index]);
-                assets.LoadInBackground(GraphicsShaderKeys[index]);
-                g_graphics_shaders_requested |= bit;
-            }
-        }
-    }
-
-    // The timestamps of the frame that last used this slot, which the GPU has finished.
-    void ReadGPUTimings()
-    {
-        std::vector<GPUTiming>& timings = GetFrameGPUTimings();
-
-        if (timings.empty())
-        {
-            return;
-        }
-
-        double timestamps[RHI::MAX_TIMESTAMP_COUNT];
-        RHI::GetRHI()->GetTimestampResults(timestamps, RHI::MAX_TIMESTAMP_COUNT);
-
-        for (const GPUTiming& timing : timings)
-        {
-            timing.stat->Add(Timespan(static_cast<u64>((timestamps[timing.end] - timestamps[timing.begin]) * TICK_MS)));
-        }
-
-        timings.clear();
-    }
-
-    // The frame time is the interval between the ends of two frames, which includes the wait for
-    // vsync. FPS comes from the smoothed frame time, so a few short frames cannot inflate it.
-    void UpdateFrameStats()
-    {
-        if (!StatGroup_GPU.IsEnabled())
-        {
-            g_graphics_last_frame_end_ticks = 0;
-            g_graphics_smoothed_frame_ms = 0.0f;
-            return;
-        }
-
-        const u64 end_ticks = Clock::GetTicks();
-
-        if (g_graphics_last_frame_end_ticks != 0)
-        {
-            const float frame_ms = static_cast<float>(Clock::GetDelta(g_graphics_last_frame_end_ticks, end_ticks).ToMilliseconds());
-            g_graphics_smoothed_frame_ms = g_graphics_smoothed_frame_ms == 0.0f ? frame_ms : g_graphics_smoothed_frame_ms + (frame_ms - g_graphics_smoothed_frame_ms) * 0.1f;
-
-            SET_FLOAT_STAT(FrameTime, frame_ms);
-            SET_FLOAT_STAT(FPS, 1000.0f / g_graphics_smoothed_frame_ms);
-        }
-
-        g_graphics_last_frame_end_ticks = end_ticks;
-
-        SET_FLOAT_STAT(RenderGraphMemory, GetPoolMegabytes(g_graphics_render_graph_pool.get()));
-        SET_FLOAT_STAT(UploadMemory, GetPoolMegabytes(g_graphics_upload_pool.get()));
-        SET_FLOAT_STAT(GeometryMemory, GetPoolMegabytes(g_graphics_geometry_pool.get()));
-        SET_FLOAT_STAT(TextureMemory, GetPoolMegabytes(g_graphics_texture_pool.get()));
-#if RK_HWRT
-        SET_FLOAT_STAT(HWRTMemory, GetPoolMegabytes(g_graphics_hwrt_pool.get()));
-#endif
-    }
-
-    bool BeginFrame()
-    {
-        RequestGraphicsShaders();
-
-        if (g_graphics_swapchain_stale)
-        {
-            // A minimized window has nothing to draw to, and the frame is skipped meanwhile.
-            if (g_graphics_target_extent.x == 0 || g_graphics_target_extent.y == 0)
-            {
-                return false;
-            }
-
-            g_graphics_swapchain->ResizeBackBuffers(static_cast<u32>(g_graphics_target_extent.x), static_cast<u32>(g_graphics_target_extent.y));
-            g_graphics_swapchain_stale = false;
-        }
-
-        if (!g_graphics_swapchain->AcquireNextBackBuffer())
-        {
-            g_graphics_swapchain_stale = true;
-            return false;
-        }
-
-        // Acquiring waited for the frame that last used this slot, so its slice of the frame
-        // upload, and what it and the frames before it read, are free.
-        const u64 frame = RHI::GetFrameCounter();
-
-        if (frame >= RHI::CONCURRENT_FRAME_COUNT)
-        {
-            g_graphics_releases.RunUntil(frame - RHI::CONCURRENT_FRAME_COUNT);
-        }
-
-        g_graphics_frame_upload.BeginFrame(RHI::GetCurrentFrame());
-
-        ReadGPUTimings();
-
-        g_graphics_command_list->Begin();
-        g_graphics_command_list->BeginTimelineQuery();
-        g_graphics_command_list->BeginPipelineQuery();
-
-        ResetGraph(g_graphics_render_graph);
-        g_graphics_frame_active = true;
-
-        return true;
-    }
-
-    void EndFrame(const Frame& frame)
-    {
-        UpdateFrameStats();
-
-        RHI::GPUCommandList& command_list = *g_graphics_command_list;
-        g_graphics_uploader.Acquire(command_list);
-
-        AddRequestedReadback(g_graphics_render_graph, frame.back_buffer);
-        AddStatThumbnailPasses(g_graphics_render_graph, g_graphics_frame_upload);
-        ExecuteGraph(g_graphics_render_graph, command_list);
-
-        const u32 frame_end = command_list.EndTimelineQuery();
-
-        if (StatGroup_GPU.IsEnabled())
-        {
-            GetFrameGPUTimings().push_back({ GetGPUStat("Frame"), 0, frame_end });
-        }
-
-        command_list.EndPipelineQuery();
-        command_list.End();
-
-        RHI::GetRHI()->Submit(&command_list, g_graphics_swapchain.get());
-        g_graphics_frame_active = false;
-
-        if (!g_graphics_swapchain->PresentBackBuffer())
-        {
-            g_graphics_swapchain_stale = true;
-        }
-    }
-
-    RHI::GPUFormat GetBitmapGPUFormat(BitmapFormat format)
-    {
-        switch (format)
-        {
-            case BitmapFormat::RGBA8: return RHI::GPUFormat::RGBA8_UNORM;
-            case BitmapFormat::BC5:   return RHI::GPUFormat::BC5_UNORM;
-            case BitmapFormat::BC7:   return RHI::GPUFormat::BC7_UNORM;
-        }
-
-        return RHI::GPUFormat::Unknown;
-    }
-
-    // Matches StatThumbnailParams in StatThumbnail.comp.hlsl.
-    struct StatThumbnailParams
-    {
-        u32 source_index = 0;
-        u32 mask_index = InvalidResourceIndex;
-        u32 target_index = 0;
-        u32 view = 0;
-        u32 source_width = 0;
-        u32 source_height = 0;
-        u32 mask_width = 0;
-        u32 mask_height = 0;
+        PipelineFormats formats;
         u32 width = 0;
         u32 height = 0;
     };
 
-    u64 GetThumbnailKey(const StatImageArray& stat, u32 image)
+    struct ShaderPipeline
     {
-        return HashName(stat.GetImages()[image].name, HashName(stat.GetName(), HashName("StatImage")));
+        PipelineFormats formats;
+        Handle handle;
+    };
+
+    struct ShaderEntry
+    {
+        ShaderDesc desc;
+
+        // Bytecode given in place of each stage's asset, by ShaderStage.
+        std::span<const u8> code[3];
+        std::vector<ShaderPipeline> pipelines;
+
+        // Set when creating a pipeline failed, until the assets reload.
+        bool failed = false;
+
+        bool requested = false;
+        u32 asset_count = 0;
+        AssetId assets[3] = {};
+        DelegateHandle reload_handles[3] = {};
+    };
+
+    struct StagingRegion
+    {
+        u64 begin = 0;
+        u64 end = 0;
+        u64 ticket = 0;
+    };
+
+    struct UploadBatch
+    {
+        RHI::GPUCommandAllocator* allocator = nullptr;
+        RHI::GPUCommandList* list = nullptr;
+        u64 ticket = 0;
+    };
+
+    struct QueuedUpload
+    {
+        Recording* recording = nullptr;
+        u64 ticket = 0;
+        u64 bytes = 0;
+    };
+
+    // What the graphics queue takes over once its upload is done.
+    struct UploadAcquire
+    {
+        u64 ticket = 0;
+        Handle handle;
+    };
+
+    struct UploadWaiter
+    {
+        u64 ticket = 0;
+        void* coroutine = nullptr;
+    };
+
+    // The copy queue, or the graphics queue when the GPU has none. Uploads gather in the open
+    // batch, and a batch's ticket is the value the upload timeline reaches when it is done.
+    struct UploadState
+    {
+        RHI::GPUQueue* queue = nullptr;
+        RHI::GPUQueueType queue_type = RHI::GPUQueueType::Graphics;
+        RHI::GPUSemaphore* timeline = nullptr;
+
+        Recording* open = nullptr;
+        u64 open_bytes = 0;
+        u64 next_ticket = 0;
+        u64 submitted = 0;
+        u64 acquired = 0;
+
+        // The ticket the graphics queue waits for in its next submission, and the last it did.
+        u64 wait = 0;
+        u64 waited = 0;
+
+        u64 frame_bytes = 0;
+
+        Array<u8> ring;
+        std::deque<StagingRegion> regions;
+
+        std::vector<UploadBatch> batches;
+        std::deque<QueuedUpload> queued;
+        std::deque<UploadAcquire> acquires;
+        std::vector<UploadWaiter> waiters;
+    };
+
+    // Read when the device starts.
+    CVar<bool> CVarCopyQueue("graphics_copy_queue", true);
+
+    struct MeshArrays
+    {
+        Array<Vertex> vertices;
+        Array<u32> indices;
+    };
+
+    // Regions of the frame ring, closed with the value that ends their frame at Present.
+    struct FrameRing
+    {
+        Array<u8> ring;
+        std::deque<StagingRegion> regions;
+        std::vector<Handle> overflow;
+        bool warned = false;
+    };
+
+    constexpr u64 OpenFrame = ~0ull;
+    constexpr u64 FrameAlignment = 64;
+
+    struct DeviceState
+    {
+        bool initialized = false;
+
+        RHI::GPUQueue* queue = nullptr;
+        RHI::GPUSemaphore* timeline = nullptr;
+        u64 signaled_value = 0;
+
+        std::vector<Resource> resources;
+        std::vector<u32> free_resources;
+        std::deque<Release> releases;
+
+        IndexPool textures;
+        IndexPool storage;
+        RHI::GPUSampler* samplers[static_cast<size_t>(Sampler::Count)] = {};
+
+        FrameSlot frames[FramesInFlight];
+        u32 frame_slot = 0;
+        std::vector<RHI::GPUCommandList*> pending;
+
+        std::vector<std::unique_ptr<Recording>> recordings;
+        std::vector<Recording*> free_recordings;
+
+        RHI::GPUSwapchain* swapchain = nullptr;
+        OSWindow* window = nullptr;
+        DelegateHandle resize_handle;
+        DelegateHandle vsync_handle;
+        bool acquired = false;
+        bool acquire_submitted = false;
+        bool resize_pending = false;
+        Vector2i requested_extent;
+
+        std::unordered_map<u64, Image> bitmaps;
+        std::unordered_map<u64, MeshArrays> meshes;
+
+        std::vector<RHI::GPUBufferBarrier> buffer_barriers;
+        std::vector<RHI::GPUTextureBarrier> texture_barriers;
+
+        UploadState upload;
+        FrameRing frame;
+    };
+
+    DeviceState g_state;
+
+    // Counts the times the device started, for a task that outlives one.
+    u32 g_device_epoch = 0;
+    Vector2i g_headless_extent(static_cast<i32>(GRAPHICS_HEADLESS_WIDTH), static_cast<i32>(GRAPHICS_HEADLESS_HEIGHT));
+    std::unordered_map<u64, u64> g_bitmap_generations;
+    std::unordered_map<u64, u64> g_mesh_generations;
+
+    // Shaders register as the program starts, before the device exists.
+    std::vector<ShaderEntry>& GetShaders()
+    {
+        static std::vector<ShaderEntry> shaders;
+        return shaders;
     }
 
-    // Keeps the aspect of the image.
-    std::pair<u32, u32> GetThumbnailSize(u32 width, u32 height)
+    bool IsWrite(ResourceAccess access)
     {
-        const u32 longest = Math::Max(width, height);
+        return HasAccess(access, ResourceAccess::CopyDst | ResourceAccess::ComputeReadWrite | ResourceAccess::ColorAttachment | ResourceAccess::DepthAttachment);
+    }
 
-        if (longest <= GRAPHICS_STAT_THUMBNAIL_SIZE)
+    RHI::GPUAccessType GetBufferAccess(ResourceAccess access)
+    {
+        switch (access)
         {
-            return { width, height };
+            case ResourceAccess::CopySrc:          return RHI::GPUAccessType::TransferSrc;
+            case ResourceAccess::CopyDst:          return RHI::GPUAccessType::TransferDst;
+            case ResourceAccess::ComputeRead:      return RHI::GPUAccessType::ComputeShaderRead;
+            case ResourceAccess::ComputeReadWrite: return RHI::GPUAccessType::ComputeShaderReadWrite;
+            case ResourceAccess::GraphicsRead:     return RHI::GPUAccessType::GraphicsShaderRead;
+            case ResourceAccess::IndexRead:        return RHI::GPUAccessType::IndexRead;
+            case ResourceAccess::IndirectRead:     return RHI::GPUAccessType::IndirectArgument;
+            default:                               return RHI::GPUAccessType::General;
+        }
+    }
+
+    RHI::GPUTextureLayout GetLayout(ResourceAccess access)
+    {
+        switch (access)
+        {
+            case ResourceAccess::Undefined:        return RHI::GPUTextureLayout::Undefined;
+            case ResourceAccess::CopySrc:          return RHI::GPUTextureLayout::TransferSrc;
+            case ResourceAccess::CopyDst:          return RHI::GPUTextureLayout::TransferDst;
+            case ResourceAccess::ComputeReadWrite: return RHI::GPUTextureLayout::General;
+            case ResourceAccess::ColorAttachment:  return RHI::GPUTextureLayout::ColorAttachment;
+            case ResourceAccess::DepthAttachment:  return RHI::GPUTextureLayout::DepthAttachment;
+            case ResourceAccess::Present:          return RHI::GPUTextureLayout::Present;
+            default:                               return RHI::GPUTextureLayout::ShaderReadOnly;
+        }
+    }
+
+    RHI::GPULoadOp GetLoadOp(LoadOp op)
+    {
+        switch (op)
+        {
+            case LoadOp::Load:  return RHI::GPULoadOp::Load;
+            case LoadOp::Clear: return RHI::GPULoadOp::Clear;
+            default:            return RHI::GPULoadOp::DontCare;
+        }
+    }
+
+    RHI::GPUStoreOp GetStoreOp(StoreOp op)
+    {
+        return op == StoreOp::Store ? RHI::GPUStoreOp::Store : RHI::GPUStoreOp::DontCare;
+    }
+
+    RHI::GPUHeapType GetHeap(MemoryUsage usage)
+    {
+        switch (usage)
+        {
+            case MemoryUsage::HostUpload:   return RHI::GPUHeapType::Upload;
+            case MemoryUsage::HostReadback: return RHI::GPUHeapType::Readback;
+            default:                        return RHI::GPUHeapType::Default;
+        }
+    }
+
+    u32 GetMipSize(u32 size, u32 mip)
+    {
+        return std::max(size >> mip, 1u);
+    }
+
+    Handle AllocateResource(DeviceState& state, ResourceKind kind)
+    {
+        u32 index = 0;
+        if (!state.free_resources.empty())
+        {
+            index = state.free_resources.back();
+            state.free_resources.pop_back();
+        }
+        else
+        {
+            index = static_cast<u32>(state.resources.size());
+            state.resources.emplace_back();
         }
 
-        return {
-            Math::Max(1u, static_cast<u32>(static_cast<u64>(width) * GRAPHICS_STAT_THUMBNAIL_SIZE / longest)),
-            Math::Max(1u, static_cast<u32>(static_cast<u64>(height) * GRAPHICS_STAT_THUMBNAIL_SIZE / longest))
-        };
+        Resource& resource = state.resources[index];
+        const u32 generation = resource.generation;
+        resource = {};
+        resource.generation = generation;
+        resource.kind = kind;
+        return { index, generation };
     }
 
-    // Replaces the thumbnail under the key. It is UNORM and the UI reads it through its sRGB
-    // view, so the pass writes it encoded.
-    Texture2D* CreateThumbnailTexture(u64 key, u32 width, u32 height)
+    Resource& GetResource(DeviceState& state, Handle handle)
     {
-        Graphics::DestroyTexture(key);
+        ensure(handle.index < state.resources.size(), "Graphics: invalid handle");
+        Resource& resource = state.resources[handle.index];
+        ensure(resource.kind != ResourceKind::Free && resource.generation == handle.generation, "Graphics: stale handle");
+        return resource;
+    }
 
-        RHI::GPUTextureDesc desc = RHI::GPUTextureDesc::Texture2D(RHI::GPUFormat::RGBA8_UNORM, width, height, RHI::GPUTextureFlag::SRV | RHI::GPUTextureFlag::UAV | RHI::GPUTextureFlag::SRGBView);
-        desc.pool = g_graphics_texture_pool.get();
+    void ReleaseResource(DeviceState& state, u32 index)
+    {
+        Resource& resource = state.resources[index];
 
-        Texture2D texture;
-        texture.image.reset(RHI::GetRHI()->CreateTexture(desc));
-        texture.image->SetDebugName("Thumbnail");
+        if (resource.buffer != nullptr)
+        {
+            if (resource.mapped)
+            {
+                resource.buffer->Unlock();
+            }
+            delete resource.buffer;
+        }
 
-        if (!RegisterTexture(texture, SamplerType::LinearClamp, true))
+        if (resource.texture != nullptr)
+        {
+            if (resource.image.texture_index != InvalidResourceIndex)
+            {
+                state.textures.Release(resource.image.texture_index, 1);
+            }
+            if (resource.image.storage_index != InvalidResourceIndex)
+            {
+                state.storage.Release(resource.image.storage_index, resource.image.mips);
+            }
+            delete resource.texture;
+        }
+
+        delete resource.raster;
+        delete resource.compute;
+
+        const u32 generation = resource.generation + 1;
+        resource = {};
+        resource.generation = generation;
+        state.free_resources.push_back(index);
+    }
+
+    void ResetFrameSlot(FrameSlot& slot)
+    {
+        if (slot.used > 0)
+        {
+            slot.allocator->Reset();
+            slot.used = 0;
+        }
+    }
+
+    RHI::GPUCommandList* BeginCommandList(DeviceState& state)
+    {
+        FrameSlot& slot = state.frames[state.frame_slot];
+        if (slot.used == slot.lists.size())
+        {
+            RHI::GPUCommandList* list = RHI::GetRHI()->CreateCommandList(slot.allocator);
+            list->SetDebugName("GraphicsCommandList");
+            slot.lists.push_back(list);
+        }
+
+        RHI::GPUCommandList* list = slot.lists[slot.used++];
+        list->Begin();
+        return list;
+    }
+
+    void Flush(DeviceState& state)
+    {
+        if (state.pending.empty())
+        {
+            return;
+        }
+
+        const bool with_swapchain = state.acquired && !state.acquire_submitted;
+        ++state.signaled_value;
+
+        // Orders the uploads before the commands that use them.
+        UploadState& upload = state.upload;
+        const bool wait_upload = upload.wait > upload.waited;
+        const RHI::GPUSemaphoreSubmit wait = RHI::GPUSemaphoreSubmit::MakeSemaphoreSubmit(upload.timeline, upload.wait);
+        upload.waited = std::max(upload.waited, upload.wait);
+
+        const RHI::GPUSemaphoreSubmit signal = RHI::GPUSemaphoreSubmit::MakeSemaphoreSubmit(state.timeline, state.signaled_value);
+        const RHI::GPUSubmitInfo info = RHI::GPUSubmitInfo::MakeSubmitInfo(
+            state.pending.data(),
+            static_cast<u32>(state.pending.size()),
+            wait_upload ? &wait : nullptr,
+            wait_upload ? 1u : 0u,
+            &signal,
+            1,
+            with_swapchain ? state.swapchain : nullptr);
+
+        state.queue->Submit(info);
+        state.pending.clear();
+
+        if (with_swapchain)
+        {
+            state.acquire_submitted = true;
+        }
+    }
+
+    void UpdateBackbufferImage(DeviceState& state)
+    {
+        const Vector2i extent = state.swapchain->GetBackBufferSize();
+        Image& image = state.resources[BackbufferIndex].image;
+        image.width = static_cast<u32>(std::max(extent.x, 1));
+        image.height = static_cast<u32>(std::max(extent.y, 1));
+        image.format = state.swapchain->GetFormat();
+    }
+
+    void ApplyPendingResize(DeviceState& state)
+    {
+        if (!state.resize_pending || state.acquired)
+        {
+            return;
+        }
+
+        Vector2i extent = state.requested_extent;
+        if (state.window != nullptr)
+        {
+            extent = state.window->GetFramebufferSize();
+        }
+
+        if (extent.x <= 0 || extent.y <= 0)
+        {
+            return;
+        }
+
+        state.swapchain->ResizeBackBuffers(static_cast<u32>(extent.x), static_cast<u32>(extent.y));
+        UpdateBackbufferImage(state);
+        state.resize_pending = false;
+    }
+
+    bool AcquireBackbuffer(DeviceState& state)
+    {
+        if (state.acquired)
+        {
+            return true;
+        }
+
+        ApplyPendingResize(state);
+
+        if (!state.swapchain->AcquireNextBackBuffer())
+        {
+            state.resize_pending = true;
+            ApplyPendingResize(state);
+            if (!state.swapchain->AcquireNextBackBuffer())
+            {
+                Log::Warning("[Graphics] No back buffer to draw to this frame\n");
+                return false;
+            }
+        }
+
+        Resource& backbuffer = state.resources[BackbufferIndex];
+        backbuffer.texture = state.swapchain->GetBackBufferTexture();
+        backbuffer.state = ResourceAccess::Undefined;
+        state.acquired = true;
+        state.acquire_submitted = false;
+        return true;
+    }
+
+    void CreateSwapchain(DeviceState& state)
+    {
+        RHI::GPUSwapchainDesc desc = {};
+        desc.backbuffer_format = BackbufferFormat;
+        desc.backbuffer_count = FramesInFlight + 1;
+        desc.max_frames_in_flight = FramesInFlight;
+        desc.present_mode = RHI::GPUPresentMode::FIFO;
+
+        state.window = Application::Get().GetMainWindow();
+        if (state.window != nullptr)
+        {
+            const Vector2i extent = state.window->GetFramebufferSize();
+            desc.backbuffer_width = static_cast<u32>(std::max(1, extent.x));
+            desc.backbuffer_height = static_cast<u32>(std::max(1, extent.y));
+            desc.present_mode = RHI::GetPresentMode(state.window->GetVSyncMode());
+#if defined(_WIN32)
+            desc.window_platform.hwnd = static_cast<HWND>(state.window->GetNativeWindowHandle());
+#elif defined(__linux__)
+            desc.window_platform.display = state.window->GetNativeWindowSystemHandle();
+            desc.window_platform.window = reinterpret_cast<uint64_t>(state.window->GetNativeWindowHandle());
+#endif
+
+            state.resize_handle = state.window->on_window_resize_multicast.Add([](Vector2i)
+            {
+                g_state.resize_pending = true;
+            });
+
+            state.vsync_handle = state.window->on_vsync_changed_multicast.Add([](EVSyncMode mode)
+            {
+                g_state.swapchain->SetPresentMode(RHI::GetPresentMode(mode));
+                g_state.resize_pending = true;
+            });
+        }
+        else
+        {
+            desc.backbuffer_width = static_cast<u32>(std::max(1, g_headless_extent.x));
+            desc.backbuffer_height = static_cast<u32>(std::max(1, g_headless_extent.y));
+        }
+
+        state.swapchain = RHI::GetRHI()->CreateSwapchain(desc);
+        ensure(state.swapchain != nullptr, "Graphics: could not create the swapchain");
+        state.swapchain->SetDebugName("Swapchain");
+        state.requested_extent = Vector2i(static_cast<i32>(desc.backbuffer_width), static_cast<i32>(desc.backbuffer_height));
+        UpdateBackbufferImage(state);
+    }
+
+    void CreateSamplers(DeviceState& state)
+    {
+        RHI::GPUSamplerDesc descs[static_cast<size_t>(Sampler::Count)] =
+        {
+            RHI::GPUSamplerDesc::LinearClamp(),
+            RHI::GPUSamplerDesc::LinearRepeat(),
+            RHI::GPUSamplerDesc::PointClamp(),
+            RHI::GPUSamplerDesc::PointClamp(),
+            RHI::GPUSamplerDesc::LinearRepeat()
+        };
+
+        RHI::GPUSamplerDesc& point_wrap = descs[static_cast<size_t>(Sampler::PointWrap)];
+        point_wrap.addressU = RHI::GPUSamplerAddressMode::Repeat;
+        point_wrap.addressV = RHI::GPUSamplerAddressMode::Repeat;
+        point_wrap.addressW = RHI::GPUSamplerAddressMode::Repeat;
+
+        RHI::GPUSamplerDesc& anisotropic = descs[static_cast<size_t>(Sampler::Anisotropic)];
+        anisotropic.anisotropyEnable = true;
+        anisotropic.maxAnisotropy = GRAPHICS_MAX_ANISOTROPY;
+
+        for (u32 index = 0; index < static_cast<u32>(Sampler::Count); ++index)
+        {
+            descs[index].maxLod = 1000.0f;
+            state.samplers[index] = RHI::GetRHI()->CreateSampler(descs[index]);
+            RHI::GetRHI()->SetSampler(index, state.samplers[index]);
+        }
+    }
+
+    // Recording
+
+    Recording& GetRecording(Recording* recording)
+    {
+        ensure(recording != nullptr, "Graphics: the command list was submitted or never created");
+        return *recording;
+    }
+
+    u64 GetArrayOffset(Handle handle, u64 address)
+    {
+        return address - GetResource(g_state, handle).buffer->GetVirtualAddress();
+    }
+
+    void AddCommand(Recording* recording, const Command& command)
+    {
+        GetRecording(recording).commands.push_back(command);
+    }
+
+    void AddUse(Recording* recording, Handle handle, ResourceAccess access)
+    {
+        Recording& record = GetRecording(recording);
+        ensure(record.open_pass != InvalidResourceIndex, "Graphics: resources are declared inside a pass");
+        record.uses.push_back({ handle, access });
+    }
+
+    void AddPush(Recording* recording, const void* data, u32 size)
+    {
+        ensure(size <= PushConstantSize, "Graphics: push constants are at most %u bytes", PushConstantSize);
+        Recording& record = GetRecording(recording);
+
+        Command command;
+        command.type = CommandType::Push;
+        command.first_offset = record.push_data.size();
+        command.size = size;
+
+        const u8* bytes = static_cast<const u8*>(data);
+        record.push_data.insert(record.push_data.end(), bytes, bytes + size);
+        record.commands.push_back(command);
+    }
+
+    // Binds the shader when the pass has another bound, then pushes its parameters.
+    void AddShader(Recording* recording, u32 shader, ShaderKind kind, const void* parameters, u32 size)
+    {
+        Recording& record = GetRecording(recording);
+        ensure(record.open_pass != InvalidResourceIndex, "Graphics: shaders are used inside a pass");
+        ensure(shader < GetShaders().size(), "Graphics: shader %u is not registered", shader);
+
+        const ShaderDesc& desc = GetShaders()[shader].desc;
+        ensure(desc.kind == kind, "Graphics: %s is used in a pass of the other kind", desc.name);
+        ensure(size == desc.push_size, "Graphics: %s takes %u bytes of parameters, not %u", desc.name, desc.push_size, size);
+
+        if (record.shader != shader)
+        {
+            record.shader = shader;
+
+            Command command;
+            command.type = CommandType::SetShader;
+            command.args[0] = shader;
+            record.commands.push_back(command);
+        }
+
+        if (size > 0)
+        {
+            AddPush(recording, parameters, size);
+        }
+    }
+
+    void CheckShader(Recording* recording)
+    {
+        ensure(GetRecording(recording).shader != InvalidResourceIndex, "Graphics: a shader is set before drawing or dispatching");
+    }
+
+    u32 BeginPass(Recording& record, std::string_view name, CommandType type)
+    {
+        ensure(record.open_pass == InvalidResourceIndex, "Graphics: passes do not nest");
+
+        PassRecord pass;
+        pass.label = static_cast<u32>(record.labels.size());
+        pass.first_use = static_cast<u32>(record.uses.size());
+        record.labels.append(name);
+        record.labels.push_back('\0');
+
+        record.open_pass = static_cast<u32>(record.passes.size());
+        record.shader = InvalidResourceIndex;
+        record.passes.push_back(pass);
+
+        Command command;
+        command.type = type;
+        command.args[0] = record.open_pass;
+        record.commands.push_back(command);
+        return record.open_pass;
+    }
+
+    void CheckOutsidePass(Recording* recording)
+    {
+        ensure(GetRecording(recording).open_pass == InvalidResourceIndex, "Graphics: copies are recorded outside passes");
+    }
+
+    // Translation
+
+    void TransitionArray(DeviceState& state, Resource& resource, ResourceAccess access)
+    {
+        if (IsWrite(access))
+        {
+            const ResourceAccess before = resource.readers != ResourceAccess::Undefined ? resource.readers : resource.last_write;
+            if (before != ResourceAccess::Undefined)
+            {
+                state.buffer_barriers.push_back(RHI::GPUBufferBarrier::MakeBufferBarrier(
+                    resource.buffer,
+                    GetBufferAccess(before),
+                    GetBufferAccess(access)));
+            }
+
+            resource.last_write = access;
+            resource.readers = ResourceAccess::Undefined;
+            return;
+        }
+
+        if (resource.last_write != ResourceAccess::Undefined && !HasAccess(resource.readers, access))
+        {
+            state.buffer_barriers.push_back(RHI::GPUBufferBarrier::MakeBufferBarrier(
+                resource.buffer,
+                GetBufferAccess(resource.last_write),
+                GetBufferAccess(access)));
+        }
+
+        resource.readers = resource.readers | access;
+    }
+
+    void TransitionImage(DeviceState& state, Resource& resource, ResourceAccess access)
+    {
+        const RHI::GPUTextureLayout before = GetLayout(resource.state);
+        const RHI::GPUTextureLayout after = GetLayout(access);
+
+        if (before == after && !IsWrite(access))
+        {
+            resource.state = resource.state | access;
+            return;
+        }
+
+        state.texture_barriers.push_back(RHI::GPUTextureBarrier::MakeTextureBarrier(resource.texture, before, after));
+        resource.state = access;
+    }
+
+    // Returns null when the handle is the back buffer and there is none this frame.
+    Resource* Transition(DeviceState& state, Handle handle, ResourceAccess access)
+    {
+        Resource& resource = GetResource(state, handle);
+        ensure(!resource.freed, "Graphics: a command uses an object after Free");
+        ensure(!resource.frame || !IsWrite(access), "Graphics: the GPU only reads frame arrays");
+
+        if (resource.kind == ResourceKind::Backbuffer && !AcquireBackbuffer(state))
         {
             return nullptr;
         }
 
-        return &g_graphics_textures.emplace(key, std::move(texture)).first->second;
-    }
-
-#if RK_HWRT
-    HWRTStorage CreateHWRTStorage(RHI::GPUMemoryPool* pool, RHI::GPUAccelerationStructureType type, const RHI::GPUAccelerationStructureSizes& sizes, const char* debug_name)
-    {
-        RHI::GPUBufferDesc desc = RHI::GPUBufferDesc::DefaultBuffer(sizes.structure_size, RHI::GPUBufferFlag::AccelerationStructure);
-        desc.pool = pool;
-
-        HWRTStorage storage;
-        storage.buffer.reset(RHI::GetRHI()->CreateBuffer(desc));
-        storage.buffer->SetDebugName(debug_name);
-        storage.structure.reset(RHI::GetRHI()->CreateAccelerationStructure(type, storage.buffer.get()));
-        storage.structure->SetDebugName(debug_name);
-        storage.scratch_size = sizes.scratch_size;
-
-        return storage;
-    }
-
-    // One geometry for each submesh. It holds the addresses of the pools, which move as they
-    // grow, so it is made when it is used.
-    std::unique_ptr<RHI::GPUAccelerationStructureBuilder> CreateHWRTBottomLevelBuilder(const Mesh& mesh)
-    {
-        std::unique_ptr<RHI::GPUAccelerationStructureBuilder> builder(RHI::GetRHI()->CreateAccelerationStructureBuilder(RHI::GPUAccelerationStructureType::BottomLevel));
-
-        for (const Submesh& submesh : mesh.submeshes)
+        if (resource.kind == ResourceKind::Array)
         {
-            RHI::GPUAccelerationStructureTriangles triangles;
-            triangles.vertex_buffer = g_graphics_vertex_pool.GetBuffer();
-            triangles.vertex_offset = mesh.allocation.vertices.offset * sizeof(Vertex);
-            triangles.vertex_format = RHI::GPUFormat::RGB32_FLOAT;
-            triangles.vertex_stride = sizeof(Vertex);
-            triangles.vertex_count = static_cast<u32>(mesh.allocation.vertices.size);
-            triangles.index_buffer = g_graphics_index_pool.GetBuffer();
-            triangles.index_offset = (mesh.allocation.indices.offset + submesh.first_index) * sizeof(u32);
-            triangles.index_count = submesh.index_count;
+            TransitionArray(state, resource, access);
+        }
+        else if (access != ResourceAccess::Undefined)
+        {
+            TransitionImage(state, resource, access);
+        }
+        return &resource;
+    }
 
-            builder->AddTriangles(triangles);
+    void FlushBarriers(DeviceState& state, RHI::GPUCommandList& list)
+    {
+        if (state.buffer_barriers.empty() && state.texture_barriers.empty())
+        {
+            return;
         }
 
-        return builder;
+        list.Barrier(
+            state.buffer_barriers.data(),
+            static_cast<u32>(state.buffer_barriers.size()),
+            state.texture_barriers.data(),
+            static_cast<u32>(state.texture_barriers.size()));
+        state.buffer_barriers.clear();
+        state.texture_barriers.clear();
     }
-#endif
 
-    void TickRenderFrame(float)
+    bool BeginRasterPass(DeviceState& state, RHI::GPUCommandList& list, const Recording& record, const PassRecord& pass, PassTarget& target)
     {
-        RenderGraphicsFrame();
-    }
+        target = {};
 
-    uint64_t BuildMesh(Mesh mesh, const char* name)
-    {
-        if (name == nullptr || mesh.vertices.empty() || mesh.faces.empty())
+        RHI::GPUColorAttachment colors[MaxColorAttachments] = {};
+        RHI::GPUDepthAttachment depth = {};
+        RHI::GPURenderPass render_pass = {};
+        bool complete = true;
+        u32 width = 0;
+        u32 height = 0;
+
+        for (u32 index = 0; index < pass.color_count; ++index)
         {
-            return 0;
+            const ColorAttachment& attachment = record.colors[pass.first_color + index];
+            const Resource* resource = Transition(state, attachment.image.handle, ResourceAccess::ColorAttachment);
+            if (resource == nullptr)
+            {
+                complete = false;
+                continue;
+            }
+
+            const ClearColor& clear = attachment.clear_value;
+            colors[index] = RHI::GPUColorAttachment::MakeColorAttachment(
+                resource->texture,
+                GetLoadOp(attachment.load),
+                GetStoreOp(attachment.store),
+                RHI::GPUClearValue::Color(clear.r, clear.g, clear.b, clear.a));
+            render_pass.color_attachments[index] = &colors[index];
+            target.formats.colors[index] = resource->image.format;
+
+            if (index == 0)
+            {
+                width = resource->image.width;
+                height = resource->image.height;
+            }
+        }
+        render_pass.color_attachment_count = pass.color_count;
+        target.formats.color_count = pass.color_count;
+
+        if (pass.has_depth)
+        {
+            const Resource* resource = Transition(state, pass.depth.image.handle, ResourceAccess::DepthAttachment);
+            depth = RHI::GPUDepthAttachment::MakeDepthAttachment(
+                resource->texture,
+                GetLoadOp(pass.depth.load),
+                GetStoreOp(pass.depth.store),
+                RHI::GPUClearValue::Depth(pass.depth.clear_depth, pass.depth.clear_stencil));
+            render_pass.depth_attachment = &depth;
+            target.formats.depth = resource->image.format;
+
+            if (pass.color_count == 0)
+            {
+                width = resource->image.width;
+                height = resource->image.height;
+            }
         }
 
-        const u64 key = HashName(name);
-        Spawn(Graphics::CreateMesh(key, std::move(mesh)), JobLane::Main);
-        return key;
-    }
-}
+        FlushBarriers(state, list);
 
-Vector2i Graphics::GetBackBufferExtent()
-{
-    return g_graphics_running ? g_graphics_swapchain->GetBackBufferSize() : g_graphics_target_extent;
-}
+        if (!complete)
+        {
+            return false;
+        }
 
-void Graphics::SetBackBufferExtent(Vector2i extent)
-{
-    g_graphics_target_extent = extent;
-    g_graphics_swapchain_stale = true;
-}
+        render_pass.render_width = pass.render_width != 0 ? pass.render_width : width;
+        render_pass.render_height = pass.render_height != 0 ? pass.render_height : height;
 
-GraphicsPipelineHandle Graphics::GetGraphicsPipeline(const GraphicsPipelineKey& key)
-{
-    return g_graphics_pipelines.GetGraphics(key);
-}
+        target.width = render_pass.render_width;
+        target.height = render_pass.render_height;
+        list.BeginRenderPass(&render_pass);
 
-ComputePipelineHandle Graphics::GetComputePipeline(u64 compute_shader)
-{
-    return g_graphics_pipelines.GetCompute(compute_shader);
-}
-
-Task<bool> Graphics::CreateTexture(u64 key, Bitmap bitmap)
-{
-    bitmap.texels.size = bitmap.cpu_texels.size();
-
-    TextureUpload texture_upload = co_await BeginTextureUpload(bitmap);
-    std::memcpy(texture_upload.texels, bitmap.cpu_texels.data(), bitmap.cpu_texels.size());
-
-    co_return co_await EndTextureUpload(key, bitmap, std::move(texture_upload));
-}
-
-void Graphics::DestroyTexture(u64 key)
-{
-    const auto existing = g_graphics_textures.find(key);
-
-    if (existing == g_graphics_textures.end())
-    {
-        return;
+        // Flipped, so clip space y points up the screen.
+        list.SetViewport(0.0f, static_cast<float>(target.height), static_cast<float>(target.width), -static_cast<float>(target.height), 0.0f, 1.0f);
+        list.SetScissor(0, 0, target.width, target.height);
+        return true;
     }
 
-    // A texture unloaded before a frame acquired it is never acquired.
-    g_graphics_uploader.ForgetAcquires(existing->second.image.get());
-    g_graphics_thumbnail_sizes.erase(key);
-    g_graphics_textures.erase(existing);
-}
+    // Shaders
 
-const Texture2D* Graphics::FindTexture(u64 key)
-{
-    const auto existing = g_graphics_textures.find(key);
-
-    return existing != g_graphics_textures.end() ? &existing->second : nullptr;
-}
-
-Task<bool> Graphics::CreateMesh(u64 key, Mesh mesh)
-{
-    if (mesh.vertices.empty() || mesh.faces.empty())
+    bool SameFormats(const PipelineFormats& a, const PipelineFormats& b)
     {
-        co_return false;
+        return a.color_count == b.color_count && a.depth == b.depth && std::equal(a.colors, a.colors + a.color_count, b.colors);
     }
 
-    Mesh resident = AllocateMesh(mesh, static_cast<u32>(mesh.vertices.size()), static_cast<u32>(mesh.faces.size() * 3));
-
-    const u64 vertex_size = static_cast<u64>(resident.vertex_count) * sizeof(Vertex);
-    const u64 index_size = static_cast<u64>(resident.index_count) * sizeof(u32);
-
-    StreamingUploader& uploader = g_graphics_uploader;
-    StreamingUploader::Upload* upload = co_await uploader.Allocate(vertex_size + index_size);
-    std::memcpy(uploader.GetData(*upload), mesh.vertices.data(), vertex_size);
-    std::memcpy(uploader.GetData(*upload) + vertex_size, mesh.faces.data(), index_size);
-
-    co_await UploadMesh(key, std::move(resident), upload);
-
-    co_return true;
-}
-
-void Graphics::DestroyMesh(u64 key)
-{
-    const auto existing = g_graphics_meshes.find(key);
-
-    if (existing == g_graphics_meshes.end())
+    // The asset of a stage, when the stage has a path and no bytecode of its own.
+    AssetRef<::Shader> GetShaderAsset(std::span<const u8> code, std::string_view path)
     {
-        return;
+        if (!code.empty() || path.empty())
+        {
+            return AssetRef<::Shader>();
+        }
+        return AssetManager::Get().Get<::Shader>({ HashName(path) });
     }
 
-#if RK_HWRT
-    DestroyHWRTBottomLevel(key);
-#endif
-
-    g_graphics_vertex_pool.Free(existing->second.allocation.vertices);
-    g_graphics_index_pool.Free(existing->second.allocation.indices);
-    g_graphics_meshes.erase(existing);
-}
-
-const Mesh* Graphics::FindMesh(u64 key)
-{
-    const auto existing = g_graphics_meshes.find(key);
-
-    return existing != g_graphics_meshes.end() ? &existing->second : nullptr;
-}
-
-#if RK_HWRT
-HWRTScene Graphics::BuildHWRTScene(RenderGraph& graph, std::span<const HWRTInstance> instances)
-{
-    ensure(RHI::GetRHI()->GetAdapter().raytracing_support && instances.size() <= GRAPHICS_HWRT_MAX_INSTANCES);
-
-    HWRTState& hwrt = g_graphics_hwrt;
-
-    if (!hwrt.pending.empty())
+    std::span<const u8> GetShaderCode(std::span<const u8> code, const AssetRef<::Shader>& asset)
     {
-        AddHWRTBottomLevelPass(graph);
+        if (!code.empty())
+        {
+            return code;
+        }
+        return asset.IsValid() ? std::span<const u8>(asset->bytecode) : std::span<const u8>();
     }
 
-    const u64 instance_offset = static_cast<u64>(RHI::GetCurrentFrame()) * HWRTInstanceSliceSize;
-    u8* destination = static_cast<u8*>(hwrt.instance_buffer->Lock()) + instance_offset;
-
-    for (const HWRTInstance& instance : instances)
+    // The instructions of a SPIR-V module that describe its push constants.
+    struct SpirvTypes
     {
-        RHI::GPUAccelerationStructureInstance native;
-        native.custom_index = instance.custom_index;
-        native.blas = hwrt.bottom_levels.at(instance.mesh).structure.get();
-
-        // The matrix has its translation in the last row, and the native one in the last column.
-        std::memcpy(native.transform, instance.transform.Transpose().Data, sizeof(native.transform));
-
-        RHI::GetRHI()->WriteAccelerationStructureInstance(destination, native);
-        destination += RHI::ACCELERATION_STRUCTURE_INSTANCE_SIZE;
-    }
-
-    hwrt.instance_buffer->Unlock();
-
-    const BufferHandle top_level = graph.ImportBuffer("HWRTTopLevel", *hwrt.top_level.buffer, RHI::GPUAccessType::AccelerationStructureRead, RHI::GPUAccessType::AccelerationStructureRead);
-    const BufferHandle scratch = graph.CreateBuffer("HWRTTopLevelScratch", RHI::GPUBufferDesc::DefaultBuffer(hwrt.top_level.scratch_size, RHI::GPUBufferFlag::Storage));
-
-    const BufferUse uses[] =
-    {
-        { top_level, RHI::GPUAccessType::AccelerationStructureBuild, ResourceUsage::Write },
-        { scratch, RHI::GPUAccessType::AccelerationStructureBuild, ResourceUsage::Write }
+        std::unordered_map<u32, std::vector<u32>> types;
+        std::unordered_map<u64, std::string> member_names;
+        std::unordered_map<u64, u32> member_offsets;
+        std::unordered_map<u64, u32> member_majors;
+        std::unordered_map<u32, u32> strides;
+        u32 push_type = 0;
     };
 
-    graph.AddComputePass({ { "HWRTTopLevel" }, {}, uses }, [&graph, scratch, instance_offset, count = static_cast<u32>(instances.size())](PassContext& context)
+    constexpr u32 SpirvMagic = 0x07230203;
+    constexpr u32 SpirvOpMemberName = 6;
+    constexpr u32 SpirvOpTypeInt = 21;
+    constexpr u32 SpirvOpTypeFloat = 22;
+    constexpr u32 SpirvOpTypeVector = 23;
+    constexpr u32 SpirvOpTypeMatrix = 24;
+    constexpr u32 SpirvOpTypeStruct = 30;
+    constexpr u32 SpirvOpTypePointer = 32;
+    constexpr u32 SpirvOpVariable = 59;
+    constexpr u32 SpirvOpDecorate = 71;
+    constexpr u32 SpirvOpMemberDecorate = 72;
+    constexpr u32 SpirvDecorationRowMajor = 4;
+    constexpr u32 SpirvDecorationColMajor = 5;
+    constexpr u32 SpirvDecorationArrayStride = 6;
+    constexpr u32 SpirvDecorationOffset = 35;
+    constexpr u32 SpirvStoragePushConstant = 9;
+    constexpr u32 SpirvStoragePhysicalStorageBuffer = 5349;
+
+    u64 GetMemberKey(u32 type, u32 member)
     {
-        HWRTState& state = g_graphics_hwrt;
-        state.top_level_builder->SetInstances(state.instance_buffer.get(), instance_offset, count);
+        return (static_cast<u64>(type) << 32) | member;
+    }
 
-        GetPassCommandList(context).BuildAccelerationStructure(state.top_level_builder.get(), state.top_level.structure.get(), graph.GetState().buffers[scratch.index].buffer);
-    });
-
-    return { top_level, hwrt.top_level_index };
-}
-#endif
-
-extern "C"
-{
-GRAPHICS_API void Graphics_SetBackBufferExtent(uint32_t width, uint32_t height)
-{
-    Graphics::SetBackBufferExtent(Vector2i(static_cast<i32>(width), static_cast<i32>(height)));
-}
-
-GRAPHICS_API void Graphics_RequestBackBufferReadback()
-{
-    g_graphics_readback_request.texture.clear();
-    g_graphics_readback_request.back_buffer = true;
-    g_graphics_readback_request.requested = true;
-}
-
-GRAPHICS_API void Graphics_RequestReadback(const char* texture_name)
-{
-    g_graphics_readback_request.texture = texture_name;
-    g_graphics_readback_request.back_buffer = false;
-    g_graphics_readback_request.requested = true;
-}
-
-GRAPHICS_API bool Graphics_GetLatestReadbackInfo(uint32_t* width, uint32_t* height, uint32_t* format, uint64_t* frame)
-{
-    TextureReadbackImage readback;
-
-    if (!g_graphics_readback_request.readback.GetLatest(readback))
+    std::string ReadSpirvString(std::span<const u32> words)
     {
+        std::string text;
+        for (const u32 word : words)
+        {
+            for (u32 byte = 0; byte < 4; ++byte)
+            {
+                const char character = static_cast<char>((word >> (byte * 8)) & 0xFF);
+                if (character == '\0')
+                {
+                    return text;
+                }
+                text.push_back(character);
+            }
+        }
+        return text;
+    }
+
+    bool ReadSpirvTypes(std::span<const u8> code, SpirvTypes& spirv)
+    {
+        if (code.size() < 20 || code.size() % 4 != 0)
+        {
+            return false;
+        }
+
+        std::vector<u32> words(code.size() / 4);
+        std::memcpy(words.data(), code.data(), code.size());
+        if (words[0] != SpirvMagic)
+        {
+            return false;
+        }
+
+        for (size_t at = 5; at < words.size();)
+        {
+            const u32 count = words[at] >> 16;
+            const u32 opcode = words[at] & 0xFFFF;
+            if (count == 0 || at + count > words.size())
+            {
+                return false;
+            }
+
+            const std::span<const u32> operands(words.data() + at + 1, count - 1);
+            if (opcode == SpirvOpMemberName && operands.size() >= 3)
+            {
+                spirv.member_names[GetMemberKey(operands[0], operands[1])] = ReadSpirvString(operands.subspan(2));
+            }
+            else if (opcode == SpirvOpMemberDecorate && operands.size() >= 4 && operands[2] == SpirvDecorationOffset)
+            {
+                spirv.member_offsets[GetMemberKey(operands[0], operands[1])] = operands[3];
+            }
+            else if (opcode == SpirvOpMemberDecorate && operands.size() >= 3 && (operands[2] == SpirvDecorationRowMajor || operands[2] == SpirvDecorationColMajor))
+            {
+                spirv.member_majors[GetMemberKey(operands[0], operands[1])] = operands[2];
+            }
+            else if (opcode == SpirvOpDecorate && operands.size() >= 3 && operands[1] == SpirvDecorationArrayStride)
+            {
+                spirv.strides[operands[0]] = operands[2];
+            }
+            else if (opcode == SpirvOpVariable && operands.size() >= 3 && operands[2] == SpirvStoragePushConstant)
+            {
+                spirv.push_type = operands[0];
+            }
+            else if ((opcode >= SpirvOpTypeInt && opcode <= SpirvOpTypeMatrix) || opcode == SpirvOpTypeStruct || opcode == SpirvOpTypePointer)
+            {
+                if (!operands.empty())
+                {
+                    std::vector<u32>& type = spirv.types[operands[0]];
+                    type.assign(1, opcode);
+                    type.insert(type.end(), operands.begin() + 1, operands.end());
+                }
+            }
+
+            at += count;
+        }
+        return true;
+    }
+
+    // The instruction of a type, as its opcode and then its operands after the id.
+    const std::vector<u32>* FindSpirvType(const SpirvTypes& spirv, u32 id)
+    {
+        const auto iterator = spirv.types.find(id);
+        return iterator != spirv.types.end() ? &iterator->second : nullptr;
+    }
+
+    bool IsSpirvInt32(const SpirvTypes& spirv, u32 id)
+    {
+        const std::vector<u32>* type = FindSpirvType(spirv, id);
+        return type != nullptr && (*type)[0] == SpirvOpTypeInt && type->size() >= 2 && (*type)[1] == 32;
+    }
+
+    bool GetSpirvParameterType(const SpirvTypes& spirv, u32 id, ShaderParameterType& result)
+    {
+        const std::vector<u32>* type = FindSpirvType(spirv, id);
+        if (type == nullptr)
+        {
+            return false;
+        }
+
+        const std::vector<u32>& words = *type;
+        if (words[0] == SpirvOpTypeInt && words.size() >= 3)
+        {
+            if (words[1] == 32)
+            {
+                result = words[2] != 0 ? ShaderParameterType::I32 : ShaderParameterType::U32;
+                return true;
+            }
+            if (words[1] == 64 && words[2] == 0)
+            {
+                result = ShaderParameterType::U64;
+                return true;
+            }
+        }
+        else if (words[0] == SpirvOpTypeFloat && words.size() >= 2 && words[1] == 32)
+        {
+            result = ShaderParameterType::Float;
+            return true;
+        }
+        else if (words[0] == SpirvOpTypeVector && words.size() >= 3 && words[2] >= 2 && words[2] <= 4)
+        {
+            ShaderParameterType component = ShaderParameterType::U32;
+            if (GetSpirvParameterType(spirv, words[1], component) && component == ShaderParameterType::Float)
+            {
+                result = static_cast<ShaderParameterType>(static_cast<u32>(ShaderParameterType::Float2) + words[2] - 2);
+                return true;
+            }
+        }
+        else if (words[0] == SpirvOpTypeMatrix && words.size() >= 3 && words[2] == 4)
+        {
+            ShaderParameterType column = ShaderParameterType::U32;
+            if (GetSpirvParameterType(spirv, words[1], column) && column == ShaderParameterType::Float4)
+            {
+                result = ShaderParameterType::Float4x4;
+                return true;
+            }
+        }
+        else if (words[0] == SpirvOpTypePointer && words.size() >= 3 && words[1] == SpirvStoragePhysicalStorageBuffer)
+        {
+            result = ShaderParameterType::Pointer;
+            return true;
+        }
+        else if (words[0] == SpirvOpTypeStruct && words.size() == 3 && IsSpirvInt32(spirv, words[1]) && IsSpirvInt32(spirv, words[2]))
+        {
+            result = ShaderParameterType::TextureReference;
+            return true;
+        }
         return false;
     }
 
-    *width = readback.width;
-    *height = readback.height;
-    *format = static_cast<uint32_t>(readback.format);
-    *frame = readback.frame;
-
-    return true;
-}
-
-GRAPHICS_API bool Graphics_CopyLatestReadback(void* destination, uint64_t stride, uint64_t size)
-{
-    TextureReadbackImage readback;
-
-    if (!g_graphics_readback_request.readback.GetLatest(readback) || readback.height == 0)
+    const char* GetParameterTypeName(ShaderParameterType type)
     {
+        constexpr const char* names[] = { "a pointer", "a ShaderTextureReference", "uint", "int", "uint64_t", "float", "float2", "float3", "float4", "float4x4" };
+        return names[static_cast<u32>(type)];
+    }
+
+    // Returns how the push constants of a stage differ from the parameters, or nothing when
+    // they match, or when the stage has none.
+    std::string CheckParameters(std::span<const u8> code, std::span<const ShaderParameter> parameters)
+    {
+        SpirvTypes spirv;
+        if (!ReadSpirvTypes(code, spirv))
+        {
+            return "the bytecode is not SPIR-V";
+        }
+        if (spirv.push_type == 0)
+        {
+            return {};
+        }
+
+        const std::vector<u32>* pointer = FindSpirvType(spirv, spirv.push_type);
+        const std::vector<u32>* block = pointer != nullptr && (*pointer)[0] == SpirvOpTypePointer && pointer->size() >= 3 ? FindSpirvType(spirv, (*pointer)[2]) : nullptr;
+        if (block == nullptr || (*block)[0] != SpirvOpTypeStruct)
+        {
+            return "the push constants are not a struct";
+        }
+
+        const u32 block_id = (*pointer)[2];
+        const size_t count = block->size() - 1;
+        if (count != parameters.size())
+        {
+            return std::format("the shader declares {} parameters, and C++ {}", count, parameters.size());
+        }
+
+        for (u32 member = 0; member < count; ++member)
+        {
+            const ShaderParameter& parameter = parameters[member];
+            const u64 key = GetMemberKey(block_id, member);
+
+            const auto name = spirv.member_names.find(key);
+            if (name != spirv.member_names.end() && name->second != parameter.name)
+            {
+                return std::format("parameter {} is {} in C++, and {} in the shader", member, parameter.name, name->second);
+            }
+
+            const u32 type_id = (*block)[member + 1];
+            ShaderParameterType type = ShaderParameterType::U32;
+            if (!GetSpirvParameterType(spirv, type_id, type))
+            {
+                return std::format("{} is {} in C++, and of a type no parameter has in the shader", parameter.name, GetParameterTypeName(parameter.type));
+            }
+            if (type != parameter.type)
+            {
+                return std::format("{} is {} in C++, and {} in the shader", parameter.name, GetParameterTypeName(parameter.type), GetParameterTypeName(type));
+            }
+
+            // SPIR-V stores the rows of an HLSL matrix as its columns, so HLSL's column-major
+            // packing is RowMajor here.
+            const auto major = spirv.member_majors.find(key);
+            if (type == ShaderParameterType::Float4x4 && major != spirv.member_majors.end() && major->second != SpirvDecorationRowMajor)
+            {
+                return std::format("{} is row_major in the shader, and C++ packs it column_major", parameter.name);
+            }
+
+            const auto offset = spirv.member_offsets.find(key);
+            if (offset != spirv.member_offsets.end() && offset->second != parameter.offset)
+            {
+                return std::format("{} is at byte {} in C++, and at {} in the shader", parameter.name, parameter.offset, offset->second);
+            }
+
+            const auto stride = spirv.strides.find(type_id);
+            if (type == ShaderParameterType::Pointer && stride != spirv.strides.end() && stride->second != parameter.stride)
+            {
+                return std::format("{} has elements of {} bytes in C++, and of {} in the shader", parameter.name, parameter.stride, stride->second);
+            }
+        }
+        return {};
+    }
+
+    // A stage whose push constants differ from the parameters fails the shader until it reloads.
+    bool CheckStageParameters(ShaderEntry& entry, std::span<const u8> code, const char* stage)
+    {
+        const std::string mismatch = CheckParameters(code, entry.desc.parameters);
+        if (mismatch.empty())
+        {
+            return true;
+        }
+
+        entry.failed = true;
+        Log::Error("[Graphics] The %s stage of %s does not match its parameters: %s\n", stage, entry.desc.name, mismatch.c_str());
         return false;
     }
 
-    // The rows of the read-back are packed tightly.
-    const u64 row_size = readback.pixels.size() / readback.height;
-
-    if (stride < row_size || size < stride * (readback.height - 1) + row_size)
+    RHI::GPUShader* CreateStage(std::span<const u8> code, RHI::GPUShaderStageFlag::Bits stage)
     {
+        return RHI::GetRHI()->CreateShader(RHI::GPUShaderDesc::MakeShaderDesc(code.data(), code.size(), stage));
+    }
+
+    Handle AddPipelineResource(DeviceState& state, RHI::GPUGraphicsPipeline* raster, RHI::GPUComputePipeline* compute, const char* name)
+    {
+        if (name != nullptr)
+        {
+            if (raster != nullptr)
+            {
+                raster->SetDebugName(name);
+            }
+            if (compute != nullptr)
+            {
+                compute->SetDebugName(name);
+            }
+        }
+
+        const Handle handle = AllocateResource(state, ResourceKind::Pipeline);
+        state.resources[handle.index].raster = raster;
+        state.resources[handle.index].compute = compute;
+        return handle;
+    }
+
+    Handle CreateComputePipeline(DeviceState& state, ShaderEntry& entry)
+    {
+        const ShaderDesc& desc = entry.desc;
+        const std::span<const u8> compute_code = entry.code[static_cast<u32>(ShaderStage::Compute)];
+        const AssetRef<::Shader> asset = GetShaderAsset(compute_code, desc.compute);
+        const std::span<const u8> code = GetShaderCode(compute_code, asset);
+        if (code.empty() || !CheckStageParameters(entry, code, "compute"))
+        {
+            return {};
+        }
+
+        std::unique_ptr<RHI::GPUShader> shader(CreateStage(code, RHI::GPUShaderStageFlag::Compute));
+        RHI::GPUComputePipeline* compute = shader != nullptr
+            ? RHI::GetRHI()->CreateComputePipeline(RHI::GPUComputePipelineDesc::MakeComputePipelineDesc(shader.get()))
+            : nullptr;
+        if (compute == nullptr)
+        {
+            entry.failed = true;
+            Log::Error("[Graphics] Could not create the pipeline of %s\n", desc.name);
+            return {};
+        }
+
+        return AddPipelineResource(state, nullptr, compute, desc.name);
+    }
+
+    Handle CreateRasterPipeline(DeviceState& state, ShaderEntry& entry, const PipelineFormats& formats)
+    {
+        const ShaderDesc& desc = entry.desc;
+        const std::span<const u8> vertex_override = entry.code[static_cast<u32>(ShaderStage::Vertex)];
+        const std::span<const u8> fragment_override = entry.code[static_cast<u32>(ShaderStage::Fragment)];
+        const AssetRef<::Shader> vertex_asset = GetShaderAsset(vertex_override, desc.vertex);
+        const AssetRef<::Shader> fragment_asset = GetShaderAsset(fragment_override, desc.fragment);
+        const std::span<const u8> vertex_code = GetShaderCode(vertex_override, vertex_asset);
+        const std::span<const u8> fragment_code = GetShaderCode(fragment_override, fragment_asset);
+
+        const bool has_fragment = !desc.fragment.empty() || !fragment_override.empty();
+        if (vertex_code.empty() || (has_fragment && fragment_code.empty()))
+        {
+            return {};
+        }
+        if (!CheckStageParameters(entry, vertex_code, "vertex") || (has_fragment && !CheckStageParameters(entry, fragment_code, "fragment")))
+        {
+            return {};
+        }
+
+        std::unique_ptr<RHI::GPUShader> vertex(CreateStage(vertex_code, RHI::GPUShaderStageFlag::Vertex));
+        std::unique_ptr<RHI::GPUShader> fragment;
+        if (has_fragment)
+        {
+            fragment.reset(CreateStage(fragment_code, RHI::GPUShaderStageFlag::Fragment));
+        }
+
+        RHI::GPUGraphicsPipelineDesc pipeline_desc = {};
+        pipeline_desc.vertex_shader = vertex.get();
+        pipeline_desc.fragment_shader = fragment.get();
+        pipeline_desc.topology = desc.topology;
+        pipeline_desc.cull_mode = desc.cull;
+        pipeline_desc.front_face = desc.front_face;
+        pipeline_desc.polygon_mode = RHI::GPUPolygonMode::Fill;
+        pipeline_desc.color_format_count = formats.color_count;
+        for (u32 index = 0; index < formats.color_count; ++index)
+        {
+            pipeline_desc.color_formats[index] = formats.colors[index];
+        }
+        pipeline_desc.depth_format = formats.depth;
+        pipeline_desc.depth_compare_op = desc.depth_compare;
+        pipeline_desc.depth_test_enable = desc.depth_test;
+        pipeline_desc.depth_write_enable = desc.depth_write;
+        pipeline_desc.blend_enable = desc.blend != Blend::Opaque;
+
+        if (desc.blend == Blend::Alpha)
+        {
+            pipeline_desc.src_blend_factor_color = RHI::GPUBlendFactor::SrcAlpha;
+            pipeline_desc.dst_blend_factor_color = RHI::GPUBlendFactor::OneMinusSrcAlpha;
+            pipeline_desc.src_blend_factor_alpha = RHI::GPUBlendFactor::One;
+            pipeline_desc.dst_blend_factor_alpha = RHI::GPUBlendFactor::Zero;
+        }
+        else if (desc.blend == Blend::Additive)
+        {
+            pipeline_desc.src_blend_factor_color = RHI::GPUBlendFactor::One;
+            pipeline_desc.dst_blend_factor_color = RHI::GPUBlendFactor::One;
+            pipeline_desc.src_blend_factor_alpha = RHI::GPUBlendFactor::One;
+            pipeline_desc.dst_blend_factor_alpha = RHI::GPUBlendFactor::Zero;
+        }
+
+        RHI::GPUGraphicsPipeline* raster = vertex != nullptr && (!has_fragment || fragment != nullptr)
+            ? RHI::GetRHI()->CreateGraphicsPipeline(pipeline_desc)
+            : nullptr;
+        if (raster == nullptr)
+        {
+            entry.failed = true;
+            Log::Error("[Graphics] Could not create the pipeline of %s\n", desc.name);
+            return {};
+        }
+
+        return AddPipelineResource(state, raster, nullptr, desc.name);
+    }
+
+    // Sets what the shader declares, and leaves the pass's current viewport and scissor otherwise.
+    void SetShaderViewport(RHI::GPUCommandList& list, const ShaderDesc& desc)
+    {
+        const ShaderViewport& viewport = desc.viewport;
+        if (viewport.width != 0.0f && viewport.height != 0.0f)
+        {
+            // Flipped, so clip space y points up the screen.
+            list.SetViewport(viewport.x, viewport.y + viewport.height, viewport.width, -viewport.height, viewport.min_depth, viewport.max_depth);
+        }
+
+        const ShaderScissor& scissor = desc.scissor;
+        if (scissor.width != 0 && scissor.height != 0)
+        {
+            list.SetScissor(scissor.x, scissor.y, scissor.width, scissor.height);
+        }
+    }
+
+    // Returns false while the shader's assets load, or when its pipeline failed.
+    bool BindShader(DeviceState& state, RHI::GPUCommandList& list, u32 shader, const PassTarget* target)
+    {
+        ShaderEntry& entry = GetShaders()[shader];
+        if (entry.failed)
+        {
+            return false;
+        }
+
+        const PipelineFormats formats = target != nullptr ? target->formats : PipelineFormats();
+        Handle handle;
+        for (const ShaderPipeline& pipeline : entry.pipelines)
+        {
+            if (SameFormats(pipeline.formats, formats))
+            {
+                handle = pipeline.handle;
+                break;
+            }
+        }
+
+        if (handle.index == InvalidResourceIndex)
+        {
+            handle = target != nullptr ? CreateRasterPipeline(state, entry, formats) : CreateComputePipeline(state, entry);
+            if (handle.index == InvalidResourceIndex)
+            {
+                return false;
+            }
+            entry.pipelines.push_back({ formats, handle });
+        }
+
+        const Resource& pipeline = GetResource(state, handle);
+        if (target != nullptr)
+        {
+            list.SetGraphicsPipeline(pipeline.raster);
+            SetShaderViewport(list, entry.desc);
+        }
+        else
+        {
+            list.SetComputePipeline(pipeline.compute);
+        }
+        return true;
+    }
+
+    void DropPipelines(ShaderEntry& entry)
+    {
+        if (g_state.initialized)
+        {
+            Device device;
+            for (const ShaderPipeline& pipeline : entry.pipelines)
+            {
+                Free(device, pipeline.handle);
+            }
+        }
+
+        entry.pipelines.clear();
+        entry.failed = false;
+    }
+
+    // Pins and loads the assets of each shader once they are in the manifest.
+    void RequestShaderAssets()
+    {
+        AssetManager& assets = AssetManager::Get();
+        std::vector<ShaderEntry>& shaders = GetShaders();
+
+        for (u32 index = 0; index < shaders.size(); ++index)
+        {
+            ShaderEntry& entry = shaders[index];
+            if (entry.requested)
+            {
+                continue;
+            }
+
+            const ShaderDesc& desc = entry.desc;
+            const std::pair<std::string_view, std::span<const u8>> stages[] =
+            {
+                { desc.vertex, entry.code[static_cast<u32>(ShaderStage::Vertex)] },
+                { desc.fragment, entry.code[static_cast<u32>(ShaderStage::Fragment)] },
+                { desc.compute, entry.code[static_cast<u32>(ShaderStage::Compute)] }
+            };
+
+            entry.asset_count = 0;
+            bool missing = false;
+            for (const auto& [path, code] : stages)
+            {
+                if (!path.empty() && code.empty())
+                {
+                    const AssetId id = HashName(path);
+                    missing = missing || !assets.Exists(id);
+                    entry.assets[entry.asset_count++] = id;
+                }
+            }
+
+            if (missing)
+            {
+                entry.asset_count = 0;
+                continue;
+            }
+
+            for (u32 slot = 0; slot < entry.asset_count; ++slot)
+            {
+                const AssetId id = entry.assets[slot];
+                assets.Pin(id);
+                assets.LoadInBackground(id);
+                entry.reload_handles[slot] = assets.OnReloaded(id).Add([index](AssetId)
+                {
+                    DropPipelines(GetShaders()[index]);
+                });
+            }
+            entry.requested = true;
+        }
+    }
+
+    void ReleaseShaders()
+    {
+        AssetManager& assets = AssetManager::Get();
+        for (ShaderEntry& entry : GetShaders())
+        {
+            DropPipelines(entry);
+
+            // The asset manager may have shut down first.
+            for (u32 slot = 0; slot < entry.asset_count; ++slot)
+            {
+                const AssetId id = entry.assets[slot];
+                if (assets.Exists(id))
+                {
+                    assets.OnReloaded(id).Remove(entry.reload_handles[slot]);
+                    assets.Unpin(id);
+                }
+            }
+
+            entry.asset_count = 0;
+            entry.requested = false;
+        }
+    }
+
+    bool UsesShader(CommandType type)
+    {
+        switch (type)
+        {
+            case CommandType::Push:
+            case CommandType::Dispatch:
+            case CommandType::DispatchIndirect:
+            case CommandType::Draw:
+            case CommandType::DrawIndexed:
+            case CommandType::DrawIndirect:
+            case CommandType::DrawIndexedIndirect:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    void Translate(DeviceState& state, RHI::GPUCommandList& list, const Recording& record)
+    {
+        ensure(record.open_pass == InvalidResourceIndex, "Graphics: a pass was not ended before Submit");
+
+        PassTarget target;
+        bool raster = false;
+        bool skipping = false;
+        bool shader_bound = false;
+
+        for (const Command& command : record.commands)
+        {
+            if ((skipping && command.type != CommandType::EndPass) || (!shader_bound && UsesShader(command.type)))
+            {
+                continue;
+            }
+
+            switch (command.type)
+            {
+                case CommandType::CopyArray:
+                {
+                    Resource* src = Transition(state, command.first, ResourceAccess::CopySrc);
+                    Resource* dst = Transition(state, command.second, ResourceAccess::CopyDst);
+                    FlushBarriers(state, list);
+                    list.CopyBufferToBuffer(src->buffer, dst->buffer, command.size, command.first_offset, command.second_offset);
+                    break;
+                }
+                case CommandType::CopyArrayToImage:
+                {
+                    Resource* src = Transition(state, command.first, ResourceAccess::CopySrc);
+                    Resource* dst = Transition(state, command.second, ResourceAccess::CopyDst);
+                    FlushBarriers(state, list);
+                    if (dst != nullptr)
+                    {
+                        const u32 mip = command.args[0];
+                        list.CopyBufferToTexture(src->buffer, command.first_offset, dst->texture,
+                            GetMipSize(dst->image.width, mip), GetMipSize(dst->image.height, mip), mip, command.args[1]);
+                    }
+                    break;
+                }
+                case CommandType::CopyImageToArray:
+                {
+                    Resource* src = Transition(state, command.first, ResourceAccess::CopySrc);
+                    Resource* dst = Transition(state, command.second, ResourceAccess::CopyDst);
+                    FlushBarriers(state, list);
+                    if (src != nullptr)
+                    {
+                        const u32 mip = command.args[0];
+                        list.CopyTextureToBuffer(src->texture, GetMipSize(src->image.width, mip), GetMipSize(src->image.height, mip),
+                            mip, command.args[1], dst->buffer, command.second_offset);
+                    }
+                    break;
+                }
+                case CommandType::CopyImage:
+                {
+                    Resource* src = Transition(state, command.first, ResourceAccess::CopySrc);
+                    Resource* dst = Transition(state, command.second, ResourceAccess::CopyDst);
+                    FlushBarriers(state, list);
+                    if (src != nullptr && dst != nullptr)
+                    {
+                        list.CopyTextureToTexture(src->texture, dst->texture,
+                            std::min(src->image.width, dst->image.width), std::min(src->image.height, dst->image.height));
+                    }
+                    break;
+                }
+                case CommandType::FillArray:
+                {
+                    Resource* dst = Transition(state, command.first, ResourceAccess::CopyDst);
+                    FlushBarriers(state, list);
+                    list.FillBuffer(dst->buffer, command.size, command.first_offset, command.args[0]);
+                    break;
+                }
+                case CommandType::BeginComputePass:
+                case CommandType::BeginRasterPass:
+                {
+                    const PassRecord& pass = record.passes[command.args[0]];
+                    list.BeginLabel(record.labels.c_str() + pass.label);
+
+                    for (u32 index = 0; index < pass.use_count; ++index)
+                    {
+                        const Use& use = record.uses[pass.first_use + index];
+                        Transition(state, use.handle, use.access);
+                    }
+
+                    raster = command.type == CommandType::BeginRasterPass;
+                    shader_bound = false;
+                    if (raster)
+                    {
+                        skipping = !BeginRasterPass(state, list, record, pass, target);
+                    }
+                    else
+                    {
+                        FlushBarriers(state, list);
+                    }
+                    break;
+                }
+                case CommandType::EndPass:
+                {
+                    if (raster && !skipping)
+                    {
+                        list.EndRenderPass();
+                    }
+                    list.EndLabel();
+                    raster = false;
+                    skipping = false;
+                    break;
+                }
+                case CommandType::SetShader:
+                {
+                    shader_bound = BindShader(state, list, command.args[0], raster ? &target : nullptr);
+                    break;
+                }
+                case CommandType::Push:
+                {
+                    list.SetPushConstants(record.push_data.data() + command.first_offset, static_cast<u32>(command.size));
+                    break;
+                }
+                case CommandType::SetViewport:
+                {
+                    const float y = std::bit_cast<float>(command.args[1]);
+                    const float height = std::bit_cast<float>(command.args[3]);
+                    list.SetViewport(
+                        std::bit_cast<float>(command.args[0]),
+                        y + height,
+                        std::bit_cast<float>(command.args[2]),
+                        -height,
+                        std::bit_cast<float>(command.args[4]),
+                        std::bit_cast<float>(command.args[5]));
+                    break;
+                }
+                case CommandType::SetScissor:
+                {
+                    list.SetScissor(static_cast<i32>(command.args[0]), static_cast<i32>(command.args[1]), command.args[2], command.args[3]);
+                    break;
+                }
+                case CommandType::Dispatch:
+                {
+                    list.Dispatch(command.args[0], command.args[1], command.args[2]);
+                    break;
+                }
+                case CommandType::DispatchIndirect:
+                {
+                    list.DispatchIndirect(GetResource(state, command.second).buffer, command.second_offset);
+                    break;
+                }
+                case CommandType::Draw:
+                {
+                    list.Draw(command.args[0], command.args[1], command.args[2], command.args[3]);
+                    break;
+                }
+                case CommandType::DrawIndexed:
+                {
+                    list.SetIndexBuffer(GetResource(state, command.first).buffer, command.first_offset);
+                    list.DrawIndexed(command.args[0], command.args[1], command.args[2], static_cast<i32>(command.args[3]), command.args[4]);
+                    break;
+                }
+                case CommandType::DrawIndirect:
+                {
+                    list.DrawIndirect(GetResource(state, command.second).buffer, command.second_offset, command.args[0]);
+                    break;
+                }
+                case CommandType::DrawIndexedIndirect:
+                {
+                    list.SetIndexBuffer(GetResource(state, command.first).buffer, command.first_offset);
+                    list.DrawIndexedIndirect(GetResource(state, command.second).buffer, command.second_offset, command.args[0]);
+                    break;
+                }
+            }
+        }
+    }
+
+    Recording* TakeRecording(DeviceState& state)
+    {
+        if (state.free_recordings.empty())
+        {
+            state.recordings.push_back(std::make_unique<Recording>());
+            return state.recordings.back().get();
+        }
+
+        Recording* recording = state.free_recordings.back();
+        state.free_recordings.pop_back();
+        return recording;
+    }
+
+    // Uploads
+
+    u64 AlignOffset(u64 offset, u64 alignment)
+    {
+        return (offset + alignment - 1) / alignment * alignment;
+    }
+
+    void ReclaimRegions(std::deque<StagingRegion>& regions, u64 completed)
+    {
+        while (!regions.empty() && regions.front().ticket <= completed)
+        {
+            regions.pop_front();
+        }
+    }
+
+    void ReclaimStaging(UploadState& upload)
+    {
+        ReclaimRegions(upload.regions, upload.timeline->GetValue());
+    }
+
+    // Finds room after the regions still in use, which run from the first to the last and may
+    // wrap around the end of the ring.
+    bool AllocateRing(u64 capacity, const std::deque<StagingRegion>& regions, u64 size, u64 alignment, u64& offset)
+    {
+        if (regions.empty())
+        {
+            offset = 0;
+            return size <= capacity;
+        }
+
+        const StagingRegion& first = regions.front();
+        const StagingRegion& last = regions.back();
+        const u64 head = AlignOffset(last.end, alignment);
+        const bool wrapped = last.begin < first.begin;
+
+        if (!wrapped && head + size <= capacity)
+        {
+            offset = head;
+            return true;
+        }
+        if (!wrapped && size <= first.begin)
+        {
+            offset = 0;
+            return true;
+        }
+        if (wrapped && head + size <= first.begin)
+        {
+            offset = head;
+            return true;
+        }
         return false;
     }
 
-    for (u32 row = 0; row < readback.height; ++row)
+    Resource* FindLiveResource(DeviceState& state, Handle handle)
     {
-        std::memcpy(
-            static_cast<u8*>(destination) + row * stride,
-            readback.pixels.data() + row * row_size,
-            row_size);
-    }
-
-    return true;
-}
-
-GRAPHICS_API MeshBuilder* Graphics_CreateMeshBuilder()
-{
-    return new MeshBuilder();
-}
-
-GRAPHICS_API void Graphics_DestroyMeshBuilder(MeshBuilder* builder)
-{
-    delete builder;
-}
-
-GRAPHICS_API void Graphics_MeshBuilderAddTriangle(MeshBuilder* builder, const Vertex* a, const Vertex* b, const Vertex* c)
-{
-    builder->AddTriangle(*a, *b, *c);
-}
-
-GRAPHICS_API void Graphics_MeshBuilderAddQuad(MeshBuilder* builder, const Vertex* a, const Vertex* b, const Vertex* c, const Vertex* d)
-{
-    builder->AddQuad(*a, *b, *c, *d);
-}
-
-GRAPHICS_API void Graphics_MeshBuilderClear(MeshBuilder* builder)
-{
-    builder->Clear();
-}
-
-GRAPHICS_API uint64_t Graphics_MeshBuilderBuild(const MeshBuilder* builder, const char* name)
-{
-    return BuildMesh(builder->Build(), name);
-}
-
-GRAPHICS_API PrimitiveBuilder* Graphics_CreatePrimitiveBuilder()
-{
-    return new PrimitiveBuilder();
-}
-
-GRAPHICS_API void Graphics_DestroyPrimitiveBuilder(PrimitiveBuilder* builder)
-{
-    delete builder;
-}
-
-GRAPHICS_API void Graphics_PrimitiveBuilderSetColor(PrimitiveBuilder* builder, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
-{
-    builder->SetColor(Color32(r, g, b, a));
-}
-
-GRAPHICS_API void Graphics_PrimitiveBuilderSetExtent(PrimitiveBuilder* builder, float x, float y, float z)
-{
-    builder->SetExtent(Vector3(x, y, z));
-}
-
-GRAPHICS_API uint64_t Graphics_PrimitiveBuilderBuildTriangle(const PrimitiveBuilder* builder, const char* name)
-{
-    return BuildMesh(builder->BuildTriangle(), name);
-}
-
-GRAPHICS_API uint64_t Graphics_PrimitiveBuilderBuildQuad(const PrimitiveBuilder* builder, const char* name)
-{
-    return BuildMesh(builder->BuildQuad(), name);
-}
-
-GRAPHICS_API uint64_t Graphics_PrimitiveBuilderBuildBox(const PrimitiveBuilder* builder, const char* name)
-{
-    return BuildMesh(builder->BuildBox(), name);
-}
-}
-
-void RetireGPUObject(void* object, void (*destroy)(void*))
-{
-    Retire([object, destroy]
-    {
-        destroy(object);
-    });
-}
-
-void InitializeGraphics()
-{
-    RHI::IRHI& rhi = *RHI::GetRHI();
-
-    g_graphics_render_graph_pool.reset(rhi.CreateMemoryPool(RHI::GPUMemoryPoolDesc::Blocks(RHI::GPUHeapType::Default)));
-    g_graphics_upload_pool.reset(rhi.CreateMemoryPool(RHI::GPUMemoryPoolDesc::Dedicated(RHI::GPUHeapType::Upload)));
-    g_graphics_geometry_pool.reset(rhi.CreateMemoryPool(RHI::GPUMemoryPoolDesc::Dedicated(RHI::GPUHeapType::Default)));
-    g_graphics_texture_pool.reset(rhi.CreateMemoryPool(RHI::GPUMemoryPoolDesc::Blocks(RHI::GPUHeapType::Default)));
-
-    g_graphics_texture_slots = SlotAllocator(0, GRAPHICS_TEXTURE_SLOT_COUNT, TextureSlotStride);
-    g_graphics_storage_texture_slots = SlotAllocator(0, GRAPHICS_STORAGE_TEXTURE_SLOT_COUNT);
-    CreateSamplers();
-
-    g_graphics_frame_upload.Initialize(GRAPHICS_FRAME_UPLOAD_CAPACITY, g_graphics_upload_pool.get());
-    g_graphics_render_graph.Initialize(g_graphics_render_graph_pool.get(), g_graphics_frame_upload, g_graphics_pipelines);
-    g_graphics_uploader.Initialize(g_graphics_upload_pool.get());
-
-    RHI::GPUBufferDesc vertex_desc = RHI::GPUBufferDesc::DefaultBuffer(0, RHI::GPUBufferFlag::Storage);
-    vertex_desc.pool = g_graphics_geometry_pool.get();
-    g_graphics_vertex_pool.Initialize(GRAPHICS_VERTEX_POOL_CAPACITY, vertex_desc, "VertexPool");
-
-    RHI::GPUBufferDesc index_desc = RHI::GPUBufferDesc::IndexBuffer(0);
-    index_desc.pool = g_graphics_geometry_pool.get();
-    g_graphics_index_pool.Initialize(GRAPHICS_INDEX_POOL_CAPACITY, index_desc, "IndexPool");
-
-#if RK_HWRT
-    InitializeHWRT();
-#endif
-
-    // The main window sets the extent of the back buffers as it is resized. Without one, the host
-    // sets it, and reads the frames back.
-    RHI::GPUSwapchainDesc swapchain_desc;
-    swapchain_desc.backbuffer_count = RHI::CONCURRENT_FRAME_COUNT;
-    swapchain_desc.backbuffer_format = BackBufferFormat;
-
-    g_graphics_window = Application::Get().GetMainWindow();
-
-    if (g_graphics_window != nullptr)
-    {
-        // The window reports its size in screen coordinates, and the back buffers are the size
-        // of its framebuffer.
-        g_graphics_target_extent = g_graphics_window->GetFramebufferSize();
-
-        g_graphics_resize_handle = g_graphics_window->on_window_resize_multicast.Add([](Vector2i)
+        if (handle.index >= state.resources.size())
         {
-            g_graphics_target_extent = g_graphics_window->GetFramebufferSize();
-            g_graphics_swapchain_stale = true;
-        });
+            return nullptr;
+        }
 
-        g_graphics_vsync_handle = g_graphics_window->on_vsync_changed_multicast.Add([](EVSyncMode mode)
+        Resource& resource = state.resources[handle.index];
+        return resource.kind != ResourceKind::Free && resource.generation == handle.generation ? &resource : nullptr;
+    }
+
+    // Frame arrays
+
+    Array<u8> MallocFrame(DeviceState& state, u64 size)
+    {
+        FrameRing& frame = state.frame;
+        Device device;
+        if (!frame.ring.IsValid())
         {
-            g_graphics_swapchain->SetPresentMode(GetPresentMode(mode));
-            g_graphics_swapchain_stale = true;
-        });
+            frame.ring = MallocBytes(device, GRAPHICS_FRAME_RING_SIZE, MemoryUsage::HostUpload, "GraphicsFrameRing");
+            if (frame.ring.IsValid())
+            {
+                GetResource(state, frame.ring.handle).frame = true;
+            }
+        }
 
-        swapchain_desc.present_mode = GetPresentMode(g_graphics_window->GetVSyncMode());
-        swapchain_desc.window_platform.hwnd = static_cast<HWND>(g_graphics_window->GetNativeWindowHandle());
-    }
+        ReclaimRegions(frame.regions, state.timeline->GetValue());
 
-    ensure(g_graphics_target_extent.x > 0 && g_graphics_target_extent.y > 0, "Without a window, SetBackBufferExtent gives the extent before the graphics module starts");
-
-    swapchain_desc.backbuffer_width = static_cast<u32>(g_graphics_target_extent.x);
-    swapchain_desc.backbuffer_height = static_cast<u32>(g_graphics_target_extent.y);
-
-    g_graphics_swapchain.reset(rhi.CreateSwapchain(swapchain_desc));
-    g_graphics_command_list.reset(rhi.CreateCommandList({ RHI::GPUQueueFlag::Graphics }));
-    g_graphics_swapchain_stale = false;
-
-    g_graphics_running = true;
-}
-
-// Leaves every global as it was before InitializeGraphics, as nothing GPU-side may outlive the RHI.
-void ShutdownGraphics()
-{
-    RHI::GetRHI()->WaitIdle();
-
-    if (g_graphics_window != nullptr)
-    {
-        g_graphics_window->on_window_resize_multicast.Remove(g_graphics_resize_handle);
-        g_graphics_window->on_vsync_changed_multicast.Remove(g_graphics_vsync_handle);
-        g_graphics_window = nullptr;
-    }
-
-    g_graphics_readback_request.readback.Reset();
-    DestroyGraphResources(g_graphics_render_graph);
-
-    // Nothing reads anything any more, so the releases run at once from here on.
-    g_graphics_releases.RunAll();
-    g_graphics_running = false;
-
-    g_graphics_uploader.Shutdown();
-
-    // The stats leave the registry here, while it is still alive.
-    g_graphics_gpu_timings = {};
-    g_graphics_gpu_stats.clear();
-
-    g_graphics_thumbnail_sizes.clear();
-    g_graphics_readback_request.texture.clear();
-    g_graphics_readback_request.back_buffer = false;
-    g_graphics_readback_request.requested = false;
-
-#if RK_HWRT
-    ShutdownHWRT();
-#endif
-
-    g_graphics_pipelines.Clear();
-    g_graphics_meshes.clear();
-    g_graphics_textures.clear();
-    g_graphics_index_pool.Reset();
-    g_graphics_vertex_pool.Reset();
-    g_graphics_frame_upload.Reset();
-    g_graphics_command_list.reset();
-    g_graphics_swapchain.reset();
-    g_graphics_samplers = {};
-
-#if RK_HWRT
-    g_graphics_hwrt_pool.reset();
-#endif
-    g_graphics_texture_pool.reset();
-    g_graphics_geometry_pool.reset();
-    g_graphics_upload_pool.reset();
-    g_graphics_render_graph_pool.reset();
-
-    g_graphics_swapchain_stale = false;
-    g_graphics_frame_active = false;
-    g_graphics_shaders_requested = 0;
-    g_graphics_last_frame_end_ticks = 0;
-    g_graphics_smoothed_frame_ms = 0.0f;
-}
-
-void RenderGraphicsFrame()
-{
-    if (!BeginFrame())
-    {
-        return;
-    }
-
-    // The pools are written by the transfer queue, which the frame waits for, so they are General
-    // between frames.
-    Frame frame{ g_graphics_render_graph, g_graphics_frame_upload, RHI::GetFrameCounter(), g_graphics_swapchain->GetBackBufferSize() };
-    frame.back_buffer = g_graphics_render_graph.ImportTexture("BackBuffer", *g_graphics_swapchain->GetBackBufferTexture(), RHI::GPUTextureLayout::Undefined, RHI::GPUTextureLayout::Present);
-    frame.vertex_pool = g_graphics_render_graph.ImportBuffer("VertexPool", g_graphics_vertex_pool, RHI::GPUAccessType::General, RHI::GPUAccessType::General);
-    frame.index_pool = g_graphics_render_graph.ImportBuffer("IndexPool", g_graphics_index_pool, RHI::GPUAccessType::General, RHI::GPUAccessType::General);
-
-    OnRecordFrame.Broadcast(frame);
-    EndFrame(frame);
-}
-
-bool Texture2D::IsValid() const
-{
-    return image != nullptr && texture_index != InvalidResourceIndex;
-}
-
-Texture2D::~Texture2D()
-{
-    RetireSlots();
-}
-
-Texture2D::Texture2D(Texture2D&& other) noexcept
-    : image(std::move(other.image))
-    , texture_index(std::exchange(other.texture_index, InvalidResourceIndex))
-    , sampler_index(std::exchange(other.sampler_index, InvalidResourceIndex))
-    , storage_index(std::exchange(other.storage_index, InvalidResourceIndex))
-{
-}
-
-Texture2D& Texture2D::operator=(Texture2D&& other) noexcept
-{
-    if (this != &other)
-    {
-        RetireSlots();
-
-        image = std::move(other.image);
-        texture_index = std::exchange(other.texture_index, InvalidResourceIndex);
-        sampler_index = std::exchange(other.sampler_index, InvalidResourceIndex);
-        storage_index = std::exchange(other.storage_index, InvalidResourceIndex);
-    }
-
-    return *this;
-}
-
-// Retired before the image the slots point at.
-void Texture2D::RetireSlots()
-{
-    if (texture_index != InvalidResourceIndex || storage_index != InvalidResourceIndex)
-    {
-        Retire([texture = texture_index, storage = storage_index]
+        u64 offset = 0;
+        if (frame.ring.IsValid() && AllocateRing(frame.ring.count, frame.regions, size, FrameAlignment, offset))
         {
-            if (!g_graphics_running)
+            if (!frame.regions.empty() && frame.regions.back().ticket == OpenFrame && offset >= frame.regions.back().end)
+            {
+                frame.regions.back().end = offset + size;
+            }
+            else
+            {
+                frame.regions.push_back({ offset, offset + size, OpenFrame });
+            }
+            return { frame.ring.handle, frame.ring.address + offset, size, frame.ring.host + offset };
+        }
+
+        if (!frame.warned)
+        {
+            Log::Warning("[Graphics] The frame ring is full, so frame arrays get buffers of their own\n");
+            frame.warned = true;
+        }
+
+        const Array<u8> overflow = MallocBytes(device, size, MemoryUsage::HostUpload, "GraphicsFrameOverflow");
+        if (overflow.IsValid())
+        {
+            GetResource(state, overflow.handle).frame = true;
+            frame.overflow.push_back(overflow.handle);
+        }
+        return overflow;
+    }
+
+    // Closes the frame's regions and makes its arrays stale.
+    void EndFrame(DeviceState& state)
+    {
+        FrameRing& frame = state.frame;
+        for (auto region = frame.regions.rbegin(); region != frame.regions.rend() && region->ticket == OpenFrame; ++region)
+        {
+            region->ticket = state.signaled_value;
+        }
+
+        if (frame.ring.IsValid())
+        {
+            Resource& ring = GetResource(state, frame.ring.handle);
+            ++ring.generation;
+            frame.ring.handle.generation = ring.generation;
+        }
+
+        for (const Handle handle : frame.overflow)
+        {
+            Resource& resource = GetResource(state, handle);
+            ++resource.generation;
+            resource.freed = true;
+            state.releases.push_back({ handle.index, state.signaled_value, resource.upload_ticket });
+        }
+        frame.overflow.clear();
+    }
+
+    // Upload batches
+
+    void CloseUploads(UploadState& upload)
+    {
+        if (upload.open == nullptr)
+        {
+            return;
+        }
+
+        upload.queued.push_back({ upload.open, upload.next_ticket, upload.open_bytes });
+        upload.open = nullptr;
+        upload.open_bytes = 0;
+    }
+
+    // The batch the next copy into the resource goes in. A batch closes once it holds a frame's
+    // budget, between resources, so the mips of an image stay together.
+    u64 OpenUploads(DeviceState& state, Resource& resource)
+    {
+        UploadState& upload = state.upload;
+        if (upload.open != nullptr && !resource.uploading && upload.open_bytes >= GRAPHICS_UPLOAD_BUDGET)
+        {
+            CloseUploads(upload);
+        }
+
+        if (upload.open == nullptr)
+        {
+            upload.open = TakeRecording(state);
+            ++upload.next_ticket;
+        }
+        return upload.next_ticket;
+    }
+
+    // Copies bytes into the ring, or into staging of the batch's own when the ring is full.
+    Handle StageUpload(DeviceState& state, std::span<const u8> bytes, u64 ticket, u64& offset)
+    {
+        UploadState& upload = state.upload;
+        Device device;
+        if (!upload.ring.IsValid())
+        {
+            upload.ring = MallocBytes(device, GRAPHICS_UPLOAD_RING_SIZE, MemoryUsage::HostUpload, "GraphicsUploadRing");
+        }
+
+        ReclaimStaging(upload);
+        if (upload.ring.IsValid() && AllocateRing(upload.ring.count, upload.regions, bytes.size(), 16, offset))
+        {
+            upload.regions.push_back({ offset, offset + bytes.size(), ticket });
+            std::memcpy(upload.ring.host + offset, bytes.data(), bytes.size());
+            return upload.ring.handle;
+        }
+
+        const Array<u8> staging = MallocBytes(device, bytes.size(), MemoryUsage::HostUpload, "GraphicsUploadStaging");
+        if (!staging.IsValid())
+        {
+            return {};
+        }
+
+        std::memcpy(staging.host, bytes.data(), bytes.size());
+        GetResource(state, staging.handle).upload_ticket = ticket;
+        upload.open->staging.push_back(staging.handle);
+        offset = 0;
+        return staging.handle;
+    }
+
+    u32 TakeUploadBatch(UploadState& upload)
+    {
+        const u64 completed = upload.timeline->GetValue();
+        for (u32 index = 0; index < upload.batches.size(); ++index)
+        {
+            UploadBatch& batch = upload.batches[index];
+            if (batch.ticket <= completed)
+            {
+                batch.allocator->Reset();
+                batch.list->Begin();
+                return index;
+            }
+        }
+
+        UploadBatch batch;
+        batch.allocator = RHI::GetRHI()->CreateCommandAllocator(upload.queue_type);
+        batch.allocator->SetDebugName("GraphicsUploadAllocator");
+        batch.list = RHI::GetRHI()->CreateCommandList(batch.allocator);
+        batch.list->SetDebugName("GraphicsUploadList");
+        batch.list->Begin();
+        upload.batches.push_back(batch);
+        return static_cast<u32>(upload.batches.size() - 1);
+    }
+
+    // Copies into what is still alive, then hands each image to the graphics queue for reading.
+    void TranslateUpload(DeviceState& state, RHI::GPUCommandList& list, const Recording& record, u64 ticket)
+    {
+        UploadState& upload = state.upload;
+        std::vector<Handle> images;
+
+        for (const Command& command : record.commands)
+        {
+            Resource& dst = GetResource(state, command.second);
+            if (dst.freed)
+            {
+                continue;
+            }
+
+            const Resource& src = GetResource(state, command.first);
+            upload.acquires.push_back({ ticket, command.second });
+            if (command.type == CommandType::CopyArray)
+            {
+                list.CopyBufferToBuffer(src.buffer, dst.buffer, command.size, command.first_offset, command.second_offset);
+                dst.last_write = ResourceAccess::CopyDst;
+                continue;
+            }
+
+            if (dst.state == ResourceAccess::Undefined)
+            {
+                state.texture_barriers.push_back(RHI::GPUTextureBarrier::MakeTextureBarrier(
+                    dst.texture,
+                    RHI::GPUTextureLayout::Undefined,
+                    RHI::GPUTextureLayout::TransferDst));
+                FlushBarriers(state, list);
+                dst.state = ResourceAccess::CopyDst;
+                images.push_back(command.second);
+            }
+
+            const u32 mip = command.args[0];
+            list.CopyBufferToTexture(src.buffer, command.first_offset, dst.texture,
+                GetMipSize(dst.image.width, mip), GetMipSize(dst.image.height, mip), mip, command.args[1]);
+        }
+
+        for (const Handle handle : images)
+        {
+            Resource& resource = GetResource(state, handle);
+            state.texture_barriers.push_back(RHI::GPUTextureBarrier::MakeTextureBarrier(
+                resource.texture,
+                RHI::GPUTextureLayout::TransferDst,
+                RHI::GPUTextureLayout::ShaderReadOnly,
+                upload.queue_type,
+                RHI::GPUQueueType::Graphics));
+            resource.state = ResourceAccess::GraphicsRead | ResourceAccess::ComputeRead;
+        }
+        FlushBarriers(state, list);
+    }
+
+    // Gives the copy queue the closed batches in order, within the frame's budget, and always
+    // through the ticket asked for.
+    void SubmitQueuedUploads(DeviceState& state, u64 through, bool all)
+    {
+        UploadState& upload = state.upload;
+        Device device;
+        while (!upload.queued.empty())
+        {
+            QueuedUpload queued = upload.queued.front();
+            const bool within = upload.frame_bytes == 0 || upload.frame_bytes + queued.bytes <= GRAPHICS_UPLOAD_BUDGET;
+            if (!all && queued.ticket > through && !within)
+            {
+                return;
+            }
+            upload.queued.pop_front();
+
+            UploadBatch& batch = upload.batches[TakeUploadBatch(upload)];
+            batch.ticket = queued.ticket;
+            TranslateUpload(state, *batch.list, *queued.recording, queued.ticket);
+            batch.list->End();
+
+            for (const Handle handle : queued.recording->staging)
+            {
+                Free(device, handle);
+            }
+            queued.recording->Reset();
+            state.free_recordings.push_back(queued.recording);
+
+            const RHI::GPUSemaphoreSubmit signal = RHI::GPUSemaphoreSubmit::MakeSemaphoreSubmit(upload.timeline, queued.ticket);
+            const RHI::GPUSubmitInfo info = RHI::GPUSubmitInfo::MakeSubmitInfo(&batch.list, 1, nullptr, 0, &signal, 1);
+            upload.queue->Submit(info);
+
+            upload.submitted = queued.ticket;
+            upload.frame_bytes += queued.bytes;
+        }
+    }
+
+    // Has the graphics queue wait for the copy, and take over an image from the copy queue.
+    void TakeOver(DeviceState& state, Resource& resource)
+    {
+        UploadState& upload = state.upload;
+        resource.uploading = false;
+        upload.wait = std::max(upload.wait, resource.upload_ticket);
+
+        if (resource.kind == ResourceKind::Image && upload.queue_type != RHI::GPUQueueType::Graphics)
+        {
+            state.texture_barriers.push_back(RHI::GPUTextureBarrier::MakeTextureBarrier(
+                resource.texture,
+                RHI::GPUTextureLayout::TransferDst,
+                RHI::GPUTextureLayout::ShaderReadOnly,
+                upload.queue_type,
+                RHI::GPUQueueType::Graphics));
+        }
+    }
+
+    // A list that uses an upload before it is done submits the upload first and waits for it on
+    // the GPU.
+    void TakeOverUsed(DeviceState& state, RHI::GPUCommandList& list, const Recording& record)
+    {
+        UploadState& upload = state.upload;
+        const auto take = [&](Handle handle)
+        {
+            Resource* resource = FindLiveResource(state, handle);
+            if (resource == nullptr || !resource->uploading)
             {
                 return;
             }
 
-            if (texture != InvalidResourceIndex)
+            if (upload.open != nullptr && resource->upload_ticket == upload.next_ticket)
             {
-                g_graphics_texture_slots.Release(texture);
+                CloseUploads(upload);
+            }
+            SubmitQueuedUploads(state, resource->upload_ticket, false);
+            TakeOver(state, *resource);
+            FlushBarriers(state, list);
+        };
+
+        for (const Command& command : record.commands)
+        {
+            take(command.first);
+            take(command.second);
+        }
+        for (const Use& use : record.uses)
+        {
+            take(use.handle);
+        }
+        for (const ColorAttachment& color : record.colors)
+        {
+            take(color.image.handle);
+        }
+        for (const PassRecord& pass : record.passes)
+        {
+            if (pass.has_depth)
+            {
+                take(pass.depth.image.handle);
+            }
+        }
+    }
+
+    // Takes over what the finished uploads copied, so shaders that reach it without declaring it
+    // see it, and wakes what waits for them.
+    void AcquireUploads(DeviceState& state)
+    {
+        UploadState& upload = state.upload;
+        const u64 completed = upload.timeline->GetValue();
+        if (completed <= upload.acquired)
+        {
+            return;
+        }
+
+        while (!upload.acquires.empty() && upload.acquires.front().ticket <= completed)
+        {
+            Resource* resource = FindLiveResource(state, upload.acquires.front().handle);
+            upload.acquires.pop_front();
+            if (resource != nullptr && resource->uploading && !resource->freed)
+            {
+                TakeOver(state, *resource);
+            }
+        }
+
+        if (!state.texture_barriers.empty())
+        {
+            RHI::GPUCommandList* list = BeginCommandList(state);
+            FlushBarriers(state, *list);
+            list->End();
+            state.pending.push_back(list);
+        }
+
+        upload.acquired = completed;
+
+        for (size_t index = 0; index < upload.waiters.size();)
+        {
+            if (upload.waiters[index].ticket > completed)
+            {
+                ++index;
+                continue;
             }
 
-            if (storage != InvalidResourceIndex)
+            JobSystem::Get().Schedule(MakeResumeJob(std::coroutine_handle<>::from_address(upload.waiters[index].coroutine)), JobLane::Main);
+            upload.waiters[index] = upload.waiters.back();
+            upload.waiters.pop_back();
+        }
+    }
+
+    // Resumes on the main lane once the graphics queue has taken over the upload.
+    struct UploadDone
+    {
+        u64 ticket = 0;
+
+        bool await_ready() const
+        {
+            return !g_state.initialized || ticket <= g_state.upload.acquired;
+        }
+
+        void await_suspend(std::coroutine_handle<> handle) const
+        {
+            g_state.upload.waiters.push_back({ ticket, handle.address() });
+        }
+
+        void await_resume() const
+        {
+        }
+    };
+
+    DeviceState& GetState()
+    {
+        ensure(g_state.initialized, "Graphics: the device is not initialized");
+        return g_state;
+    }
+}
+
+namespace Graphics
+{
+    // Passes
+
+    void ComputePass::Read(const Image& image)
+    {
+        Use(image.handle, ResourceAccess::ComputeRead);
+    }
+
+    void ComputePass::ReadWrite(Image& image)
+    {
+        Use(image.handle, ResourceAccess::ComputeReadWrite);
+    }
+
+    void ComputePass::SetShaderRaw(u32 shader, const void* parameters, u32 size)
+    {
+        AddShader(recording, shader, ShaderKind::Compute, parameters, size);
+    }
+
+    void ComputePass::DispatchRaw(u32 groups_x, u32 groups_y, u32 groups_z)
+    {
+        CheckShader(recording);
+
+        Command command;
+        command.type = CommandType::Dispatch;
+        command.args[0] = groups_x;
+        command.args[1] = groups_y;
+        command.args[2] = groups_z;
+        AddCommand(recording, command);
+    }
+
+    void ComputePass::DispatchIndirectRaw(const Array<DispatchIndirectCommand>& args, u64 first)
+    {
+        CheckShader(recording);
+        Use(args.handle, ResourceAccess::IndirectRead);
+
+        Command command;
+        command.type = CommandType::DispatchIndirect;
+        command.second = args.handle;
+        command.second_offset = GetArrayOffset(args.handle, args.address) + first * sizeof(DispatchIndirectCommand);
+        AddCommand(recording, command);
+    }
+
+    void ComputePass::Use(Handle handle, ResourceAccess access)
+    {
+        AddUse(recording, handle, access);
+    }
+
+    void RasterPass::Read(const Image& image)
+    {
+        Use(image.handle, ResourceAccess::GraphicsRead);
+    }
+
+    void RasterPass::SetShaderRaw(u32 shader, const void* parameters, u32 size)
+    {
+        AddShader(recording, shader, ShaderKind::Raster, parameters, size);
+    }
+
+    void RasterPass::SetViewport(float x, float y, float width, float height, float min_depth, float max_depth)
+    {
+        Command command;
+        command.type = CommandType::SetViewport;
+        command.args[0] = std::bit_cast<u32>(x);
+        command.args[1] = std::bit_cast<u32>(y);
+        command.args[2] = std::bit_cast<u32>(width);
+        command.args[3] = std::bit_cast<u32>(height);
+        command.args[4] = std::bit_cast<u32>(min_depth);
+        command.args[5] = std::bit_cast<u32>(max_depth);
+        AddCommand(recording, command);
+    }
+
+    void RasterPass::SetScissor(i32 x, i32 y, u32 width, u32 height)
+    {
+        Command command;
+        command.type = CommandType::SetScissor;
+        command.args[0] = static_cast<u32>(x);
+        command.args[1] = static_cast<u32>(y);
+        command.args[2] = width;
+        command.args[3] = height;
+        AddCommand(recording, command);
+    }
+
+    void RasterPass::DrawRaw(u32 vertex_count, u32 instance_count, u32 first_vertex, u32 first_instance)
+    {
+        CheckShader(recording);
+
+        Command command;
+        command.type = CommandType::Draw;
+        command.args[0] = vertex_count;
+        command.args[1] = instance_count;
+        command.args[2] = first_vertex;
+        command.args[3] = first_instance;
+        AddCommand(recording, command);
+    }
+
+    void RasterPass::DrawIndexedRaw(const Array<u32>& indices, u32 index_count, u32 instance_count, u32 first_index,
+                                    i32 vertex_offset, u32 first_instance)
+    {
+        CheckShader(recording);
+        Use(indices.handle, ResourceAccess::IndexRead);
+
+        Command command;
+        command.type = CommandType::DrawIndexed;
+        command.first = indices.handle;
+        command.first_offset = GetArrayOffset(indices.handle, indices.address);
+        command.args[0] = index_count;
+        command.args[1] = instance_count;
+        command.args[2] = first_index;
+        command.args[3] = static_cast<u32>(vertex_offset);
+        command.args[4] = first_instance;
+        AddCommand(recording, command);
+    }
+
+    void RasterPass::DrawIndirectRaw(const Array<DrawIndirectCommand>& args, u32 draw_count, u64 first)
+    {
+        CheckShader(recording);
+        Use(args.handle, ResourceAccess::IndirectRead);
+
+        Command command;
+        command.type = CommandType::DrawIndirect;
+        command.second = args.handle;
+        command.second_offset = GetArrayOffset(args.handle, args.address) + first * sizeof(DrawIndirectCommand);
+        command.args[0] = draw_count;
+        AddCommand(recording, command);
+    }
+
+    void RasterPass::DrawIndexedIndirectRaw(const Array<u32>& indices, const Array<DrawIndexedIndirectCommand>& args, u32 draw_count, u64 first)
+    {
+        CheckShader(recording);
+        Use(indices.handle, ResourceAccess::IndexRead);
+        Use(args.handle, ResourceAccess::IndirectRead);
+
+        Command command;
+        command.type = CommandType::DrawIndexedIndirect;
+        command.first = indices.handle;
+        command.first_offset = GetArrayOffset(indices.handle, indices.address);
+        command.second = args.handle;
+        command.second_offset = GetArrayOffset(args.handle, args.address) + first * sizeof(DrawIndexedIndirectCommand);
+        command.args[0] = draw_count;
+        AddCommand(recording, command);
+    }
+
+    void RasterPass::Use(Handle handle, ResourceAccess access)
+    {
+        AddUse(recording, handle, access);
+    }
+
+    // Command lists
+
+    void CommandList::Copy(const Image& src, Image& dst)
+    {
+        CheckOutsidePass(recording);
+
+        Command command;
+        command.type = CommandType::CopyImage;
+        command.first = src.handle;
+        command.second = dst.handle;
+        AddCommand(recording, command);
+    }
+
+    void CommandList::CopyArray(Handle src, u64 src_address, Handle dst, u64 dst_address, u64 size)
+    {
+        CheckOutsidePass(recording);
+
+        Command command;
+        command.type = CommandType::CopyArray;
+        command.first = src;
+        command.second = dst;
+        command.first_offset = GetArrayOffset(src, src_address);
+        command.second_offset = GetArrayOffset(dst, dst_address);
+        command.size = size;
+        AddCommand(recording, command);
+    }
+
+    void CommandList::CopyArrayToImage(Handle src, u64 src_address, const Image& dst, u32 mip, u32 layer)
+    {
+        CheckOutsidePass(recording);
+
+        Command command;
+        command.type = CommandType::CopyArrayToImage;
+        command.first = src;
+        command.second = dst.handle;
+        command.first_offset = GetArrayOffset(src, src_address);
+        command.args[0] = mip;
+        command.args[1] = layer;
+        AddCommand(recording, command);
+    }
+
+    void CommandList::CopyImageToArray(const Image& src, u32 mip, u32 layer, Handle dst, u64 dst_address)
+    {
+        CheckOutsidePass(recording);
+
+        Command command;
+        command.type = CommandType::CopyImageToArray;
+        command.first = src.handle;
+        command.second = dst;
+        command.second_offset = GetArrayOffset(dst, dst_address);
+        command.args[0] = mip;
+        command.args[1] = layer;
+        AddCommand(recording, command);
+    }
+
+    void CommandList::FillArray(Handle dst, u64 address, u64 size, u32 value)
+    {
+        CheckOutsidePass(recording);
+        const u64 offset = GetArrayOffset(dst, address);
+        ensure(offset % 4 == 0 && size % 4 == 0, "Graphics: Fill covers whole words");
+
+        Command command;
+        command.type = CommandType::FillArray;
+        command.first = dst;
+        command.first_offset = offset;
+        command.size = size;
+        command.args[0] = value;
+        AddCommand(recording, command);
+    }
+
+    ComputePass CommandList::BeginComputePass(std::string_view name)
+    {
+        BeginPass(GetRecording(recording), name, CommandType::BeginComputePass);
+
+        ComputePass pass;
+        pass.recording = recording;
+        return pass;
+    }
+
+    RasterPass CommandList::BeginRasterPass(std::string_view name, const RasterPassDesc& desc)
+    {
+        ensure(desc.color_attachments.size() <= MaxColorAttachments, "Graphics: at most %u color attachments", MaxColorAttachments);
+        ensure(!desc.color_attachments.empty() || desc.depth_attachment != nullptr, "Graphics: a raster pass needs an attachment");
+
+        Recording& record = GetRecording(recording);
+        const u32 index = BeginPass(record, name, CommandType::BeginRasterPass);
+
+        PassRecord& pass = record.passes[index];
+        pass.first_color = static_cast<u32>(record.colors.size());
+        pass.color_count = static_cast<u32>(desc.color_attachments.size());
+        pass.has_depth = desc.depth_attachment != nullptr;
+        pass.render_width = desc.render_width;
+        pass.render_height = desc.render_height;
+        if (pass.has_depth)
+        {
+            pass.depth = *desc.depth_attachment;
+        }
+        record.colors.insert(record.colors.end(), desc.color_attachments.begin(), desc.color_attachments.end());
+
+        RasterPass raster;
+        raster.recording = recording;
+        return raster;
+    }
+
+    void CommandList::EndPass()
+    {
+        Recording& record = GetRecording(recording);
+        ensure(record.open_pass != InvalidResourceIndex, "Graphics: no pass to end");
+
+        PassRecord& pass = record.passes[record.open_pass];
+        pass.use_count = static_cast<u32>(record.uses.size()) - pass.first_use;
+        record.open_pass = InvalidResourceIndex;
+
+        Command command;
+        command.type = CommandType::EndPass;
+        record.commands.push_back(command);
+    }
+
+    // Uploads
+
+    void Upload(Device&, Image& image, std::span<const u8> texels, u32 mip, u32 layer)
+    {
+        DeviceState& state = GetState();
+        Resource& resource = GetResource(state, image.handle);
+        ensure(resource.kind == ResourceKind::Image && resource.state == ResourceAccess::Undefined
+            && (!resource.uploading || (state.upload.open != nullptr && resource.upload_ticket == state.upload.next_ticket)),
+            "Graphics: uploads go to images nothing has used, within one frame");
+        ensure(mip < resource.image.mips && layer < resource.image.layers, "Graphics: no mip %u or layer %u to upload", mip, layer);
+        if (texels.empty())
+        {
+            return;
+        }
+
+        const u64 ticket = OpenUploads(state, resource);
+        u64 offset = 0;
+        const Handle staging = StageUpload(state, texels, ticket, offset);
+        if (staging.index == InvalidResourceIndex)
+        {
+            return;
+        }
+
+        Command command;
+        command.type = CommandType::CopyArrayToImage;
+        command.first = staging;
+        command.second = image.handle;
+        command.first_offset = offset;
+        command.args[0] = mip;
+        command.args[1] = layer;
+        state.upload.open->commands.push_back(command);
+        state.upload.open_bytes += texels.size();
+
+        resource.upload_ticket = ticket;
+        resource.uploading = true;
+    }
+
+    void UploadBytes(Device&, Handle array, std::span<const u8> bytes, u64 offset)
+    {
+        DeviceState& state = GetState();
+        Resource& resource = GetResource(state, array);
+        ensure(resource.kind == ResourceKind::Array && !resource.frame && resource.last_write == ResourceAccess::Undefined && resource.readers == ResourceAccess::Undefined
+            && (!resource.uploading || (state.upload.open != nullptr && resource.upload_ticket == state.upload.next_ticket)),
+            "Graphics: uploads go to arrays nothing has used, within one frame");
+        if (bytes.empty())
+        {
+            return;
+        }
+
+        const u64 ticket = OpenUploads(state, resource);
+        u64 staging_offset = 0;
+        const Handle staging = StageUpload(state, bytes, ticket, staging_offset);
+        if (staging.index == InvalidResourceIndex)
+        {
+            return;
+        }
+
+        Command command;
+        command.type = CommandType::CopyArray;
+        command.first = staging;
+        command.second = array;
+        command.first_offset = staging_offset;
+        command.second_offset = offset;
+        command.size = bytes.size();
+        state.upload.open->commands.push_back(command);
+        state.upload.open_bytes += bytes.size();
+
+        resource.upload_ticket = ticket;
+        resource.uploading = true;
+    }
+
+    // Device
+
+    CommandList Device::CreateCommandList()
+    {
+        CommandList list;
+        list.recording = TakeRecording(GetState());
+        return list;
+    }
+
+    void Device::Submit(std::span<CommandList> command_lists)
+    {
+        DeviceState& device = GetState();
+        RequestShaderAssets();
+        AcquireUploads(device);
+
+        RHI::GPUCommandList* list = nullptr;
+        for (CommandList& command_list : command_lists)
+        {
+            Recording& record = GetRecording(command_list.recording);
+            if (!record.commands.empty())
             {
-                g_graphics_storage_texture_slots.Release(storage);
+                if (list == nullptr)
+                {
+                    list = BeginCommandList(device);
+                }
+                TakeOverUsed(device, *list, record);
+                Translate(device, *list, record);
             }
-        });
-    }
 
-    texture_index = InvalidResourceIndex;
-    sampler_index = InvalidResourceIndex;
-    storage_index = InvalidResourceIndex;
-}
-
-void StreamingUploader::Initialize(RHI::GPUMemoryPool* pool)
-{
-    RHI::GPUBufferDesc desc = RHI::GPUBufferDesc::UploadBuffer(GRAPHICS_UPLOAD_RING_CAPACITY);
-    desc.pool = pool;
-
-    ring.reset(RHI::GetRHI()->CreateBuffer(desc));
-    ring->SetDebugName("Upload Ring");
-    ring_data = static_cast<u8*>(ring->Lock());
-
-    fence.reset(RHI::GetRHI()->CreateFence());
-    fence->SetDebugName("Upload Fence");
-
-    for (std::unique_ptr<RHI::GPUCommandList>& command_list : command_lists)
-    {
-        command_list.reset(RHI::GetRHI()->CreateCommandList({ RHI::GPUQueueFlag::Transfer }));
-    }
-}
-
-void StreamingUploader::Shutdown()
-{
-    if (ring_data != nullptr)
-    {
-        ring->Unlock();
-    }
-
-    ring.reset();
-    ring_data = nullptr;
-    command_lists = {};
-    fence.reset();
-    uploads.clear();
-    recorders.clear();
-    waiters.clear();
-    acquires.clear();
-}
-
-// Gives back the blocks of the uploads the GPU has finished, in the order they were taken.
-void StreamingUploader::Retire()
-{
-    const u64 completed = fence->GetCompletedValue();
-
-    while (!uploads.empty() && uploads.front().value != 0 && uploads.front().value <= completed)
-    {
-        tail = uploads.front().end;
-        uploads.pop_front();
-    }
-}
-
-// A job of the main lane, so it runs in the frame's pump and in whatever waits on the main thread.
-void StreamingUploader::Poll(void*)
-{
-    if (!g_graphics_running)
-    {
-        return;
-    }
-
-    StreamingUploader& uploader = g_graphics_uploader;
-    JobSystem& jobs = JobSystem::Get();
-    const u64 completed = uploader.fence->GetCompletedValue();
-
-    std::erase_if(uploader.waiters, [&](const Waiter& waiter)
-    {
-        if (waiter.value > completed)
-        {
-            return false;
+            record.Reset();
+            device.free_recordings.push_back(command_list.recording);
+            command_list.recording = nullptr;
         }
 
-        jobs.Schedule(MakeResumeJob(waiter.coroutine), JobLane::Main);
-        return true;
-    });
-
-    uploader.polling = !uploader.waiters.empty();
-
-    if (uploader.polling)
-    {
-        jobs.Schedule(Job{ Poll, nullptr }, JobLane::Main);
-    }
-}
-
-void StreamingUploader::WaitAwaiter::await_suspend(std::coroutine_handle<> coroutine) const
-{
-    StreamingUploader& uploader = g_graphics_uploader;
-    uploader.waiters.push_back({ value, coroutine });
-
-    if (!uploader.polling)
-    {
-        uploader.polling = true;
-        JobSystem::Get().Schedule(Job{ Poll, nullptr }, JobLane::Main);
-    }
-}
-
-void StreamingUploader::WaitAwaiter::await_resume() const
-{
-    g_graphics_uploader.Retire();
-}
-
-// While the uploads in flight hold the space, it waits for the newest of them, so the ring frees
-// up as the GPU finishes instead of the main thread waiting on it.
-Task<StreamingUploader::Upload*> StreamingUploader::Allocate(u64 size)
-{
-
-    ensure(size <= GRAPHICS_UPLOAD_RING_CAPACITY);
-
-    while (true)
-    {
-        u64 start = (head + GRAPHICS_UPLOAD_ALIGNMENT - 1) & ~(GRAPHICS_UPLOAD_ALIGNMENT - 1);
-
-        // A block never wraps around the end of the ring.
-        if (start % GRAPHICS_UPLOAD_RING_CAPACITY + size > GRAPHICS_UPLOAD_RING_CAPACITY)
+        if (list != nullptr)
         {
-            start += GRAPHICS_UPLOAD_RING_CAPACITY - start % GRAPHICS_UPLOAD_RING_CAPACITY;
+            list->End();
+            device.pending.push_back(list);
+        }
+    }
+
+    void Device::Present()
+    {
+        DeviceState& device = GetState();
+        AcquireUploads(device);
+
+        const bool presenting = device.acquired;
+        const bool acquire_submitted = device.acquire_submitted;
+
+        if (presenting)
+        {
+            RHI::GPUCommandList* list = BeginCommandList(device);
+            Transition(device, { BackbufferIndex, device.resources[BackbufferIndex].generation }, ResourceAccess::Present);
+            FlushBarriers(device, *list);
+            list->End();
+            device.pending.push_back(list);
         }
 
-        if (start + size - tail <= GRAPHICS_UPLOAD_RING_CAPACITY)
+        Flush(device);
+
+        if (presenting)
         {
-            head = start + size;
+            // An earlier flush already signaled the present semaphore, so the last commands are
+            // waited for here instead.
+            if (acquire_submitted)
+            {
+                device.timeline->Wait(device.signaled_value);
+            }
 
-            Upload& upload = uploads.emplace_back();
-            upload.offset = start % GRAPHICS_UPLOAD_RING_CAPACITY;
-            upload.end = head;
+            if (!device.queue->Present(device.swapchain))
+            {
+                device.resize_pending = true;
+            }
 
-            co_return &upload;
+            device.acquired = false;
+            device.acquire_submitted = false;
         }
 
-        co_await WaitAwaiter{ last_value };
-    }
-}
+        EndFrame(device);
 
-// Runs in the next pump of the main thread, so the uploads that reach it before then share the
-// command list.
-Task<void> StreamingUploader::Flush()
-{
+        device.frames[device.frame_slot].value = device.signaled_value;
+        device.frame_slot = (device.frame_slot + 1) % FramesInFlight;
 
-    const u64 value = last_value + 1;
+        FrameSlot& next = device.frames[device.frame_slot];
+        device.timeline->Wait(next.value);
+        ResetFrameSlot(next);
 
-    // The list was last submitted by the batch GRAPHICS_UPLOAD_COMMAND_LIST_COUNT values before.
-    if (value > GRAPHICS_UPLOAD_COMMAND_LIST_COUNT && fence->GetCompletedValue() < value - GRAPHICS_UPLOAD_COMMAND_LIST_COUNT)
-    {
-        co_await WaitAwaiter{ value - GRAPHICS_UPLOAD_COMMAND_LIST_COUNT };
+        CloseUploads(device.upload);
+        device.upload.frame_bytes = 0;
+        SubmitQueuedUploads(device, 0, false);
     }
 
-    // Taken before any resumes, so the next upload to reach the main thread posts the next flush.
-    const std::vector<std::coroutine_handle<>> batch = std::exchange(recorders, {});
-    RHI::GPUCommandList* command_list = command_lists[value % GRAPHICS_UPLOAD_COMMAND_LIST_COUNT].get();
-
-    last_value = value;
-    command_list->Begin();
-
-    for (std::coroutine_handle<> recorder : batch)
+    void Device::WaitIdle()
     {
-        recorder.resume();
-    }
+        DeviceState& device = GetState();
 
-    command_list->End();
+        CloseUploads(device.upload);
+        SubmitQueuedUploads(device, 0, true);
+        device.upload.timeline->Wait(device.upload.submitted);
+        AcquireUploads(device);
 
-    RHI::GetRHI()->Submit(command_list, fence.get(), value);
-}
+        Flush(device);
+        device.timeline->Wait(device.signaled_value);
 
-void StreamingUploader::RecordAwaiter::await_suspend(std::coroutine_handle<> coroutine) const
-{
-    StreamingUploader& uploader = g_graphics_uploader;
-
-    if (uploader.recorders.empty())
-    {
-        Spawn(uploader.Flush(), JobLane::Main);
-    }
-
-    uploader.recorders.push_back(coroutine);
-}
-
-RHI::GPUCommandList* StreamingUploader::RecordAwaiter::await_resume() const
-{
-    StreamingUploader& uploader = g_graphics_uploader;
-    upload.value = uploader.last_value;
-
-    return uploader.command_lists[upload.value % GRAPHICS_UPLOAD_COMMAND_LIST_COUNT].get();
-}
-
-void StreamingUploader::AddAcquire(const RHI::GPUTextureBarrier& acquire)
-{
-    acquires.push_back(acquire);
-    MarkUploaded();
-}
-
-void StreamingUploader::MarkUploaded()
-{
-    // The next frame waits for all the GPU has uploaded so far.
-    acquire_value = fence->GetCompletedValue();
-}
-
-void StreamingUploader::ForgetAcquires(const RHI::GPUTexture* image)
-{
-    std::erase_if(acquires, [image](const RHI::GPUTextureBarrier& acquire)
-    {
-        return acquire.texture == image;
-    });
-}
-
-void StreamingUploader::Acquire(RHI::GPUCommandList& command_list)
-{
-    if (acquire_value == 0)
-    {
-        return;
-    }
-
-    if (!acquires.empty())
-    {
-        command_list.Barrier(nullptr, 0, acquires.data(), static_cast<u32>(acquires.size()));
-    }
-
-    RHI::GetRHI()->Wait(RHI::GPUQueueFlag::Graphics, fence.get(), acquire_value);
-
-    acquires.clear();
-    acquire_value = 0;
-}
-
-// The counter moves on when a frame presents, and a frame waits for the one
-// CONCURRENT_FRAME_COUNT before it when it acquires its back buffer, so between frames the
-// counter is one ahead of that.
-bool IsFrameFinished(u64 frame)
-{
-    if (!g_graphics_running)
-    {
-        return true;
-    }
-
-    const bool active = g_graphics_frame_active;
-
-    return frame + RHI::CONCURRENT_FRAME_COUNT + (active ? 0 : 1) <= RHI::GetFrameCounter();
-}
-
-std::vector<GPUTiming>& GetFrameGPUTimings()
-{
-    return g_graphics_gpu_timings[RHI::GetCurrentFrame()];
-}
-
-StatCycle* GetGPUStat(const std::string& name)
-{
-    const auto [entry, inserted] = g_graphics_gpu_stats.try_emplace(name);
-
-    if (inserted)
-    {
-        entry->second = std::make_unique<StatCycle>(entry->first.c_str(), StatGroup_GPU);
-    }
-
-    return entry->second.get();
-}
-
-void CreateSamplers()
-{
-    const auto make = [](RHI::GPUSamplerDesc desc)
-    {
-        desc.maxLod = 1000.0f;
-        return desc;
-    };
-
-    RHI::GPUSamplerDesc point_repeat = RHI::GPUSamplerDesc::PointClamp();
-    point_repeat.addressU = point_repeat.addressV = point_repeat.addressW = RHI::GPUSamplerAddressMode::Repeat;
-
-    RHI::GPUSamplerDesc anisotropic = RHI::GPUSamplerDesc::LinearRepeat();
-    anisotropic.maxAnisotropy = GRAPHICS_MAX_ANISOTROPY;
-    anisotropic.anisotropyEnable = true;
-
-    const RHI::GPUSamplerDesc descs[] =
-    {
-        make(RHI::GPUSamplerDesc::LinearClamp()),
-        make(RHI::GPUSamplerDesc::LinearRepeat()),
-        make(RHI::GPUSamplerDesc::PointClamp()),
-        make(point_repeat),
-        make(anisotropic)
-    };
-
-    static_assert(std::size(descs) == static_cast<size_t>(SamplerType::Count));
-
-    for (u32 index = 0; index < std::size(descs); ++index)
-    {
-        g_graphics_samplers[index].reset(RHI::GetRHI()->CreateSampler(descs[index]));
-        RHI::GetRHI()->SetSampler(index, g_graphics_samplers[index].get());
-    }
-}
-
-bool RegisterTexture(Texture2D& texture, SamplerType sampler, bool storage)
-{
-
-    const u32 texture_index = g_graphics_texture_slots.Allocate();
-
-    if (texture_index == InvalidResourceIndex)
-    {
-        Log::Error("[Graphics] Every bindless texture slot is taken\n");
-        return false;
-    }
-
-    u32 storage_index = InvalidResourceIndex;
-
-    if (storage)
-    {
-        storage_index = g_graphics_storage_texture_slots.Allocate();
-
-        if (storage_index == InvalidResourceIndex)
+        for (FrameSlot& slot : device.frames)
         {
-            Log::Error("[Graphics] Every bindless storage texture slot is taken\n");
-            g_graphics_texture_slots.Release(texture_index);
-            return false;
+            ResetFrameSlot(slot);
         }
 
-        RHI::GetRHI()->SetRWTexture(storage_index, texture.image.get(), 0);
+        GarbageCollect();
     }
 
-    RHI::GetRHI()->SetTexture(texture_index, texture.image.get());
-
-    texture.texture_index = texture_index;
-    texture.sampler_index = static_cast<u32>(sampler);
-    texture.storage_index = storage_index;
-
-    return true;
-}
-
-Task<TextureUpload> BeginTextureUpload(const Bitmap& bitmap)
-{
-
-    RHI::GPUTextureDesc desc = RHI::GPUTextureDesc::Texture2D(
-        GetBitmapGPUFormat(bitmap.format),
-        bitmap.width,
-        bitmap.height,
-        RHI::GPUTextureFlag::TransferDst | RHI::GPUTextureFlag::SRV | RHI::GPUTextureFlag::SRGBView,
-        bitmap.mip_count);
-    desc.pool = g_graphics_texture_pool.get();
-
-    TextureUpload texture_upload;
-    texture_upload.texture.image.reset(RHI::GetRHI()->CreateTexture(desc));
-    texture_upload.texture.image->SetDebugName("Texture2D");
-    texture_upload.upload = co_await g_graphics_uploader.Allocate(bitmap.texels.size);
-    texture_upload.texels = g_graphics_uploader.GetData(*texture_upload.upload);
-
-    co_return std::move(texture_upload);
-}
-
-Task<bool> EndTextureUpload(u64 key, const Bitmap& bitmap, TextureUpload texture_upload)
-{
-    StreamingUploader& uploader = g_graphics_uploader;
-    RHI::GPUTexture* image = texture_upload.texture.image.get();
-    StreamingUploader::Upload& upload = *texture_upload.upload;
-
-    RHI::GPUCommandList* command_list = co_await StreamingUploader::RecordAwaiter{ upload };
-    command_list->Barrier(RHI::GPUTextureBarrier{ image, RHI::GPUTextureLayout::Undefined, RHI::GPUTextureLayout::TransferDst });
-
-    for (u32 mip = 0; mip < bitmap.mip_count; ++mip)
+    void Device::GarbageCollect()
     {
-        const u32 width = Math::Max(bitmap.width >> mip, 1u);
-        const u32 height = Math::Max(bitmap.height >> mip, 1u);
+        DeviceState& device = GetState();
+        const u64 completed = device.timeline->GetValue();
+        const u64 uploaded = device.upload.timeline->GetValue();
+        ReclaimStaging(device.upload);
 
-        command_list->CopyBufferToTexture(uploader.GetRing(), upload.offset + GetBitmapMipOffset(bitmap, mip), image, width, height, mip, 0);
+        for (auto iterator = device.releases.begin(); iterator != device.releases.end();)
+        {
+            if (iterator->value > completed || iterator->upload_value > uploaded)
+            {
+                ++iterator;
+                continue;
+            }
+
+            ReleaseResource(device, iterator->index);
+            iterator = device.releases.erase(iterator);
+        }
     }
 
-    // The transfer queue releases the texture, and the next frame acquires it with the same
-    // barrier.
-    const RHI::GPUTextureBarrier handover{ image, RHI::GPUTextureLayout::TransferDst, RHI::GPUTextureLayout::ShaderReadOnly, RHI::GPUQueueFlag::Transfer, RHI::GPUQueueFlag::Graphics };
-    command_list->Barrier(handover);
+    Image Device::Backbuffer()
+    {
+        DeviceState& device = GetState();
+        ApplyPendingResize(device);
 
-    co_await StreamingUploader::WaitAwaiter{ upload.value };
+        const Resource& backbuffer = device.resources[BackbufferIndex];
+        Image image = backbuffer.image;
+        image.handle = { BackbufferIndex, backbuffer.generation };
+        return image;
+    }
 
-    if (!g_graphics_running)
+    // Allocation
+
+    Array<u8> MallocBytes(Device&, u64 size, MemoryUsage usage, const char* name)
+    {
+        DeviceState& state = GetState();
+        if (size == 0)
+        {
+            return {};
+        }
+        if (usage == MemoryUsage::Frame)
+        {
+            return MallocFrame(state, size);
+        }
+
+        RHI::GPUBufferDesc desc = {};
+        desc.size = size;
+        desc.heap_type = GetHeap(usage);
+        desc.flags = RHI::GPUBufferFlag::Storage | RHI::GPUBufferFlag::Index | RHI::GPUBufferFlag::Indirect;
+
+        RHI::GPUBuffer* buffer = RHI::GetRHI()->CreateBuffer(desc);
+        if (buffer == nullptr)
+        {
+            Log::Error("[Graphics] Could not allocate %llu bytes for %s\n", static_cast<unsigned long long>(size), name != nullptr ? name : "an array");
+            return {};
+        }
+
+        if (name != nullptr)
+        {
+            buffer->SetDebugName(name);
+        }
+
+        void* host = usage != MemoryUsage::DeviceLocal ? buffer->Lock() : nullptr;
+
+        const Handle handle = AllocateResource(state, ResourceKind::Array);
+        Resource& resource = state.resources[handle.index];
+        resource.buffer = buffer;
+        resource.mapped = host != nullptr;
+
+        return { handle, buffer->GetVirtualAddress(), size, static_cast<u8*>(host) };
+    }
+
+    Image Malloc(Device&, const ImageDesc& desc)
+    {
+        DeviceState& state = GetState();
+        if (desc.width == 0 || desc.height == 0 || desc.format == RHI::GPUFormat::Unknown)
+        {
+            return {};
+        }
+
+        RHI::GPUTextureDesc texture_desc = {};
+        texture_desc.format = desc.format;
+        texture_desc.dimension = RHI::GPUTextureDimension::Texture2D;
+        texture_desc.width = desc.width;
+        texture_desc.height = desc.height;
+        texture_desc.mip_level_count = std::max(1u, desc.mips);
+        texture_desc.layer_count = std::max(1u, desc.layers);
+        texture_desc.flags = RHI::GPUTextureFlag::TransferSrc | RHI::GPUTextureFlag::TransferDst;
+        if (HasUsage(desc.usage, ImageUsage::Sampled))
+        {
+            texture_desc.flags |= RHI::GPUTextureFlag::SRV;
+        }
+        if (HasUsage(desc.usage, ImageUsage::Storage))
+        {
+            texture_desc.flags |= RHI::GPUTextureFlag::UAV;
+        }
+        if (HasUsage(desc.usage, ImageUsage::ColorTarget))
+        {
+            texture_desc.flags |= RHI::GPUTextureFlag::RenderTarget;
+        }
+        if (HasUsage(desc.usage, ImageUsage::DepthTarget))
+        {
+            texture_desc.flags |= RHI::GPUTextureFlag::DepthTarget;
+        }
+
+        RHI::GPUTexture* texture = RHI::GetRHI()->CreateTexture(texture_desc);
+        if (texture == nullptr)
+        {
+            Log::Error("[Graphics] Could not allocate the image %s\n", desc.name != nullptr ? desc.name : "");
+            return {};
+        }
+
+        if (desc.name != nullptr)
+        {
+            texture->SetDebugName(desc.name);
+        }
+
+        Image image;
+        image.width = desc.width;
+        image.height = desc.height;
+        image.mips = texture_desc.mip_level_count;
+        image.layers = texture_desc.layer_count;
+        image.format = desc.format;
+
+        if (HasUsage(desc.usage, ImageUsage::Sampled))
+        {
+            image.texture_index = state.textures.Allocate(1);
+            ensure(image.texture_index != InvalidResourceIndex, "Graphics: out of texture indices");
+            RHI::GetRHI()->SetTexture(image.texture_index, texture);
+        }
+
+        if (HasUsage(desc.usage, ImageUsage::Storage))
+        {
+            image.storage_index = state.storage.Allocate(image.mips);
+            ensure(image.storage_index != InvalidResourceIndex, "Graphics: out of storage texture indices");
+            for (u32 mip = 0; mip < image.mips; ++mip)
+            {
+                RHI::GetRHI()->SetRWTexture(image.storage_index + mip, texture, mip);
+            }
+        }
+
+        image.handle = AllocateResource(state, ResourceKind::Image);
+        Resource& resource = state.resources[image.handle.index];
+        resource.texture = texture;
+        resource.image = image;
+        return image;
+    }
+
+    void Free(Device&, Handle handle)
+    {
+        if (handle.index == InvalidResourceIndex || !g_state.initialized)
+        {
+            return;
+        }
+
+        DeviceState& state = g_state;
+        if (handle.index < state.resources.size() && state.resources[handle.index].frame)
+        {
+            return;
+        }
+
+        Resource& resource = GetResource(state, handle);
+        ensure(resource.kind != ResourceKind::Backbuffer, "Graphics: the back buffer is not freed");
+        ensure(!resource.freed, "Graphics: freed twice");
+
+        resource.freed = true;
+        state.releases.push_back({ handle.index, state.signaled_value + (state.pending.empty() ? 0u : 1u), resource.upload_ticket });
+    }
+
+    void Free(Device& device, Image& image)
+    {
+        Free(device, image.handle);
+        image = {};
+    }
+
+    u32 RegisterShader(const ShaderDesc& desc)
+    {
+        std::vector<ShaderEntry>& shaders = GetShaders();
+        ShaderEntry entry;
+        entry.desc = desc;
+        if (entry.desc.name == nullptr)
+        {
+            entry.desc.name = "Shader";
+        }
+        shaders.push_back(entry);
+        return static_cast<u32>(shaders.size() - 1);
+    }
+
+    void SetShaderCode(u32 shader, ShaderStage stage, std::span<const u8> code)
+    {
+        ensure(shader < GetShaders().size() && stage <= ShaderStage::Compute, "Graphics: no shader %u to give code", shader);
+
+        ShaderEntry& entry = GetShaders()[shader];
+        entry.code[static_cast<u32>(stage)] = code;
+        DropPipelines(entry);
+    }
+
+    // Called by GraphicsModule
+
+    void InitializeGraphics()
+    {
+        DeviceState& state = g_state;
+        RHI::IRHI* rhi = RHI::GetRHI();
+        ensure(rhi != nullptr, "Graphics: the RHI is not initialized");
+
+        const RHI::GPUAdapter adapter = rhi->GetAdapter();
+
+        state.queue = rhi->GetQueue(RHI::GPUQueueType::Graphics);
+        state.timeline = rhi->CreateSemaphore(0);
+        state.timeline->SetDebugName("GraphicsTimeline");
+        state.signaled_value = 0;
+
+        UploadState& upload = state.upload;
+        upload.queue_type = CVarCopyQueue.Get() && adapter.transfer_queue ? RHI::GPUQueueType::Transfer : RHI::GPUQueueType::Graphics;
+        upload.queue = rhi->GetQueue(upload.queue_type);
+        upload.timeline = rhi->CreateSemaphore(0);
+        upload.timeline->SetDebugName("GraphicsUploadTimeline");
+
+        const Handle backbuffer = AllocateResource(state, ResourceKind::Backbuffer);
+        ensure(backbuffer.index == BackbufferIndex);
+
+        state.textures.used.assign(std::min({ adapter.max_sampled_textures, RHI::TEXTURE_COUNT, GRAPHICS_TEXTURE_SLOT_COUNT }), false);
+        state.storage.used.assign(std::min({ adapter.max_storage_textures, RHI::RW_TEXTURE_COUNT, GRAPHICS_STORAGE_TEXTURE_SLOT_COUNT }), false);
+        CreateSamplers(state);
+
+        for (FrameSlot& slot : state.frames)
+        {
+            slot.allocator = rhi->CreateCommandAllocator(RHI::GPUQueueType::Graphics);
+            slot.allocator->SetDebugName("GraphicsCommandAllocator");
+        }
+
+        CreateSwapchain(state);
+        state.initialized = true;
+        ++g_device_epoch;
+    }
+
+    void ShutdownGraphics()
+    {
+        if (!g_state.initialized)
+        {
+            return;
+        }
+
+        DeviceState& state = g_state;
+        Device device;
+
+        for (auto& entry : state.bitmaps)
+        {
+            Free(device, entry.second);
+        }
+        state.bitmaps.clear();
+
+        for (auto& entry : state.meshes)
+        {
+            Free(device, entry.second.vertices);
+            Free(device, entry.second.indices);
+        }
+        state.meshes.clear();
+        ReleaseShaders();
+
+        // The uploads copy from the ring, so they go before it is freed.
+        CloseUploads(state.upload);
+        SubmitQueuedUploads(state, 0, true);
+        Free(device, state.upload.ring);
+
+        EndFrame(state);
+        if (state.frame.ring.IsValid())
+        {
+            GetResource(state, state.frame.ring.handle).frame = false;
+            Free(device, state.frame.ring);
+        }
+
+        device.WaitIdle();
+
+        u32 leaks = 0;
+        for (u32 index = 0; index < state.resources.size(); ++index)
+        {
+            const ResourceKind kind = state.resources[index].kind;
+            if (kind != ResourceKind::Free && kind != ResourceKind::Backbuffer)
+            {
+                ReleaseResource(state, index);
+                ++leaks;
+            }
+        }
+
+        if (leaks > 0)
+        {
+            Log::Warning("[Graphics] %u objects were not freed before shutdown\n", leaks);
+        }
+
+        if (state.window != nullptr)
+        {
+            state.window->on_window_resize_multicast.Remove(state.resize_handle);
+            state.window->on_vsync_changed_multicast.Remove(state.vsync_handle);
+        }
+        delete state.swapchain;
+
+        for (FrameSlot& slot : state.frames)
+        {
+            for (RHI::GPUCommandList* list : slot.lists)
+            {
+                delete list;
+            }
+            delete slot.allocator;
+        }
+
+        for (RHI::GPUSampler* sampler : state.samplers)
+        {
+            delete sampler;
+        }
+
+        for (UploadBatch& batch : state.upload.batches)
+        {
+            delete batch.list;
+            delete batch.allocator;
+        }
+
+        delete state.upload.timeline;
+        delete state.timeline;
+
+        state = DeviceState();
+    }
+
+    void RequestBackbufferExtent(u32 width, u32 height)
+    {
+        const Vector2i extent(static_cast<i32>(width), static_cast<i32>(height));
+        if (!g_state.initialized)
+        {
+            g_headless_extent = extent;
+            return;
+        }
+
+        g_state.requested_extent = extent;
+        g_state.resize_pending = true;
+    }
+}
+
+// The bitmap is loaded once its image can be sampled; until then, a reload keeps drawing the
+// image before it.
+Task<bool> Bitmap::OnLoaded(u64 id, Bitmap& bitmap, const BulkReader& bulk)
+{
+    const u64 generation = ++g_bitmap_generations[id];
+
+    std::vector<u8> texels(bitmap.texels.size);
+    co_await bulk.Read(bitmap.texels, texels.data());
+
+    Device device;
+    if (!g_state.initialized || g_bitmap_generations[id] != generation || texels.empty())
     {
         co_return false;
     }
 
-    g_graphics_uploader.AddAcquire(handover);
-    Graphics::DestroyTexture(key);
-
-    if (!RegisterTexture(texture_upload.texture, SamplerType::AnisotropicRepeat, false))
+    Image image = Malloc(device, MakeImageDesc(bitmap, bulk.path.c_str()));
+    if (!image.IsValid())
     {
         co_return false;
     }
 
-    g_graphics_textures.emplace(key, std::move(texture_upload.texture));
+    for (u32 mip = 0; mip < image.mips; ++mip)
+    {
+        const std::span<const u8> mip_texels(texels.data() + GetBitmapMipOffset(bitmap, mip), GetBitmapMipSize(bitmap, mip));
+        Upload(device, image, mip_texels, mip);
+    }
+
+    const u32 epoch = g_device_epoch;
+    co_await UploadDone{ GetResource(g_state, image.handle).upload_ticket };
+
+    // A device that stopped took the image with it.
+    if (!g_state.initialized || g_device_epoch != epoch)
+    {
+        co_return false;
+    }
+    if (g_bitmap_generations[id] != generation)
+    {
+        Free(device, image);
+        co_return false;
+    }
+
+    if (HasBitmapFlags(bitmap.flags, BitmapFlags::CpuReadable))
+    {
+        bitmap.cpu_texels = std::move(texels);
+    }
+
+    Image& slot = g_state.bitmaps[id];
+    Free(device, slot);
+    slot = image;
+    bitmap.image = image;
+
+    Log::Printf("[Asset] Loaded %s on the GPU\n", bulk.path.c_str());
     co_return true;
 }
 
-Mesh AllocateMesh(const Mesh& mesh, u32 vertex_count, u32 index_count)
+void Bitmap::OnUnloaded(u64 id)
 {
+    ++g_bitmap_generations[id];
 
-    Mesh resident;
-    resident.submeshes = mesh.submeshes;
-    resident.material_slots = mesh.material_slots;
-    resident.aabb = mesh.aabb;
-    resident.vertex_count = vertex_count;
-    resident.index_count = index_count;
-    resident.allocation.vertices = g_graphics_vertex_pool.Allocate(vertex_count);
-    resident.allocation.indices = g_graphics_index_pool.Allocate(index_count);
-
-    return resident;
-}
-
-Task<void> UploadMesh(u64 key, Mesh mesh, StreamingUploader::Upload* upload)
-{
-    const u64 vertex_size = static_cast<u64>(mesh.vertex_count) * sizeof(Vertex);
-    const u64 index_size = static_cast<u64>(mesh.index_count) * sizeof(u32);
-
-    RHI::GPUCommandList* command_list = co_await StreamingUploader::RecordAwaiter{ *upload };
-    command_list->CopyBufferToBuffer(g_graphics_uploader.GetRing(), g_graphics_vertex_pool.GetBuffer(), vertex_size, upload->offset, mesh.allocation.vertices.offset * sizeof(Vertex));
-    command_list->CopyBufferToBuffer(g_graphics_uploader.GetRing(), g_graphics_index_pool.GetBuffer(), index_size, upload->offset + vertex_size, mesh.allocation.indices.offset * sizeof(u32));
-
-    co_await StreamingUploader::WaitAwaiter{ upload->value };
-
-    if (!g_graphics_running)
+    const auto iterator = g_state.bitmaps.find(id);
+    if (iterator != g_state.bitmaps.end())
     {
-        co_return;
-    }
-
-    g_graphics_uploader.MarkUploaded();
-    Graphics::DestroyMesh(key);
-    g_graphics_meshes.emplace(key, std::move(mesh));
-
-#if RK_HWRT
-    if (RHI::GetRHI()->GetAdapter().raytracing_support)
-    {
-        CreateHWRTBottomLevel(key);
-    }
-#endif
-}
-
-// Each image array stat shown gets a compute pass after every other, so an overlay shows the
-// thumbnails from the next frame on.
-void AddStatThumbnailPasses(RenderGraph& graph, FrameAllocator& upload)
-{
-
-    for (StatBase* stat : Stats::GetStats())
-    {
-        if (stat->GetType() != StatType::ImageArray || !stat->GetGroup().IsEnabled())
-        {
-            continue;
-        }
-
-        if (!g_graphics_pipelines.HasShader(StatThumbnailShaderKey))
-        {
-            return;
-        }
-
-        const ComputePipelineHandle pipeline = Graphics::GetComputePipeline(StatThumbnailShaderKey);
-        StatImageArray& images = static_cast<StatImageArray&>(*stat);
-
-        for (u32 index = 0; index < images.GetImages().size(); ++index)
-        {
-            const StatImage& image = images.GetImages()[index];
-            const TextureNode* source = FindGraphTexture(graph, image.texture);
-            const TextureNode* mask = image.mask != nullptr ? FindGraphTexture(graph, image.mask) : nullptr;
-
-            // A frame may leave a texture out, as when the pass that draws it is off.
-            if (source == nullptr || !(source->owned->desc.flags & RHI::GPUTextureFlag::SRV) || source->owned->desc.sample_count != 1)
-            {
-                continue;
-            }
-
-            const RHI::GPUTextureDesc& source_desc = source->owned->desc;
-            const u64 key = GetThumbnailKey(images, index);
-            const auto [width, height] = GetThumbnailSize(source_desc.width, source_desc.height);
-
-            const auto existing = g_graphics_thumbnail_sizes.find(key);
-            const bool fresh = existing == g_graphics_thumbnail_sizes.end() || existing->second != std::pair(width, height);
-            Texture2D* thumbnail = fresh ? CreateThumbnailTexture(key, width, height) : &g_graphics_textures.at(key);
-
-            if (thumbnail == nullptr)
-            {
-                continue;
-            }
-
-            g_graphics_thumbnail_sizes[key] = { width, height };
-
-            StatThumbnailParams params;
-            params.source_index = source->texture->texture_index;
-            params.target_index = thumbnail->storage_index;
-            params.view = static_cast<u32>(image.view);
-            params.source_width = source_desc.width;
-            params.source_height = source_desc.height;
-            params.width = width;
-            params.height = height;
-
-            TextureUse uses[3] = { { GetGraphHandle(graph, *source), RHI::GPUTextureLayout::ShaderReadOnly, ResourceUsage::Read } };
-            u32 use_count = 1;
-
-            if (mask != nullptr)
-            {
-                params.mask_index = mask->texture->texture_index;
-                params.mask_width = mask->owned->desc.width;
-                params.mask_height = mask->owned->desc.height;
-
-                uses[use_count++] = { GetGraphHandle(graph, *mask), RHI::GPUTextureLayout::ShaderReadOnly, ResourceUsage::Read };
-            }
-
-            // A new texture has nothing to keep, and the pass writes all of it. The import may
-            // move the nodes source and mask point into, which are not read past here.
-            const TextureHandle target = graph.ImportTexture(
-                "StatThumbnail" + std::to_string(key),
-                *thumbnail,
-                fresh ? RHI::GPUTextureLayout::Undefined : RHI::GPUTextureLayout::ShaderReadOnly,
-                RHI::GPUTextureLayout::ShaderReadOnly);
-
-            uses[use_count++] = { target, RHI::GPUTextureLayout::General, ResourceUsage::Write };
-
-            graph.AddComputePass({ { "StatThumbnail", true }, { uses, use_count } }, [pipeline, params = upload.Upload(params), width, height](PassContext& context)
-            {
-                context.Dispatch({ pipeline, GetGroupCount(width, 8), GetGroupCount(height, 8), 1 }, { params });
-            });
-
-            images.SetThumbnail(index, { key, width, height });
-        }
+        Device device;
+        Free(device, iterator->second);
+        g_state.bitmaps.erase(iterator);
     }
 }
 
-void AddRequestedReadback(RenderGraph& graph, TextureHandle back_buffer)
+// The mesh is loaded once its arrays are on the GPU; until then, a reload keeps drawing the
+// arrays before them.
+Task<bool> Mesh::OnLoaded(u64 id, Mesh& mesh, const BulkReader& bulk)
 {
-    ReadbackRequest& request = g_graphics_readback_request;
+    const u64 generation = ++g_mesh_generations[id];
 
-    if (!request.requested)
+    std::vector<u8> geometry(mesh.geometry.size);
+    co_await bulk.Read(mesh.geometry, geometry.data());
+
+    // The vertices, then the indices, as the cook writes them.
+    const u64 vertex_bytes = static_cast<u64>(mesh.vertex_count) * sizeof(Vertex);
+    const u64 index_bytes = static_cast<u64>(mesh.index_count) * sizeof(u32);
+
+    Device device;
+    if (!g_state.initialized || g_mesh_generations[id] != generation || mesh.vertex_count == 0 || mesh.index_count == 0)
     {
-        return;
+        co_return false;
+    }
+    if (geometry.size() != vertex_bytes + index_bytes)
+    {
+        Log::Error("[Graphics] %s holds %llu bytes of geometry, not %llu\n", bulk.path.c_str(),
+            static_cast<unsigned long long>(geometry.size()), static_cast<unsigned long long>(vertex_bytes + index_bytes));
+        co_return false;
     }
 
-    request.requested = false;
-
-    TextureHandle texture = back_buffer;
-    RHI::GPUTextureDesc desc;
-
-    if (request.back_buffer)
+    Array<Vertex> vertices = Malloc<Vertex>(device, mesh.vertex_count, MemoryUsage::DeviceLocal, bulk.path.c_str());
+    Array<u32> indices = Malloc<u32>(device, mesh.index_count, MemoryUsage::DeviceLocal, bulk.path.c_str());
+    if (!vertices.IsValid() || !indices.IsValid())
     {
-        const Vector2i extent = Graphics::GetBackBufferExtent();
-        desc = RHI::GPUTextureDesc::Texture2D(BackBufferFormat, static_cast<u32>(extent.x), static_cast<u32>(extent.y), RHI::GPUTextureFlag::RenderTarget | RHI::GPUTextureFlag::TransferSrc);
-    }
-    else
-    {
-        const TextureNode* node = FindGraphTexture(graph, request.texture);
-
-        if (node == nullptr || !(node->owned->desc.flags & RHI::GPUTextureFlag::TransferSrc))
-        {
-            Log::Printf("[Graphics] The frame created no texture %s to read back\n", request.texture.c_str());
-            return;
-        }
-
-        texture = GetGraphHandle(graph, *node);
-        desc = node->owned->desc;
+        Free(device, vertices);
+        Free(device, indices);
+        co_return false;
     }
 
-    if (!request.readback.Request(graph, texture, desc))
+    const std::span<const u8> bytes(geometry);
+    UploadBytes(device, vertices.handle, bytes.first(vertex_bytes), 0);
+    UploadBytes(device, indices.handle, bytes.subspan(vertex_bytes), 0);
+
+    const u32 epoch = g_device_epoch;
+    co_await UploadDone{ std::max(GetResource(g_state, vertices.handle).upload_ticket, GetResource(g_state, indices.handle).upload_ticket) };
+
+    // A device that stopped took the arrays with it.
+    if (!g_state.initialized || g_device_epoch != epoch)
     {
-        Log::Printf("[Graphics] The frame reads back a texture already\n");
+        co_return false;
     }
-}
-
-#if RK_HWRT
-void InitializeHWRT()
-{
-    if (!RHI::GetRHI()->GetAdapter().raytracing_support)
+    if (g_mesh_generations[id] != generation)
     {
-        Log::Warning("[Graphics] HW RT is not available.\n");
-        return;
-    }
-
-    HWRTState& hwrt = g_graphics_hwrt;
-
-    g_graphics_hwrt_pool.reset(RHI::GetRHI()->CreateMemoryPool(RHI::GPUMemoryPoolDesc::Blocks(RHI::GPUHeapType::Default)));
-
-    RHI::GPUBufferDesc instance_desc = RHI::GPUBufferDesc::UploadBuffer(HWRTInstanceSliceSize * RHI::CONCURRENT_FRAME_COUNT);
-    instance_desc.pool = g_graphics_upload_pool.get();
-
-    hwrt.instance_buffer.reset(RHI::GetRHI()->CreateBuffer(instance_desc));
-    hwrt.instance_buffer->SetDebugName("HWRTInstances");
-
-    hwrt.top_level_builder.reset(RHI::GetRHI()->CreateAccelerationStructureBuilder(RHI::GPUAccelerationStructureType::TopLevel));
-    hwrt.top_level_builder->SetInstances(hwrt.instance_buffer.get(), 0, GRAPHICS_HWRT_MAX_INSTANCES);
-    hwrt.top_level = CreateHWRTStorage(g_graphics_hwrt_pool.get(), RHI::GPUAccelerationStructureType::TopLevel, hwrt.top_level_builder->GetSizes(), "HWRTTopLevel");
-
-    // A frame has one top level structure, in the first slot.
-    hwrt.top_level_index = 0;
-    RHI::GetRHI()->SetAccelerationStructure(hwrt.top_level_index, hwrt.top_level.structure.get());
-}
-
-void ShutdownHWRT()
-{
-    g_graphics_hwrt.instance_buffer.reset();
-    g_graphics_hwrt.top_level_index = InvalidResourceIndex;
-    g_graphics_hwrt.top_level_builder.reset();
-    g_graphics_hwrt.top_level.structure.reset();
-    g_graphics_hwrt.top_level.buffer.reset();
-    g_graphics_hwrt.top_level.scratch_size = 0;
-    g_graphics_hwrt.pending.clear();
-    g_graphics_hwrt.bottom_levels.clear();
-}
-
-void CreateHWRTBottomLevel(u64 mesh)
-{
-    HWRTState& hwrt = g_graphics_hwrt;
-
-    hwrt.bottom_levels.erase(mesh);
-    hwrt.bottom_levels.emplace(mesh, CreateHWRTStorage(g_graphics_hwrt_pool.get(), RHI::GPUAccelerationStructureType::BottomLevel, CreateHWRTBottomLevelBuilder(g_graphics_meshes.at(mesh))->GetSizes(), "HWRTBottomLevel"));
-    hwrt.pending.push_back(mesh);
-}
-
-void DestroyHWRTBottomLevel(u64 mesh)
-{
-    HWRTState& hwrt = g_graphics_hwrt;
-    const auto bottom_level = hwrt.bottom_levels.find(mesh);
-
-    if (bottom_level != hwrt.bottom_levels.end())
-    {
-        hwrt.bottom_levels.erase(bottom_level);
+        Free(device, vertices);
+        Free(device, indices);
+        co_return false;
     }
 
-    std::erase(hwrt.pending, mesh);
+    MeshArrays& slot = g_state.meshes[id];
+    Free(device, slot.vertices);
+    Free(device, slot.indices);
+    slot = { vertices, indices };
+    mesh.vertex_array = vertices;
+    mesh.index_array = indices;
+
+    Log::Printf("[Asset] Loaded %s on the GPU\n", bulk.path.c_str());
+    co_return true;
 }
 
-// Builds the bottom levels of the meshes made resident since the last frame, one after the
-// other in the scratch memory of the largest.
-void AddHWRTBottomLevelPass(RenderGraph& graph)
+void Mesh::OnUnloaded(u64 id)
 {
-    HWRTState& hwrt = g_graphics_hwrt;
-    u64 scratch_size = 0;
+    ++g_mesh_generations[id];
 
-    for (const u64 mesh : hwrt.pending)
+    const auto iterator = g_state.meshes.find(id);
+    if (iterator != g_state.meshes.end())
     {
-        scratch_size = (std::max)(scratch_size, hwrt.bottom_levels.at(mesh).scratch_size);
+        Device device;
+        Free(device, iterator->second.vertices);
+        Free(device, iterator->second.indices);
+        g_state.meshes.erase(iterator);
     }
-
-    const BufferHandle scratch = graph.CreateBuffer("HWRTBottomLevelScratch", RHI::GPUBufferDesc::DefaultBuffer(scratch_size, RHI::GPUBufferFlag::Storage));
-    const BufferUse use = { scratch, RHI::GPUAccessType::AccelerationStructureBuild, ResourceUsage::Write };
-
-    graph.AddComputePass({ { "HWRTBottomLevel", true }, {}, { &use, 1 } }, [&graph, scratch, meshes = std::exchange(hwrt.pending, {})](PassContext& context)
-    {
-        RHI::GPUCommandList& command_list = GetPassCommandList(context);
-        RHI::GPUBuffer* scratch_buffer = graph.GetState().buffers[scratch.index].buffer;
-
-        for (const u64 mesh : meshes)
-        {
-            const auto bottom_level = g_graphics_hwrt.bottom_levels.find(mesh);
-
-            if (bottom_level == g_graphics_hwrt.bottom_levels.end())
-            {
-                continue;
-            }
-
-            command_list.BuildAccelerationStructure(CreateHWRTBottomLevelBuilder(g_graphics_meshes.at(mesh)).get(), bottom_level->second.structure.get(), scratch_buffer);
-
-            // The next build reuses the scratch memory, and the top level build reads the
-            // structure.
-            const RHI::GPUBufferBarrier barriers[] =
-            {
-                { scratch_buffer, RHI::GPUAccessType::AccelerationStructureBuild, RHI::GPUAccessType::AccelerationStructureBuild },
-                { bottom_level->second.buffer.get(), RHI::GPUAccessType::AccelerationStructureBuild, RHI::GPUAccessType::AccelerationStructureRead }
-            };
-
-            command_list.Barrier(barriers, 2, nullptr, 0);
-        }
-    });
 }
-#endif
-
-Task<StreamingUploader::Upload*> AllocateUpload(u64 size)
-{
-    return g_graphics_uploader.Allocate(size);
-}
-
-u8* GetUploadData(const StreamingUploader::Upload& upload)
-{
-    return g_graphics_uploader.GetData(upload);
-}
-
-bool AddShader(u64 key, const Shader& shader)
-{
-    return g_graphics_pipelines.AddShader(key, shader);
-}
-
-void RemoveShader(u64 key)
-{
-    g_graphics_pipelines.RemoveShader(key);
-}
-
-class GraphicsModule final : public IModule
-{
-public:
-    using IModule::IModule;
-
-    void Init() override
-    {
-        InitializeGraphics();
-
-        AssetManager& assets = AssetManager::Get();
-        assets.RegisterAsset<Mesh>();
-        assets.RegisterAsset<Bitmap>();
-        assets.RegisterAsset<Shader>();
-
-        Bitmap white;
-        white.width = 1;
-        white.height = 1;
-        white.format = BitmapFormat::RGBA8;
-        white.mip_count = 1;
-        white.cpu_texels = { 255, 255, 255, 255 };
-
-        RunBlocking(Graphics::CreateTexture(DefaultTextureKey, std::move(white)), JobLane::Main);
-
-        TickScheduler::Register(TickScheduler::Stage::Render, 0, "RenderFrame", TickRenderFrame);
-    }
-
-    void Shutdown() override
-    {
-        TickScheduler::Unregister("RenderFrame");
-
-        ShutdownGraphics();
-    }
-};
-
-DECLARE_MODULE(GraphicsModule);
