@@ -5,7 +5,7 @@ target_link_libraries(GraphicsTest PRIVATE Rocket::Graphics Rocket::Platform)
 # Whole, so the modules the test finds by name are linked.
 set_property(TARGET GraphicsTest PROPERTY LINK_LIBRARY_OVERRIDE "WHOLE_ARCHIVE,Core,Platform,RHI,Graphics")
 
-if(ROCKET_ENABLE_VULKAN)
+if(RK_RHI_VULKAN)
     set(graphics_slangc ${RK_PATH_BINARIES}/ThirdParty/slangc.exe)
     set(graphics_shader_common -target spirv -profile spirv_1_5 -fvk-use-entrypoint-name -I ${RK_PATH_ASSETS}/Shaders -fvk-t-shift 0 0 -fvk-u-shift 1 0 -fvk-s-shift 2 0)
 

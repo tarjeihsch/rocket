@@ -22,7 +22,7 @@ if(TARGET RHI)
     add_executable(RHIComputeTest Compute.cpp)
     target_link_libraries(RHIComputeTest PRIVATE Rocket::RHI)
 
-    if(ROCKET_ENABLE_VULKAN)
+    if(RK_RHI_VULKAN)
         set(shader_options -stage compute -entry CSMain -target spirv -profile sm_6_6+spirv_1_6 -fvk-use-entrypoint-name)
         foreach(shader IN ITEMS Write Read)
             set(shader_definitions)

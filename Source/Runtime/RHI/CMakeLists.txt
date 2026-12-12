@@ -48,10 +48,10 @@ target_link_libraries(RHI
         Rocket::Core
 )
 
-# The Vulkan backend lives in Private/Vulkan, its sources guarded by RK_RHI_VULKAN.
-target_compile_definitions(RHI PRIVATE RK_RHI_VULKAN=$<BOOL:${ROCKET_ENABLE_VULKAN}>)
+# The Vulkan backend lives in Private/Vulkan, its sources guarded by the RK_RHI_VULKAN option.
+target_compile_definitions(RHI PRIVATE RK_RHI_VULKAN=$<BOOL:${RK_RHI_VULKAN}>)
 
-if(ROCKET_ENABLE_VULKAN)
+if(RK_RHI_VULKAN)
     target_link_libraries(RHI PRIVATE Rocket::Platform $<BUILD_INTERFACE:vulkan::vulkan>)
 
     option(ROCKET_VULKAN_VALIDATION "Enable Vulkan core and synchronization validation" OFF)

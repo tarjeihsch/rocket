@@ -53,7 +53,7 @@ add_compile_definitions(
     "RK_PATH_ASSETS=\"${RK_PATH_ASSETS}\""
 )
 
-option(ROCKET_ENABLE_VULKAN "Build the Vulkan RHI backend" ON)
+option(RK_RHI_VULKAN "Build the Vulkan RHI backend" ON)
 option(ROCKET_ENABLE_HWRT "Build hardware ray tracing: acceleration structures and their builds" ON)
 option(ROCKET_BUILD_TESTS "Configure the tests, which only the tests presets turn on in their own build folder" OFF)
 

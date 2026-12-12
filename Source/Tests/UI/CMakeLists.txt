@@ -5,7 +5,7 @@ target_link_libraries(UIScriptTest PUBLIC UI VM)
 set_property(TARGET UIScriptTest PROPERTY LINK_LIBRARY_OVERRIDE "WHOLE_ARCHIVE,Core,Asset,Graphics,UI,VM")
 
 # The screen UI drawn without a window, with the shaders and fonts of the Rocket mount, cooked beside it.
-if(ROCKET_ENABLE_VULKAN)
+if(RK_RHI_VULKAN)
     add_executable(UIHeadlessTest Headless.cpp)
     target_link_libraries(UIHeadlessTest PRIVATE Rocket::UI Rocket::Asset)
 
