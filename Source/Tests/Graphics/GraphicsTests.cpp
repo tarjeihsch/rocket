@@ -5,11 +5,8 @@
 #include <GraphicsUtils.h>
 #include <Module.h>
 
-#include <BulkData.h>
 #include <CVar.h>
 #include <Common/RHI.h>
-#include <Jobs/JobCounter.h>
-#include <Jobs/JobResume.h>
 
 #include <cassert>
 #include <algorithm>
@@ -890,88 +887,6 @@ namespace
         device.WaitIdle();
     }
 
-    struct MemorySource : IBulkSource
-    {
-        std::vector<u8> bytes;
-
-        bool Read(u64 offset, void* destination, u64 size) const override
-        {
-            if (offset + size > bytes.size())
-            {
-                return false;
-            }
-            std::memcpy(destination, bytes.data() + offset, size);
-            return true;
-        }
-    };
-
-    // Runs a load the way the asset module does, on the main lane, with frames going by until it
-    // is done.
-    bool RunLoad(Device& device, Task<bool>&& load)
-    {
-        Task<bool> task = std::move(load);
-        JobCounter done(1);
-        task.GetPromise().SetCounter(&done);
-        JobSystem::Get().Schedule(MakeResumeJob(task.GetHandle()), JobLane::Main);
-
-        for (u32 frame = 0; frame < 5000 && !task.IsDone(); ++frame)
-        {
-            while (JobSystem::Get().RunOne(JobLane::Main))
-            {
-            }
-            device.Present();
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        assert(task.IsDone());
-        return task.TakeResult();
-    }
-
-    void TestMesh(Device& device)
-    {
-        std::vector<Vertex> vertices(3);
-        for (u32 index = 0; index < 3; ++index)
-        {
-            vertices[index].position = Vector3(static_cast<Real>(index), 1.0f, 2.0f);
-            vertices[index].uv0 = Vector2(0.5f, static_cast<Real>(index));
-        }
-        const std::vector<u32> indices = { 2, 1, 0 };
-
-        MemorySource source;
-        source.bytes.resize(vertices.size() * sizeof(Vertex) + indices.size() * sizeof(u32));
-        std::memcpy(source.bytes.data(), vertices.data(), vertices.size() * sizeof(Vertex));
-        std::memcpy(source.bytes.data() + vertices.size() * sizeof(Vertex), indices.data(), indices.size() * sizeof(u32));
-
-        const std::string path = "Tests/Triangle.mesh";
-        const BulkReader reader = { path, 0, source };
-        const u64 id = HashName(path);
-
-        Mesh mesh;
-        mesh.vertex_count = 3;
-        mesh.index_count = 3;
-        mesh.geometry = { 0, source.bytes.size() };
-        assert(RunLoad(device, Mesh::OnLoaded(id, mesh, reader)));
-        assert(mesh.vertex_array.count == 3 && mesh.index_array.count == 3);
-
-        const std::vector<Vertex> loaded = ReadBack(device, mesh.vertex_array);
-        assert(std::memcmp(loaded.data(), vertices.data(), vertices.size() * sizeof(Vertex)) == 0);
-        assert(ReadBack(device, mesh.index_array) == indices);
-
-        // A reload replaces the arrays, and the old ones are freed.
-        Mesh reloaded = mesh;
-        assert(RunLoad(device, Mesh::OnLoaded(id, reloaded, reader)));
-        assert(reloaded.vertex_array.handle.index != InvalidResourceIndex && ReadBack(device, reloaded.index_array) == indices);
-
-        // Geometry that is not what the counts say fails the load.
-        Mesh short_mesh;
-        short_mesh.vertex_count = 4;
-        short_mesh.index_count = 3;
-        short_mesh.geometry = { 0, source.bytes.size() };
-        assert(!RunLoad(device, Mesh::OnLoaded(HashName("Tests/Short.mesh"), short_mesh, reader)));
-
-        Mesh::OnUnloaded(id);
-        device.WaitIdle();
-    }
-
     // Frame arrays off the start of the ring, read by a dispatch and a copy.
     void TestFrameCompute(Device& device)
     {
@@ -1105,12 +1020,6 @@ namespace
         TestUploadBudget(device);
     }
 
-    void TestBuilders()
-    {
-        const Mesh box = PrimitiveBuilder().BuildBox();
-        assert(box.vertices.size() == 24 && box.faces.size() == 12);
-        assert(box.submeshes.size() == 1 && box.submeshes[0].index_count == 36);
-    }
 }
 
 int main(int argc, char** argv)
@@ -1143,9 +1052,7 @@ int main(int argc, char** argv)
     TestMismatch(device, shaders);
     TestDepth(device);
     TestUploads(device);
-    TestMesh(device);
     TestFrameArrays(device);
-    TestBuilders();
 
     std::printf("Uploads went through the %s queue\n", RHI::GetRHI()->GetAdapter().transfer_queue ? "copy" : "graphics");
 

@@ -296,12 +296,6 @@ namespace
     // Read when the device starts.
     CVar<bool> CVarCopyQueue("graphics_copy_queue", true);
 
-    struct MeshArrays
-    {
-        Array<Vertex> vertices;
-        Array<u32> indices;
-    };
-
     // Regions of the frame ring, closed with the value that ends their frame at Present.
     struct FrameRing
     {
@@ -347,7 +341,6 @@ namespace
         Vector2i requested_extent;
 
         std::unordered_map<u64, Image> bitmaps;
-        std::unordered_map<u64, MeshArrays> meshes;
 
         std::vector<RHI::GPUBufferBarrier> buffer_barriers;
         std::vector<RHI::GPUTextureBarrier> texture_barriers;
@@ -362,7 +355,6 @@ namespace
     u32 g_device_epoch = 0;
     Vector2i g_headless_extent(static_cast<i32>(GRAPHICS_HEADLESS_WIDTH), static_cast<i32>(GRAPHICS_HEADLESS_HEIGHT));
     std::unordered_map<u64, u64> g_bitmap_generations;
-    std::unordered_map<u64, u64> g_mesh_generations;
 
     // Shaders register as the program starts, before the device exists.
     std::vector<ShaderEntry>& GetShaders()
@@ -2876,13 +2868,6 @@ namespace Graphics
             Free(device, entry.second);
         }
         state.bitmaps.clear();
-
-        for (auto& entry : state.meshes)
-        {
-            Free(device, entry.second.vertices);
-            Free(device, entry.second.indices);
-        }
-        state.meshes.clear();
         ReleaseShaders();
 
         // The uploads copy from the ring, so they go before it is freed.
@@ -3027,83 +3012,5 @@ void Bitmap::OnUnloaded(u64 id)
         Device device;
         Free(device, iterator->second);
         g_state.bitmaps.erase(iterator);
-    }
-}
-
-// The mesh is loaded once its arrays are on the GPU; until then, a reload keeps drawing the
-// arrays before them.
-Task<bool> Mesh::OnLoaded(u64 id, Mesh& mesh, const BulkReader& bulk)
-{
-    const u64 generation = ++g_mesh_generations[id];
-
-    std::vector<u8> geometry(mesh.geometry.size);
-    co_await bulk.Read(mesh.geometry, geometry.data());
-
-    // The vertices, then the indices, as the cook writes them.
-    const u64 vertex_bytes = static_cast<u64>(mesh.vertex_count) * sizeof(Vertex);
-    const u64 index_bytes = static_cast<u64>(mesh.index_count) * sizeof(u32);
-
-    Device device;
-    if (!g_state.initialized || g_mesh_generations[id] != generation || mesh.vertex_count == 0 || mesh.index_count == 0)
-    {
-        co_return false;
-    }
-    if (geometry.size() != vertex_bytes + index_bytes)
-    {
-        Log::Error("[Graphics] %s holds %llu bytes of geometry, not %llu\n", bulk.path.c_str(),
-            static_cast<unsigned long long>(geometry.size()), static_cast<unsigned long long>(vertex_bytes + index_bytes));
-        co_return false;
-    }
-
-    Array<Vertex> vertices = Malloc<Vertex>(device, mesh.vertex_count, MemoryUsage::DeviceLocal, bulk.path.c_str());
-    Array<u32> indices = Malloc<u32>(device, mesh.index_count, MemoryUsage::DeviceLocal, bulk.path.c_str());
-    if (!vertices.IsValid() || !indices.IsValid())
-    {
-        Free(device, vertices);
-        Free(device, indices);
-        co_return false;
-    }
-
-    const std::span<const u8> bytes(geometry);
-    UploadBytes(device, vertices.handle, bytes.first(vertex_bytes), 0);
-    UploadBytes(device, indices.handle, bytes.subspan(vertex_bytes), 0);
-
-    const u32 epoch = g_device_epoch;
-    co_await UploadDone{ std::max(GetResource(g_state, vertices.handle).upload_ticket, GetResource(g_state, indices.handle).upload_ticket) };
-
-    // A device that stopped took the arrays with it.
-    if (!g_state.initialized || g_device_epoch != epoch)
-    {
-        co_return false;
-    }
-    if (g_mesh_generations[id] != generation)
-    {
-        Free(device, vertices);
-        Free(device, indices);
-        co_return false;
-    }
-
-    MeshArrays& slot = g_state.meshes[id];
-    Free(device, slot.vertices);
-    Free(device, slot.indices);
-    slot = { vertices, indices };
-    mesh.vertex_array = vertices;
-    mesh.index_array = indices;
-
-    Log::Printf("[Asset] Loaded %s on the GPU\n", bulk.path.c_str());
-    co_return true;
-}
-
-void Mesh::OnUnloaded(u64 id)
-{
-    ++g_mesh_generations[id];
-
-    const auto iterator = g_state.meshes.find(id);
-    if (iterator != g_state.meshes.end())
-    {
-        Device device;
-        Free(device, iterator->second.vertices);
-        Free(device, iterator->second.indices);
-        g_state.meshes.erase(iterator);
     }
 }

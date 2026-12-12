@@ -35,7 +35,7 @@ inline constexpr bool has_asset_memory_size = requires(const T& asset) { { T::Ge
 // Loads the assets of one type. The type declares the layout the cooked payload
 // has, so no loader is written per type. A trivially copyable type is the
 // payload itself, copied whole after the size it is checked against. Any other
-// type declares an operator<< for Archive, which is how Level and Mesh read
+// type declares an operator<< for Archive, which is how Level and Script read
 // their arrays. The type declares its header as AssetMagic and AssetVersion, and its
 // name as AssetName.
 template<typename T>

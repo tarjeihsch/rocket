@@ -246,20 +246,16 @@ struct AssetHandle
     bool operator==(const AssetHandle&) const = default;
 };
 
-struct Mesh;
 struct Bitmap;
 struct Font;
 struct Shader;
 struct Level;
-struct Material;
 struct AudioClip;
 
-using MeshHandle     = AssetHandle<Mesh>;
 using BitmapHandle   = AssetHandle<Bitmap>;
 using FontHandle     = AssetHandle<Font>;
 using ShaderHandle   = AssetHandle<Shader>;
 using LevelHandle    = AssetHandle<Level>;
-using MaterialHandle = AssetHandle<Material>;
 using AudioHandle    = AssetHandle<AudioClip>;
 
 // Loads the assets of one cooked type, which the manager keeps by the magic in
