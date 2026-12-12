@@ -2,8 +2,8 @@ local ffi = require("ffi")
 
 -- The console: a panel that drops down from the top of the screen over the whole width, with the
 -- history above the line typed into. The key under Escape opens and closes it, and Escape closes
--- it too. A line that starts with / is a command or sets a variable, one that starts with : sets a
--- variable, and any other is echoed. The names that match a / or : line are listed under it.
+-- it too. A line runs a command or sets a variable, and the commands that match it are listed under
+-- it.
 local FontPath = "Rocket/Fonts/DepartureMonoNerdFont-Regular.font"
 
 local Version = 2
@@ -30,7 +30,6 @@ local WarningColor = { 0.94, 0.75, 0.25, 1 }
 local ErrorColor = { 1, 0.35, 0.35, 1 }
 local PromptColor = { 0.5, 0.83, 0.35, 1 }
 local CommandColor = { 0.37, 0.78, 0.94, 1 }
-local ValueColor = { 0.96, 0.75, 0.82, 1 }
 local GhostColor = { 1, 1, 1, 0.35 }
 local MatchColor = { 0.55, 0.76, 0.29, 1 }
 local MoreColor = { 0.55, 0.55, 0.55, 1 }
@@ -58,7 +57,6 @@ local RepeatInterval = 0.03
 local WheelRows = 3
 
 local CommandNames = {}
-local VariableNames = {}
 
 -- The widths the history and the line wrap at, and the rows of history that fit, which the box
 -- measures as it is drawn. The widths are 0 until the font loads.
@@ -137,20 +135,13 @@ end
 -- The spans of a line as it was submitted: the prompt, the name of the command or variable, and
 -- what follows it.
 local function EchoSpans(line)
-	local spans = { { text = "> ", color = PromptColor } }
-	local first = line:sub(1, 1)
+	local name, rest = line:match("^(%S*)(.*)$")
 
-	if first ~= "/" and first ~= ":" then
-		spans[2] = { text = line, color = TextColor }
-		return spans
-	end
-
-	local name, rest = line:match("^(%S+)(.*)$")
-
-	spans[2] = { text = name, color = CommandColor }
-	spans[3] = { text = rest, color = first == ":" and ValueColor or TextColor }
-
-	return spans
+	return {
+		{ text = "> ", color = PromptColor },
+		{ text = name, color = CommandColor },
+		{ text = rest, color = TextColor },
+	}
 end
 
 local function DrainLog()
@@ -216,22 +207,10 @@ local function Submit()
 	ffi.C.VM_LogTerminal("> " .. line)
 	AddEntry(GetLogTime(), EchoSpans(line))
 
-	local first = line:sub(1, 1)
-
-	if first == "/" then
-		local command = line:sub(2)
-
-		if command:match("^clear%s*$") then
-			State.history = {}
-		elseif not ffi.C.VM_RunCommand(command) then
-			PrintError("Not a command: %s", command)
-		end
-	elseif first == ":" then
-		local variable = line:sub(2)
-
-		if not ffi.C.VM_SetVariable(variable) then
-			PrintError("Not a variable: %s", variable)
-		end
+	if line:match("^clear%s*$") then
+		State.history = {}
+	elseif not ffi.C.VM_RunCommand(line) then
+		PrintError("Not a command: %s", line)
 	end
 
 	SetLine("")
@@ -305,22 +284,19 @@ local function MoveLeftOrStart()
 	end
 end
 
--- The names of the commands after a /, or of the variables after a :, that hold the text typed
--- after it: those that start with it first, then those that hold it elsewhere, each in the order
--- they were registered. A name that is the whole text is left out. Each suggestion is a name and
--- where the text starts in it.
+-- The names of the commands that hold the text typed: those that start with it first, then those
+-- that hold it elsewhere, each in the order they were registered. A name that is the whole text is
+-- left out. Each suggestion is a name and where the text starts in it.
 local function BuildSuggestions(line)
-	local prefix = line:sub(1, 1)
-	local names = prefix == "/" and CommandNames or prefix == ":" and VariableNames or nil
-	local typed = line:sub(2):lower()
+	local typed = line:lower()
 	local starts = {}
 	local holds = {}
 
-	if names == nil or typed:find(" ", 1, true) then
+	if typed == "" or typed:find(" ", 1, true) then
 		return starts
 	end
 
-	for _, name in ipairs(names) do
+	for _, name in ipairs(CommandNames) do
 		local lowered = name:lower()
 		local start = lowered:find(typed, 1, true)
 
@@ -365,21 +341,12 @@ local function CurrentSuggestion()
 	return State.suggestions[State.selected > 0 and State.selected or 1]
 end
 
--- The rest of the suggestion when it starts with the text typed, or the value of the variable the
--- line names in full.
+-- The rest of the suggestion when it starts with the text typed.
 local function CurrentGhost()
 	local suggestion = CurrentSuggestion()
 
-	if suggestion ~= nil then
-		return suggestion.start == 1 and suggestion.name:sub(#State.line) or ""
-	end
-
-	if #State.suggestions == 0 and State.line:sub(1, 1) == ":" then
-		local value = GetVariableValue(State.line:sub(2))
-
-		if value ~= nil then
-			return " = " .. value
-		end
+	if suggestion ~= nil and suggestion.start == 1 then
+		return suggestion.name:sub(#State.line + 1)
 	end
 
 	return ""
@@ -389,7 +356,7 @@ local function AcceptSuggestion()
 	local suggestion = CurrentSuggestion()
 
 	if suggestion ~= nil then
-		SetLine(State.line:sub(1, 1) .. suggestion.name)
+		SetLine(suggestion.name)
 	end
 end
 
@@ -735,35 +702,16 @@ local function DrawHistory(width)
 	end
 end
 
--- The spans of the line with the cursor in it: the / or : in the color of what it names, the rest
--- in the color of the text, and the ghost after it.
+-- The spans of the line with the cursor in it, and the ghost after it.
 local function LineSpans()
 	local line = State.line
 	local cursor = State.cursor
-	local first = line:sub(1, 1)
-	local spans = { { text = "> ", color = PromptColor } }
 
-	local function add(text, color)
-		spans[#spans + 1] = { text = text, color = color }
-	end
-
-	local typed = line:sub(1, cursor) .. "_" .. line:sub(cursor + 1)
-	local kind = first == "/" and CommandColor or first == ":" and ValueColor or nil
-
-	if kind == nil then
-		add(typed, TextColor)
-	elseif cursor == 0 then
-		add("_", TextColor)
-		add(first, kind)
-		add(line:sub(2), TextColor)
-	else
-		add(first, kind)
-		add(typed:sub(2), TextColor)
-	end
-
-	add(CurrentGhost(), GhostColor)
-
-	return spans
+	return {
+		{ text = "> ", color = PromptColor },
+		{ text = line:sub(1, cursor) .. "_" .. line:sub(cursor + 1), color = TextColor },
+		{ text = CurrentGhost(), color = GhostColor },
+	}
 end
 
 local function DrawLine()
@@ -788,7 +736,7 @@ end
 
 local function DrawSuggestions(top)
 	local suggestions = State.suggestions
-	local length = #State.line - 1
+	local length = #State.line
 	local last = math.min(#suggestions, State.popupFirst + SuggestionRows - 1)
 
 	SetWindowColor(unpack(PopupBackground))
@@ -814,13 +762,6 @@ local function DrawSuggestions(top)
 		BeginRow()
 		DrawPieces(SuggestionPieces(suggestion, length))
 		EndRow()
-
-		local value = State.line:sub(1, 1) == ":" and GetVariableValue(suggestion.name) or nil
-
-		if value ~= nil then
-			SetTextColor(unpack(ValueColor))
-			Text("%s", value)
-		end
 
 		EndPanel()
 	end
@@ -932,9 +873,8 @@ function Init()
 
 	SetConsoleQueue(true)
 
-	-- The engine registers its commands and variables before the scripts run.
+	-- The engine registers its commands before the scripts run.
 	CommandNames = GetCommandNames()
-	VariableNames = GetVariableNames()
 end
 
 function Shutdown()
