@@ -54,6 +54,8 @@ namespace RHI
         ~VulkanGPUTexture() override;
 
         void SetDebugName(const char* debug_name) override;
+        uint64_t GetSize() const override;
+
         VkImageView GetSRV(uint32_t mip) const;
         VkImageView GetRTV(uint32_t mip, uint32_t layer) const;
         VkImageView GetDSV(uint32_t mip, uint32_t layer) const;
@@ -66,6 +68,8 @@ namespace RHI
         std::vector<VkImageView> rtvs;
         std::vector<VkImageView> dsvs;
         std::vector<VkImageView> uavs;
+
+        uint64_t size = 0;
         uint32_t mip_level_count = 1;
         uint32_t layer_count = 1;
     };

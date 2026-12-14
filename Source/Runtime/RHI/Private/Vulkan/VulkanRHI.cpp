@@ -260,9 +260,11 @@ namespace RHI
         memory_allocation_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
         memory_allocation_info.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
 
-        VkResult result = vmaCreateImage(g_memory_allocator, &texture_create_info, &memory_allocation_info, &texture->texture, &texture->allocation, nullptr);
+        VmaAllocationInfo allocation_info = {};
+        VkResult result = vmaCreateImage(g_memory_allocator, &texture_create_info, &memory_allocation_info, &texture->texture, &texture->allocation, &allocation_info);
         ensure(result == VK_SUCCESS);
 
+        texture->size = allocation_info.size;
         texture->mip_level_count = mip_count;
         texture->layer_count = layer_count;
         texture->aspect_mask = (texture_desc.flags & GPUTextureFlag::DepthTarget) != 0 ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
@@ -541,6 +543,11 @@ namespace RHI
     void VulkanGPUTexture::SetDebugName(const char* debug_name)
     {
         SetDebugNameInternal(VK_OBJECT_TYPE_IMAGE, reinterpret_cast<uint64_t>(texture), debug_name);
+    }
+
+    uint64_t VulkanGPUTexture::GetSize() const
+    {
+        return size;
     }
 
     VkImageView VulkanGPUTexture::GetSRV(uint32_t mip) const

@@ -40,6 +40,8 @@ namespace RHI
         virtual ~GPUTexture() = default;
 
         virtual void SetDebugName(const char* debug_name) = 0;
+
+        virtual uint64_t GetSize() const = 0;
     };
 
     struct GPUSampler
