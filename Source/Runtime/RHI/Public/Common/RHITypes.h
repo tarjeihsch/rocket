@@ -512,6 +512,7 @@ namespace RHI
         const GPUAccelerationStructure* blas = nullptr;
     };
 
+    constexpr uint32_t ALL_MIPS = UINT32_MAX;
     constexpr uint32_t ACCELERATION_STRUCTURE_INSTANCE_SIZE = 64;
     constexpr uint32_t ACCELERATION_STRUCTURE_SCRATCH_ALIGNMENT = 256;
 

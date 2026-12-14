@@ -54,20 +54,20 @@ namespace RHI
         ~VulkanGPUTexture() override;
 
         void SetDebugName(const char* debug_name) override;
+        VkImageView GetSRV(uint32_t mip) const;
         VkImageView GetRTV(uint32_t mip, uint32_t layer) const;
         VkImageView GetDSV(uint32_t mip, uint32_t layer) const;
 
         VkImage texture = VK_NULL_HANDLE;
         VmaAllocation allocation = nullptr;
+        VkImageAspectFlags aspect_mask = VK_IMAGE_ASPECT_COLOR_BIT;
 
-        VkImageView srv = VK_NULL_HANDLE;
-
+        std::vector<VkImageView> srvs;
         std::vector<VkImageView> rtvs;
         std::vector<VkImageView> dsvs;
         std::vector<VkImageView> uavs;
         uint32_t mip_level_count = 1;
         uint32_t layer_count = 1;
-        VkImageAspectFlags aspect_mask = VK_IMAGE_ASPECT_COLOR_BIT;
     };
 
     struct VulkanGPUSampler final : GPUSampler
@@ -239,7 +239,7 @@ namespace RHI
         GPUAccelerationStructure* CreateAccelerationStructure(GPUAccelerationStructureType type, GPUBuffer* buffer) override;
         void WriteAccelerationStructureInstance(void* destination, const GPUAccelerationStructureInstance& instance) override;
 
-        void SetTexture(uint32_t index, const GPUTexture* texture) override;
+        void SetTexture(uint32_t index, const GPUTexture* texture, uint32_t mip = ALL_MIPS) override;
         void SetRWTexture(uint32_t index, const GPUTexture* texture, uint32_t mip = 0) override;
         void SetSampler(uint32_t index, const GPUSampler* sampler) override;
         void SetAccelerationStructure(uint32_t index, const GPUAccelerationStructure* acceleration_structure) override;

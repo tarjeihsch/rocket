@@ -182,7 +182,7 @@ namespace RHI
         virtual GPUAccelerationStructure* CreateAccelerationStructure(GPUAccelerationStructureType type, GPUBuffer* buffer) = 0;
         virtual void WriteAccelerationStructureInstance(void* destination, const GPUAccelerationStructureInstance& instance) = 0;
 
-        virtual void SetTexture(uint32_t index, const GPUTexture* texture) = 0;
+        virtual void SetTexture(uint32_t index, const GPUTexture* texture, uint32_t mip = ALL_MIPS) = 0;
         virtual void SetRWTexture(uint32_t index, const GPUTexture* texture, uint32_t mip = 0) = 0;
         virtual void SetSampler(uint32_t index, const GPUSampler* sampler) = 0;
         virtual void SetAccelerationStructure(uint32_t index, const GPUAccelerationStructure* acceleration_structure) = 0;

@@ -317,18 +317,22 @@ namespace RHI
 
         if (texture_desc.flags & GPUTextureFlag::SRV)
         {
-            VkImageViewCreateInfo view_info = {};
-            view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-            view_info.image = texture->texture;
-            view_info.viewType = view_type;
-            view_info.format = format;
-            view_info.subresourceRange.aspectMask = texture->aspect_mask;
-            view_info.subresourceRange.baseMipLevel = 0;
-            view_info.subresourceRange.levelCount = mip_count;
-            view_info.subresourceRange.baseArrayLayer = 0;
-            view_info.subresourceRange.layerCount = layer_count;
-            result = RHI::vkCreateImageView(g_logical_device, &view_info, nullptr, &texture->srv);
-            ensure(result == VK_SUCCESS);
+            texture->srvs.resize(static_cast<size_t>(mip_count) + 1, VK_NULL_HANDLE);
+            for (uint32_t i = 0; i <= mip_count; ++i)
+            {
+                VkImageViewCreateInfo view_info = {};
+                view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+                view_info.image = texture->texture;
+                view_info.viewType = view_type;
+                view_info.format = format;
+                view_info.subresourceRange.aspectMask = texture->aspect_mask;
+                view_info.subresourceRange.baseMipLevel = (i == 0) ? 0 : i - 1;
+                view_info.subresourceRange.levelCount = (i == 0) ? mip_count : 1;
+                view_info.subresourceRange.baseArrayLayer = 0;
+                view_info.subresourceRange.layerCount = layer_count;
+                result = RHI::vkCreateImageView(g_logical_device, &view_info, nullptr, &texture->srvs[i]);
+                ensure(result == VK_SUCCESS);
+            }
         }
 
         if (texture_desc.flags & GPUTextureFlag::UAV)
@@ -496,9 +500,12 @@ namespace RHI
 
     VulkanGPUTexture::~VulkanGPUTexture()
     {
-        if (srv != VK_NULL_HANDLE)
+        for (VkImageView view : srvs)
         {
-            RHI::vkDestroyImageView(g_logical_device, srv, nullptr);
+            if (view != VK_NULL_HANDLE)
+            {
+                RHI::vkDestroyImageView(g_logical_device, view, nullptr);
+            }
         }
 
         for (VkImageView view : rtvs)
@@ -534,6 +541,13 @@ namespace RHI
     void VulkanGPUTexture::SetDebugName(const char* debug_name)
     {
         SetDebugNameInternal(VK_OBJECT_TYPE_IMAGE, reinterpret_cast<uint64_t>(texture), debug_name);
+    }
+
+    VkImageView VulkanGPUTexture::GetSRV(uint32_t mip) const
+    {
+        const size_t index = (mip == ALL_MIPS) ? 0 : static_cast<size_t>(mip) + 1;
+        ensure(index < srvs.size());
+        return srvs[index];
     }
 
     VkImageView VulkanGPUTexture::GetRTV(uint32_t mip, uint32_t layer) const
@@ -2369,12 +2383,12 @@ namespace RHI
         std::memcpy(destination, &native_instance, sizeof(native_instance));
     }
 
-    void VulkanRHI::SetTexture(uint32_t index, const GPUTexture* texture)
+    void VulkanRHI::SetTexture(uint32_t index, const GPUTexture* texture, uint32_t mip)
     {
         const VulkanGPUTexture* vulkan_texture = static_cast<const VulkanGPUTexture*>(texture);
 
         VkDescriptorImageInfo image_info = {};
-        image_info.imageView = vulkan_texture->srv;
+        image_info.imageView = vulkan_texture->GetSRV(mip);
         image_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
         VkWriteDescriptorSet write = {};
