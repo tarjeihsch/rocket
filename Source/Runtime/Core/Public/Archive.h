@@ -181,8 +181,8 @@ public:
     // Between 1 and 32 bits, of a value with no bits set above them.
     void WriteBits(u32 value, u32 bits)
     {
-        ensure(bits >= 1 && bits <= 32);
-        ensure(bits >= 32 || value >> bits == 0);
+        debug_ensure(bits >= 1 && bits <= 32);
+        debug_ensure(bits >= 32 || value >> bits == 0);
 
         if (is_error || bits == 0 || bits > 32 || (bits > capacity_bits - bit_count && !Grow(bits)))
         {
@@ -205,8 +205,8 @@ public:
     // Between 1 and 64 bits. Written whole or not at all.
     void WriteBits64(u64 value, u32 bits)
     {
-        ensure(bits >= 1 && bits <= 64);
-        ensure(bits >= 64 || value >> bits == 0);
+        debug_ensure(bits >= 1 && bits <= 64);
+        debug_ensure(bits >= 64 || value >> bits == 0);
 
         if (bits <= 32)
         {
@@ -305,7 +305,7 @@ public:
     // Between 1 and 32 bits.
     u32 ReadBits(u32 bits)
     {
-        ensure(bits >= 1 && bits <= 32);
+        debug_ensure(bits >= 1 && bits <= 32);
 
         if (is_error || bits == 0 || bits > 32 || bits > total_bits - bit_count)
         {
@@ -322,7 +322,7 @@ public:
     // Between 1 and 64 bits.
     u64 ReadBits64(u32 bits)
     {
-        ensure(bits >= 1 && bits <= 64);
+        debug_ensure(bits >= 1 && bits <= 64);
 
         if (bits <= 32)
         {

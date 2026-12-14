@@ -29,3 +29,11 @@
             ENSURE_BREAK(); \
         } \
     } while (0)
+
+// An ensure for a hot path, which only debug builds evaluate. A release build must still cope
+// with the condition failing.
+#ifndef NDEBUG
+    #define debug_ensure(condition, ...) ensure(condition, ##__VA_ARGS__)
+#else
+    #define debug_ensure(condition, ...) ((void)0)
+#endif
