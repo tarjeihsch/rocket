@@ -391,7 +391,7 @@ function GetLogTime()
     return C.Log_GetElapsedSeconds()
 end
 
--- The names of the commands, and of the variables, in the order they were registered.
+-- The names of the commands, or of the variables, in the order they were registered.
 function GetCommandNames()
     local names = {}
 

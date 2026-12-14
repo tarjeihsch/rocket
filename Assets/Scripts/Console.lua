@@ -2,8 +2,8 @@ local ffi = require("ffi")
 
 -- The console: a panel that drops down from the top of the screen over the whole width, with the
 -- history above the line typed into. The key under Escape opens and closes it, and Escape closes
--- it too. A line runs a command or sets a variable, and the commands that match it are listed under
--- it.
+-- it too. A line runs a command or sets a variable, and the commands and variables that match it are
+-- listed under it.
 local FontPath = "Rocket/Fonts/DepartureMonoNerdFont-Regular.font"
 
 local Version = 2
@@ -33,6 +33,7 @@ local CommandColor = { 0.37, 0.78, 0.94, 1 }
 local GhostColor = { 1, 1, 1, 0.35 }
 local MatchColor = { 0.55, 0.76, 0.29, 1 }
 local MoreColor = { 0.55, 0.55, 0.55, 1 }
+local ValueColor = { 0.55, 0.55, 0.55, 1 }
 
 -- The colors of the [Name] that starts a message, picked by the name.
 local TagColors = {
@@ -57,6 +58,7 @@ local RepeatInterval = 0.03
 local WheelRows = 3
 
 local CommandNames = {}
+local VariableNames = {}
 
 -- The widths the history and the line wrap at, and the rows of history that fit, which the box
 -- measures as it is drawn. The widths are 0 until the font loads.
@@ -81,7 +83,8 @@ if State == nil or State.version ~= Version then
 		unseen = 0,
 		suggestions = {},
 		suggestionsFor = nil,
-		selected = 0,
+		selected = 1,
+		moved = false,
 		popupFirst = 1,
 		dismissed = false,
 		font = State and State.font or nil,
@@ -321,7 +324,8 @@ local function RefreshSuggestions()
 
 	State.suggestionsFor = State.line
 	State.suggestions = BuildSuggestions(State.line)
-	State.selected = 0
+	State.selected = 1
+	State.moved = false
 	State.popupFirst = 1
 	State.dismissed = false
 end
@@ -332,13 +336,14 @@ local function PopupShown()
 	return #State.suggestions > 0 and not State.dismissed
 end
 
--- The suggestion the ghost and Tab take: the selected one, or else the first.
+-- The suggestion under the cursor of the list, which the ghost and Tab take: the first until Up or
+-- Down moves it.
 local function CurrentSuggestion()
 	if not PopupShown() then
 		return nil
 	end
 
-	return State.suggestions[State.selected > 0 and State.selected or 1]
+	return State.suggestions[State.selected]
 end
 
 -- The rest of the suggestion when it starts with the text typed.
@@ -362,15 +367,10 @@ end
 
 local function StepSuggestion(step)
 	local count = #State.suggestions
-	local selected = State.selected
-
-	if selected == 0 then
-		selected = step > 0 and 1 or count
-	else
-		selected = (selected - 1 + step) % count + 1
-	end
+	local selected = (State.selected - 1 + step) % count + 1
 
 	State.selected = selected
+	State.moved = true
 
 	if selected < State.popupFirst then
 		State.popupFirst = selected
@@ -405,9 +405,10 @@ local function MoveRightOrEnd()
 	end
 end
 
--- Enter takes a selected suggestion into the line, and runs the line otherwise.
+-- Enter takes the suggestion under the cursor into the line once Up or Down has moved it, and runs
+-- the line otherwise.
 local function Confirm()
-	if PopupShown() and State.selected > 0 then
+	if PopupShown() and State.moved then
 		AcceptSuggestion()
 	else
 		Submit()
@@ -757,11 +758,22 @@ local function DrawSuggestions(top)
 			justify = Justify.SpaceBetween,
 			width = { sizing = Sizing.Grow, value = 1 },
 			padding = { x = Padding.x, y = 0, z = Padding.x, w = 0 },
+			gap = Padding.x,
 		})
 
 		BeginRow()
 		DrawPieces(SuggestionPieces(suggestion, length))
 		EndRow()
+
+		-- A variable shows its value as it is now, which can change while the list is open.
+		local value = VariableNames[suggestion.name] and GetVariableValue(suggestion.name)
+
+		if value then
+			BeginRow()
+			SetTextColor(unpack(ValueColor))
+			Text("%s", value)
+			EndRow()
+		end
 
 		EndPanel()
 	end
@@ -873,8 +885,17 @@ function Init()
 
 	SetConsoleQueue(true)
 
-	-- The engine registers its commands before the scripts run.
+	-- The engine registers its commands and variables before the scripts run.
 	CommandNames = GetCommandNames()
+
+	VariableNames = {}
+
+	for _, name in ipairs(GetVariableNames()) do
+		CommandNames[#CommandNames + 1] = name
+		VariableNames[name] = true
+	end
+
+	State.suggestionsFor = nil
 end
 
 function Shutdown()
