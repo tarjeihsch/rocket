@@ -85,7 +85,7 @@ add_subdirectory(Source/Developer/AssetCompiler)
 
 if(ROCKET_BUILD_TESTS)
     add_custom_target(Tests)
-    add_dependencies(Tests RHIBackendTest RHIComputeTest CoreTest GraphicsTest VMTest ECSTest ECSScriptTest PlatformTest UIScriptTest AudioTest AssetCompilerTest)
+    add_dependencies(Tests RHIBackendTest RHIComputeTest CoreTest ArchiveTest GraphicsTest VMTest ECSTest ECSScriptTest PlatformTest UIScriptTest AudioTest AssetCompilerTest)
 
     if(RK_RHI_VULKAN)
         add_dependencies(Tests UIHeadlessTest UIEngineScriptsTest)

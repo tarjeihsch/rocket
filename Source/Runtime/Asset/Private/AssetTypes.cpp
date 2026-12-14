@@ -39,7 +39,7 @@ static bool ReadFile(const std::filesystem::path& path, u64 offset, void* destin
     return read;
 }
 
-// Reads what an Archive wrote into the size bytes of the file from the offset, such as
+// Reads what an ArchiveWriter wrote into the size bytes of the file from the offset, such as
 // the manifest.
 template<typename T>
 static bool ReadArchiveFile(const std::filesystem::path& path, u64 offset, u64 size, T& value)
@@ -52,8 +52,8 @@ static bool ReadArchiveFile(const std::filesystem::path& path, u64 offset, u64 s
         return false;
     }
 
-    MemoryReader reader(data);
-    reader << value;
+    ArchiveReader reader(data);
+    reader >> value;
 
     if (reader.IsError())
     {

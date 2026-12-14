@@ -173,8 +173,8 @@ static bool ReadRecord(const std::filesystem::path& directory, const std::string
     }
 
     AssetHeader header;
-    MemoryReader reader(data);
-    reader << header;
+    ArchiveReader reader(data);
+    reader >> header;
 
     if (reader.IsError())
     {
@@ -276,8 +276,9 @@ SaveResult SaveRegistry(const std::filesystem::path& directory, std::span<const 
     }
 
     std::vector<u8> data;
-    MemoryWriter writer(data);
+    ArchiveWriter writer(data);
     writer << registry;
+    writer.Finish();
 
     const SaveResult result = SaveFileAtomic(directory / "Assets.manifest", data);
 

@@ -239,16 +239,17 @@ static void CheckSerialize()
     ECS::AddComponent<Health>(a, { 5.0f });
 
     std::vector<u8> image;
-    MemoryWriter writer(image);
+    ArchiveWriter writer(image);
     ECS::Serialize(writer);
     assert(!writer.IsError());
+    writer.Finish();
 
     // Something else is in the ECS when the image is loaded, which goes.
     ECS::Clear();
     ECS::AddComponent<Health>(ECS::AddActor(), { 1.0f });
     Counter::created = 0;
 
-    MemoryReader reader(image);
+    ArchiveReader reader(image);
     ECS::Serialize(reader);
     assert(!reader.IsError());
 
@@ -268,7 +269,7 @@ static void CheckSerialize()
     assert(ECS::GetComponent<Position>(c).x == 3.0f);
 
     // An image that is cut short is refused.
-    MemoryReader truncated(std::span<const u8>(image.data(), 8));
+    ArchiveReader truncated(std::span<const u8>(image.data(), 8));
     ECS::Serialize(truncated);
     assert(truncated.IsError());
 }
@@ -312,14 +313,15 @@ static void CheckSchema()
     assert(dial.initial[offsetof(Dial, mode)] == static_cast<u8>(Mode::On) && initial_value == 0.5f);
 
     std::vector<u8> bytes;
-    MemoryWriter writer(bytes);
+    ArchiveWriter writer(bytes);
     Schema saved = schema;
     writer << saved;
     assert(!writer.IsError());
+    writer.Finish();
 
     Schema loaded;
-    MemoryReader reader(bytes);
-    reader << loaded;
+    ArchiveReader reader(bytes);
+    reader >> loaded;
     assert(!reader.IsError());
     assert(loaded.max_actors == schema.max_actors && loaded.components.size() == schema.components.size());
 
@@ -330,8 +332,8 @@ static void CheckSchema()
     std::vector<u8> foreign = bytes;
     foreign[0] ^= 1;
     Schema refused;
-    MemoryReader foreign_reader(foreign);
-    foreign_reader << refused;
+    ArchiveReader foreign_reader(foreign);
+    foreign_reader >> refused;
     assert(foreign_reader.IsError());
 }
 
@@ -365,9 +367,10 @@ static void CheckImage()
     ECS::AddComponent<Health>(a, { 5.0f });
 
     std::vector<u8> saved;
-    MemoryWriter saver(saved);
+    ArchiveWriter saver(saved);
     ECS::Serialize(saver);
     assert(!saver.IsError());
+    saver.Finish();
 
     const Schema schema = ECS::BuildSchema();
 
@@ -409,14 +412,15 @@ static void CheckImage()
     }
 
     std::vector<u8> written;
-    MemoryWriter writer(written);
+    ArchiveWriter writer(written);
     assert(ECS::WriteImage(writer, schema.max_actors, 3, components));
+    writer.Finish();
     assert(written == saved);
 
     // The image loads, and is the world it was written from.
     ECS::Clear();
 
-    MemoryReader reader(written);
+    ArchiveReader reader(written);
     ECS::Serialize(reader);
     assert(!reader.IsError());
     assert(ECS::GetActorCount() == 3);
@@ -424,7 +428,7 @@ static void CheckImage()
     assert(ECS::GetComponent<Counter>(b).value == 9 && ECS::FindComponent<Marker>(b) != nullptr);
 
     std::vector<u8> sink;
-    MemoryWriter refused(sink);
+    ArchiveWriter refused(sink);
 
     assert(!ECS::WriteImage(refused, 2, 3, {}));
 

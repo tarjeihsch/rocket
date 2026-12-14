@@ -36,10 +36,13 @@ struct AssetHeader
     std::vector<AssetId> dependencies;
     std::vector<AssetId> streamed_dependencies;
 
-    friend Archive& operator<<(Archive& archive, AssetHeader& header)
+    static void Serialize(auto& archive, auto& header)
     {
-        archive << header.magic << header.version << header.bulk_size << header.dependencies << header.streamed_dependencies;
-        return archive;
+        archive.Serialize(header.magic);
+        archive.Serialize(header.version);
+        archive.Serialize(header.bulk_size);
+        archive.Serialize(header.dependencies);
+        archive.Serialize(header.streamed_dependencies);
     }
 };
 
@@ -53,34 +56,36 @@ struct AssetRecord
     std::vector<AssetId> dependencies;
     std::vector<AssetId> streamed_dependencies;
 
-    friend Archive& operator<<(Archive& archive, AssetRecord& record)
+    static void Serialize(auto& archive, auto& record)
     {
-        archive << record.id << record.type << record.size << record.content_hash << record.path << record.dependencies << record.streamed_dependencies;
-        return archive;
+        archive.Serialize(record.id);
+        archive.Serialize(record.type);
+        archive.Serialize(record.size);
+        archive.Serialize(record.content_hash);
+        archive.Serialize(record.path);
+        archive.Serialize(record.dependencies);
+        archive.Serialize(record.streamed_dependencies);
     }
 };
 
 struct AssetRegistry
 {
     static constexpr u32 Magic = 0x54464E4Du;
-    static constexpr u32 Version = 2;
+    static constexpr u32 Version = 3;
 
     std::vector<AssetRecord> records;
 
-    friend Archive& operator<<(Archive& archive, AssetRegistry& registry)
+    static void Serialize(auto& archive, auto& registry)
     {
         u32 magic = Magic;
         u32 version = Version;
-        archive << magic << version;
+        archive.Serialize(magic);
+        archive.Serialize(version);
 
-        if (archive.IsLoading() && (magic != Magic || version != Version))
+        if (archive.Check(magic == Magic && version == Version))
         {
-            archive.SetError();
-            return archive;
+            archive.Serialize(registry.records);
         }
-
-        archive << registry.records;
-        return archive;
     }
 };
 
@@ -91,52 +96,47 @@ struct AssetRegistry
 struct AssetPackageIndex
 {
     static constexpr u32 Magic = 0x4B434150u;
-    static constexpr u32 Version = 1;
+    static constexpr u32 Version = 2;
     static constexpr u64 BlockSize = 64 * 1024;
 
     AssetRegistry registry;
     std::vector<u32> block_sizes;
 
-    friend Archive& operator<<(Archive& archive, AssetPackageIndex& index)
+    static void Serialize(auto& archive, auto& index)
     {
         u32 magic = Magic;
         u32 version = Version;
-        archive << magic << version;
+        archive.Serialize(magic);
+        archive.Serialize(version);
 
-        if (archive.IsLoading() && (magic != Magic || version != Version))
+        if (archive.Check(magic == Magic && version == Version))
         {
-            archive.SetError();
-            return archive;
+            archive.Serialize(index.registry);
+            archive.Serialize(index.block_sizes);
         }
-
-        archive << index.registry << index.block_sizes;
-        return archive;
     }
 };
 
 // The payload of a cooked asset, which follows its header. A trivially copyable type is
 // the payload itself, after the size it is checked against. Its size comes first, the way
 // a component set in a level image is guarded, so a payload cooked against another layout
-// is refused instead of misread. Any other type declares an operator<< for Archive.
+// is refused instead of misread. Any other type has a Serialize.
 template<typename T>
-void SerializeAssetPayload(Archive& archive, T& asset)
+void SerializeAssetPayload(auto& archive, T& asset)
 {
-    if constexpr (std::is_trivially_copyable_v<T>)
+    if constexpr (std::is_trivially_copyable_v<T> && !Serializable<std::remove_const_t<T>>)
     {
         u64 size = sizeof(T);
-        archive << size;
+        archive.Serialize(size);
 
-        if (size != sizeof(T))
+        if (archive.Check(size == sizeof(T)))
         {
-            archive.SetError();
-            return;
+            archive.Serialize(asset, Encoding::Raw{});
         }
-
-        archive.Serialize(&asset, sizeof(T));
     }
     else
     {
-        archive << asset;
+        archive.Serialize(asset);
     }
 }
 
@@ -160,9 +160,10 @@ SaveResult SaveAsset(const std::filesystem::path& path, T& asset, const Links& l
     header.streamed_dependencies = links.streamed_dependencies;
 
     std::vector<u8> data;
-    MemoryWriter writer(data);
+    ArchiveWriter writer(data);
     writer << header;
     SerializeAssetPayload(writer, asset);
+    writer.Finish();
     data.insert(data.end(), bulk.begin(), bulk.end());
 
     return SaveFileAtomic(path, data);
@@ -288,7 +289,7 @@ public:
     //
     // Returns where the asset lives, or nullptr when the payload is malformed,
     // in which case an asset already loaded under the ID is left as it was.
-    virtual Task<const void*> Load(AssetId id, Archive& archive, const BulkReader& bulk) = 0;
+    virtual Task<const void*> Load(AssetId id, ArchiveReader& archive, const BulkReader& bulk) = 0;
 
     // Releases what Load made, CPU and GPU.
     virtual void Unload(AssetId id) = 0;

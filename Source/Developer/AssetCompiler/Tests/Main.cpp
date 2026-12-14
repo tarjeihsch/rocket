@@ -53,8 +53,8 @@ static std::vector<u8> ReadAsset(const std::filesystem::path& path, AssetHeader&
     std::vector<u8> data;
     assert(TryLoadFile(path, data));
 
-    MemoryReader reader(data);
-    reader << header;
+    ArchiveReader reader(data);
+    reader >> header;
     SerializeAssetPayload(reader, asset);
     assert(!reader.IsError() && header.magic == T::AssetMagic && header.version == T::AssetVersion);
 
@@ -156,8 +156,10 @@ static void TestWriters()
     ReadAsset("Level.level", header, read_level);
 
     std::vector<u8> image;
-    MemoryWriter writer(image);
-    assert(ECS::WriteImage(writer, 64, 2, { &component, 1 }) && read_level.image == image);
+    ArchiveWriter writer(image);
+    assert(ECS::WriteImage(writer, 64, 2, { &component, 1 }));
+    writer.Finish();
+    assert(read_level.image == image);
 }
 
 static void TestValidation()
@@ -208,8 +210,8 @@ static void TestRegistry()
     assert(TryLoadFile(root / "Assets.manifest", data));
 
     AssetRegistry registry;
-    MemoryReader reader(data);
-    reader << registry;
+    ArchiveReader reader(data);
+    reader >> registry;
     assert(!reader.IsError() && registry.records.size() == 2 && registry.records[0].path == "A.script" && registry.records[0].dependencies[0] == b);
 
     assert(SaveRegistry(root, std::span(paths).subspan(1), error) == SaveResult::Failed);
@@ -300,8 +302,9 @@ static void TestSchema()
     schema.components.push_back({ "light", 9, 8, 16, { 1, 2, 3, 4, 5, 6, 7, 8 }, { { "type", "uint8_t", 0, { "directional", "point" } } } });
 
     std::vector<u8> data;
-    MemoryWriter writer(data);
+    ArchiveWriter writer(data);
     writer << schema;
+    writer.Finish();
     assert(SaveFileAtomic(Directory / "Components.schema", data) == SaveResult::Written);
 
     const Schema read = ReadSchema(PathOf("Components.schema"));
@@ -569,8 +572,9 @@ struct CookTest
         schema.components.push_back({ "sprite", 1, 8, 4, std::vector<u8>(8), { { "image", "uint64_t", 0, {} } } });
 
         std::vector<u8> data;
-        MemoryWriter writer(data);
+        ArchiveWriter writer(data);
         writer << schema;
+        writer.Finish();
         settings.schema = root / "Components.schema";
         assert(SaveFileAtomic(settings.schema, data) == SaveResult::Written);
 
@@ -660,8 +664,19 @@ static void TestPackageIndexesTheManifestFirst()
     u32 header[2] = {};
     std::memcpy(&index_size, data.data(), 8);
     std::memcpy(header, data.data() + 8, 8);
-    assert(header[0] == 0x4B434150u && header[1] == 1);
-    assert(std::equal(manifest.begin(), manifest.end(), data.begin() + 16) && data.size() > 8 + index_size);
+    assert(header[0] == 0x4B434150u && header[1] == 2);
+    assert(data.size() > 8 + index_size);
+
+    AssetPackageIndex index;
+    ArchiveReader reader(std::span<const u8>(data).subspan(8, index_size));
+    reader >> index;
+    assert(!reader.IsError());
+
+    std::vector<u8> registry;
+    ArchiveWriter writer(registry);
+    writer << index.registry;
+    writer.Finish();
+    assert(registry == manifest);
 }
 
 static void TestTextureSettingsReachTheBitmap()

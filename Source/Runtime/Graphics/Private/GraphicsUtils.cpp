@@ -7,21 +7,9 @@
 
 static_assert(sizeof(ShaderTextureReference) == 8);
 
-Archive& operator<<(Archive& archive, Bitmap& bitmap)
-{
-    archive << bitmap.width << bitmap.height << bitmap.format << bitmap.mip_count << bitmap.flags << bitmap.texels.offset << bitmap.texels.size;
-    return archive;
-}
-
 u64 Bitmap::GetMemorySize(const Bitmap& bitmap)
 {
     return sizeof(Bitmap) + bitmap.texels.size + bitmap.cpu_texels.size();
-}
-
-Archive& operator<<(Archive& archive, Shader& shader)
-{
-    archive << shader.stage << shader.format << shader.bytecode;
-    return archive;
 }
 
 u64 Shader::GetMemorySize(const Shader& shader)

@@ -663,8 +663,8 @@ namespace AssetCompiler
         }
 
         Schema schema;
-        MemoryReader reader(data);
-        reader << schema;
+        ArchiveReader reader(data);
+        reader >> schema;
 
         if (reader.IsError())
         {

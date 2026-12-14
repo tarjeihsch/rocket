@@ -33,7 +33,7 @@ struct Script
 {
     // 'SCRP' read as a little-endian u32: the header of a cooked script.
     static constexpr u32 AssetMagic = 0x50524353u;
-    static constexpr u32 AssetVersion = 1;
+    static constexpr u32 AssetVersion = 2;
     static constexpr std::string_view AssetName = "Script";
 
     // The path of the source the script was cooked from, such as Game/Scripts/Main.lua.
@@ -42,10 +42,10 @@ struct Script
 
     std::string source;
 
-    friend Archive& operator<<(Archive& archive, Script& script)
+    static void Serialize(auto& archive, auto& script)
     {
-        archive << script.name << script.source;
-        return archive;
+        archive.Serialize(script.name);
+        archive.Serialize(script.source);
     }
 
     // Compiles the source, which fails the load if it does not compile: a script that

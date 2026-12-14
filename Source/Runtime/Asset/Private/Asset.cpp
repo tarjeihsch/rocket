@@ -209,7 +209,7 @@ void AssetManager::Reload(AssetId id)
 
     const u64 start = Clock::GetTicks();
     const CookedFile file = LoadHeaderAndPayload(*asset_source, entry->record);
-    MemoryReader reader(file.data);
+    ArchiveReader reader(file.data);
 
     // The new dependencies are pinned before the old ones are released, so a
     // dependency both versions share stays loaded throughout.
@@ -501,7 +501,7 @@ Task<void> AssetManager::LoadAsset(AssetEntry& entry)
 
     co_await JobHop(JobLane::Main);
 
-    MemoryReader reader(file.data);
+    ArchiveReader reader(file.data);
 
     entry.loader = ReadHeader(reader, entry.dependencies, entry.streamed_dependencies);
 
@@ -574,10 +574,10 @@ void AssetManager::CompleteLoad(AssetEntry& entry, const void* payload)
     }
 }
 
-IAssetLoader* AssetManager::ReadHeader(Archive& archive, std::vector<AssetEntry*>& dependencies, std::vector<AssetEntry*>& streamed_dependencies)
+IAssetLoader* AssetManager::ReadHeader(ArchiveReader& archive, std::vector<AssetEntry*>& dependencies, std::vector<AssetEntry*>& streamed_dependencies)
 {
     AssetHeader header;
-    archive << header;
+    archive >> header;
 
     const auto loader = loaders.find(header.magic);
 

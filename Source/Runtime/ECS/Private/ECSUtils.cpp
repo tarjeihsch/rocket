@@ -5,7 +5,7 @@
 
 #include <Archive.h>
 
-bool ECS::WriteImage(Archive& archive, u32 max_actors, u32 actor_count, std::span<const ImageComponent> components)
+bool ECS::WriteImage(ArchiveWriter& archive, u32 max_actors, u32 actor_count, std::span<const ImageComponent> components)
 {
     if (actor_count > max_actors)
     {
@@ -43,7 +43,7 @@ bool ECS::WriteImage(Archive& archive, u32 max_actors, u32 actor_count, std::spa
         live[actor / 64] |= 1ull << (actor % 64);
     }
 
-    archive.Serialize(live.data(), live.size() * sizeof(u64));
+    archive.SerializeBytes(live.data(), live.size() * sizeof(u64));
 
     for (const ImageComponent* component : sorted)
     {
@@ -51,8 +51,8 @@ bool ECS::WriteImage(Archive& archive, u32 max_actors, u32 actor_count, std::spa
         u32 count = static_cast<u32>(component->actors.size());
         archive << hash << count;
 
-        archive.Serialize(const_cast<ActorID*>(component->actors.data()), count * sizeof(ActorID));
-        archive.Serialize(const_cast<std::byte*>(component->data.data()), component->data.size());
+        archive.SerializeBytes(component->actors.data(), count * sizeof(ActorID));
+        archive.SerializeBytes(component->data.data(), component->data.size());
     }
 
     return true;

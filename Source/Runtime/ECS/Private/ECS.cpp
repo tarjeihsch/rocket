@@ -198,11 +198,13 @@ namespace ECS
         std::memset(g_ecs_actors, 0, sizeof(g_ecs_actors));
     }
 
-    void Serialize(Archive& archive)
+    template<typename A>
+    static void SerializeImage(A& archive)
     {
         u32 magic = ImageMagic;
         u32 version = ImageVersion;
-        archive << magic << version;
+        archive.Serialize(magic);
+        archive.Serialize(version);
 
         if (magic != ImageMagic || version != ImageVersion)
         {
@@ -225,7 +227,7 @@ namespace ECS
         std::sort(named.begin(), named.begin() + named_count, [](const ComponentStorage* a, const ComponentStorage* b) { return a->hash < b->hash; });
 
         u32 stored_count = named_count;
-        archive << stored_count;
+        archive.Serialize(stored_count);
 
         if (stored_count != named_count)
         {
@@ -234,12 +236,12 @@ namespace ECS
         }
 
         // Components release what they own before they are overwritten.
-        if (archive.IsLoading())
+        if constexpr (IsLoading<A>)
         {
             Clear();
         }
 
-        archive.Serialize(g_ecs_actors, sizeof(g_ecs_actors));
+        archive.SerializeBytes(g_ecs_actors, sizeof(g_ecs_actors));
 
         const std::span<ComponentStorage*> components(named.data(), named_count);
 
@@ -247,7 +249,8 @@ namespace ECS
         {
             u64 hash = storage->hash;
             u32 count = storage->count;
-            archive << hash << count;
+            archive.Serialize(hash);
+            archive.Serialize(count);
 
             if (hash != storage->hash || count > storage->capacity)
             {
@@ -255,10 +258,10 @@ namespace ECS
                 return;
             }
 
-            archive.Serialize(storage->actors, count * sizeof(ActorID));
-            archive.Serialize(storage->dense, count * storage->stride);
+            archive.SerializeBytes(storage->actors, count * sizeof(ActorID));
+            archive.SerializeBytes(storage->dense, count * storage->stride);
 
-            if (!archive.IsLoading())
+            if constexpr (!IsLoading<A>)
             {
                 continue;
             }
@@ -277,7 +280,7 @@ namespace ECS
             }
         }
 
-        if (!archive.IsLoading() || archive.IsError())
+        if (!IsLoading<A> || archive.IsError())
         {
             return;
         }
@@ -295,6 +298,16 @@ namespace ECS
                 storage->on_create(storage->actors[index], storage->dense + index * storage->stride);
             }
         }
+    }
+
+    void Serialize(ArchiveWriter& archive)
+    {
+        SerializeImage(archive);
+    }
+
+    void Serialize(ArchiveReader& archive)
+    {
+        SerializeImage(archive);
     }
 }
 
@@ -504,7 +517,7 @@ bool ECS::SpawnLevel(AssetId id)
         CurrentLevel.clear();
     }
 
-    MemoryReader reader(level->image);
+    ArchiveReader reader(level->image);
     Serialize(reader);
 
     if (reader.IsError())
@@ -608,8 +621,9 @@ bool ECS::SaveSchema(const std::filesystem::path& path)
     Schema schema = BuildSchema();
 
     std::vector<u8> data;
-    MemoryWriter writer(data);
+    ArchiveWriter writer(data);
     writer << schema;
+    writer.Finish();
 
     return SaveFileAtomic(path, data) != SaveResult::Failed;
 }

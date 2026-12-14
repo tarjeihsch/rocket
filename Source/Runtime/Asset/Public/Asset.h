@@ -35,7 +35,7 @@ inline constexpr bool has_asset_memory_size = requires(const T& asset) { { T::Ge
 // Loads the assets of one type. The type declares the layout the cooked payload
 // has, so no loader is written per type. A trivially copyable type is the
 // payload itself, copied whole after the size it is checked against. Any other
-// type declares an operator<< for Archive, which is how Level and Script read
+// type has a Serialize, which is how Level and Script read
 // their arrays. The type declares its header as AssetMagic and AssetVersion, and its
 // name as AssetName.
 template<typename T>
@@ -71,7 +71,7 @@ public:
         }
     }
 
-    Task<const void*> Load(AssetId id, Archive& archive, const BulkReader& bulk) override
+    Task<const void*> Load(AssetId id, ArchiveReader& archive, const BulkReader& bulk) override
     {
         // The payload leaves the large data to the bulk section, so it is read
         // right here on the main thread, which the loader's assets belong to.
@@ -106,7 +106,7 @@ public:
     }
 
 private:
-    static bool Read(Archive& archive, T& value)
+    static bool Read(ArchiveReader& archive, T& value)
     {
         SerializeAssetPayload(archive, value);
 
@@ -287,7 +287,7 @@ private:
 
     Task<void> LoadAsset(AssetEntry& entry);
     void CompleteLoad(AssetEntry& entry, const void* payload);
-    IAssetLoader* ReadHeader(Archive& archive, std::vector<AssetEntry*>& dependencies, std::vector<AssetEntry*>& streamed_dependencies);
+    IAssetLoader* ReadHeader(ArchiveReader& archive, std::vector<AssetEntry*>& dependencies, std::vector<AssetEntry*>& streamed_dependencies);
 
     void UnloadAsset(AssetEntry& entry);
 

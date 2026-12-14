@@ -74,7 +74,8 @@ namespace ECS
     // Writes the actors and the components that have a ComponentName as a level image, or
     // reads one in their place. A load clears first, and calls OnCreate of what it read once
     // all of it is in. It fails on an image of other components, or of other limits.
-    void Serialize(Archive& archive);
+    void Serialize(ArchiveWriter& archive);
+    void Serialize(ArchiveReader& archive);
 
     // The components that have a ComponentName, as the level compiler reads them, and that
     // description written to a file.

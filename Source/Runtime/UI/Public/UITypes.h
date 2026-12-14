@@ -64,7 +64,7 @@ struct Font
 {
     // 'FONT' read as a little-endian u32: the header of a cooked font.
     static constexpr u32 AssetMagic = 0x544E4F46u;
-    static constexpr u32 AssetVersion = 2;
+    static constexpr u32 AssetVersion = 3;
     static constexpr std::string_view AssetName = "Font";
 
     // The asset ID of the atlas bitmap, which is also the key of its texture.

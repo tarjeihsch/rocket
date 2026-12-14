@@ -37,7 +37,7 @@ struct AudioClip
 {
     // 'AUDC' read as a little-endian u32: the header of a cooked clip.
     static constexpr u32 AssetMagic = 0x43445541u;
-    static constexpr u32 AssetVersion = 2;
+    static constexpr u32 AssetVersion = 3;
     static constexpr std::string_view AssetName = "AudioClip";
 
     u32 sample_rate = 0;

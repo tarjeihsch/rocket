@@ -53,8 +53,8 @@ namespace AssetCompiler
         }
 
         AssetPackageIndex index;
-        MemoryReader reader(manifest);
-        reader << index.registry;
+        ArchiveReader reader(manifest);
+        reader >> index.registry;
 
         if (reader.IsError())
         {
@@ -94,16 +94,18 @@ namespace AssetCompiler
         }
 
         std::vector<u8> index_data;
-        MemoryWriter index_writer(index_data);
+        ArchiveWriter index_writer(index_data);
         index_writer << index;
+        index_writer.Finish();
 
         // The size of the index leads it, so a reader reads the index before the blocks.
         std::vector<u8> data;
-        MemoryWriter writer(data);
-        u64 index_size = index_data.size();
+        ArchiveWriter writer(data);
+        const u64 index_size = index_data.size();
         writer << index_size;
-        writer.Serialize(index_data.data(), index_data.size());
-        writer.Serialize(blocks.data(), blocks.size());
+        writer.SerializeBytes(index_data.data(), index_data.size());
+        writer.SerializeBytes(blocks.data(), blocks.size());
+        writer.Finish();
 
         const SaveResult result = SaveFileAtomic(package, data);
 

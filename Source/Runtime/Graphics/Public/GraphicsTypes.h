@@ -350,7 +350,7 @@ enum class BitmapFlags : u32
 struct Bitmap
 {
     static constexpr u32 AssetMagic = 0x50414D42u;
-    static constexpr u32 AssetVersion = 5;
+    static constexpr u32 AssetVersion = 6;
     static constexpr std::string_view AssetName = "Bitmap";
 
     u32 width = 0;
@@ -362,7 +362,16 @@ struct Bitmap
     std::vector<u8> cpu_texels;
     Graphics::Image image;
 
-    friend Archive& operator<<(Archive& archive, Bitmap& bitmap);
+    static void Serialize(auto& archive, auto& bitmap)
+    {
+        archive.Serialize(bitmap.width);
+        archive.Serialize(bitmap.height);
+        archive.Serialize(bitmap.format);
+        archive.Serialize(bitmap.mip_count);
+        archive.Serialize(bitmap.flags);
+        archive.Serialize(bitmap.texels.offset);
+        archive.Serialize(bitmap.texels.size);
+    }
 
     static Task<bool> OnLoaded(u64 id, Bitmap& bitmap, const BulkReader& bulk);
     static void OnUnloaded(u64 id);
@@ -384,14 +393,19 @@ enum class ShaderFormat : u8
 struct Shader
 {
     static constexpr u32 AssetMagic = 0x52444853u;
-    static constexpr u32 AssetVersion = 1;
+    static constexpr u32 AssetVersion = 2;
     static constexpr std::string_view AssetName = "Shader";
 
     ShaderStage stage = ShaderStage::Vertex;
     ShaderFormat format = ShaderFormat::SPIRV;
     std::vector<u8> bytecode;
 
-    friend Archive& operator<<(Archive& archive, Shader& shader);
+    static void Serialize(auto& archive, auto& shader)
+    {
+        archive.Serialize(shader.stage);
+        archive.Serialize(shader.format);
+        archive.Serialize(shader.bytecode);
+    }
 
     static u64 GetMemorySize(const Shader& shader);
 };

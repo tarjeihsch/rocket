@@ -167,15 +167,14 @@ struct Level
 {
     // 'LEVL' read as a little-endian u32: the header of a cooked level.
     static constexpr u32 AssetMagic = 0x4C56454Cu;
-    static constexpr u32 AssetVersion = 3;
+    static constexpr u32 AssetVersion = 4;
     static constexpr std::string_view AssetName = "Level";
 
     std::vector<u8> image;
 
-    friend Archive& operator<<(Archive& archive, Level& level)
+    static void Serialize(auto& archive, auto& level)
     {
-        archive << level.image;
-        return archive;
+        archive.Serialize(level.image);
     }
 
     static u64 GetMemorySize(const Level& level)
@@ -206,10 +205,12 @@ struct FieldSchema
     u32 offset = 0;
     std::vector<std::string> enumerators;
 
-    friend Archive& operator<<(Archive& archive, FieldSchema& field)
+    static void Serialize(auto& archive, auto& field)
     {
-        archive << field.name << field.type << field.offset << field.enumerators;
-        return archive;
+        archive.Serialize(field.name);
+        archive.Serialize(field.type);
+        archive.Serialize(field.offset);
+        archive.Serialize(field.enumerators);
     }
 };
 
@@ -222,34 +223,36 @@ struct ComponentSchema
     std::vector<u8> initial;
     std::vector<FieldSchema> fields;
 
-    friend Archive& operator<<(Archive& archive, ComponentSchema& component)
+    static void Serialize(auto& archive, auto& component)
     {
-        archive << component.name << component.hash << component.stride << component.capacity << component.initial << component.fields;
-        return archive;
+        archive.Serialize(component.name);
+        archive.Serialize(component.hash);
+        archive.Serialize(component.stride);
+        archive.Serialize(component.capacity);
+        archive.Serialize(component.initial);
+        archive.Serialize(component.fields);
     }
 };
 
 struct Schema
 {
     static constexpr u32 Magic = 0x4D484353u;
-    static constexpr u32 Version = 1;
+    static constexpr u32 Version = 2;
 
     u32 max_actors = 0;
     std::vector<ComponentSchema> components;
 
-    friend Archive& operator<<(Archive& archive, Schema& schema)
+    static void Serialize(auto& archive, auto& schema)
     {
         u32 magic = Magic;
         u32 version = Version;
-        archive << magic << version;
+        archive.Serialize(magic);
+        archive.Serialize(version);
 
-        if (magic != Magic || version != Version)
+        if (archive.Check(magic == Magic && version == Version))
         {
-            archive.SetError();
-            return archive;
+            archive.Serialize(schema.max_actors);
+            archive.Serialize(schema.components);
         }
-
-        archive << schema.max_actors << schema.components;
-        return archive;
     }
 };

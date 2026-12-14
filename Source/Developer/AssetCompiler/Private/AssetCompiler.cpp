@@ -35,6 +35,101 @@
 #include <unistd.h>
 #endif
 
+// The cache file
+
+template<typename Map>
+static void SerializeMap(auto& archive, Map& map)
+{
+    u64 count = map.size();
+    archive.Serialize(count, Encoding::VarUInt{});
+
+    if constexpr (IsLoading<decltype(archive)>)
+    {
+        map.clear();
+
+        for (u64 index = 0; index < count && !archive.IsError(); ++index)
+        {
+            std::string key;
+            typename Map::mapped_type value{};
+            archive.Serialize(key);
+            archive.Serialize(value);
+            map.emplace(std::move(key), std::move(value));
+        }
+    }
+    else
+    {
+        for (const auto& [key, value] : map)
+        {
+            archive.Serialize(key);
+            archive.Serialize(value);
+        }
+    }
+}
+
+template<>
+struct Serializer<AssetCompiler::OutputRecord>
+{
+    static void Serialize(auto& archive, auto& record)
+    {
+        archive.Serialize(record.path);
+        archive.Serialize(record.size);
+        archive.Serialize(record.digest);
+    }
+};
+
+template<>
+struct Serializer<AssetCompiler::Diagnostic>
+{
+    static void Serialize(auto& archive, auto& diagnostic)
+    {
+        bool located = diagnostic.location.has_value();
+        archive.Serialize(diagnostic.severity);
+        archive.Serialize(diagnostic.code);
+        archive.Serialize(diagnostic.message);
+        archive.Serialize(located);
+
+        if (!located)
+        {
+            return;
+        }
+
+        if constexpr (IsLoading<decltype(archive)>)
+        {
+            std::string file;
+            AssetCompiler::SourceLocation& location = diagnostic.location.emplace();
+            archive.Serialize(file);
+            archive.Serialize(location.line);
+            archive.Serialize(location.column);
+            location.file = AssetCompiler::ToPath(file);
+        }
+        else
+        {
+            archive.Serialize(AssetCompiler::ToUtf8(diagnostic.location->file));
+            archive.Serialize(diagnostic.location->line);
+            archive.Serialize(diagnostic.location->column);
+        }
+    }
+};
+
+template<>
+struct Serializer<AssetCompiler::CacheRecord>
+{
+    static void Serialize(auto& archive, auto& record)
+    {
+        auto& key = record.key;
+        archive.Serialize(key.source);
+        archive.Serialize(key.settings);
+        archive.Serialize(key.compiler);
+        archive.Serialize(key.target);
+        SerializeMap(archive, key.dependencies);
+        SerializeMap(archive, key.formats);
+        SerializeMap(archive, key.tools);
+        archive.Serialize(record.outputs);
+        archive.Serialize(record.references);
+        archive.Serialize(record.diagnostics);
+    }
+};
+
 namespace AssetCompiler
 {
     static constexpr std::string_view RulesFile = "AssetRules.json";
@@ -139,7 +234,7 @@ namespace AssetCompiler
     SaveResult WriteLevel(const std::filesystem::path& path, u32 max_actors, u32 actor_count, std::span<const ECS::ImageComponent> components, const Links& links, std::string& error)
     {
         Level asset;
-        MemoryWriter writer(asset.image);
+        ArchiveWriter writer(asset.image);
 
         if (!ECS::WriteImage(writer, max_actors, actor_count, components))
         {
@@ -147,76 +242,9 @@ namespace AssetCompiler
             return SaveResult::Failed;
         }
 
+        writer.Finish();
+
         return Save(path, asset, links, error);
-    }
-
-    // The cache file
-
-    static Archive& operator<<(Archive& archive, OutputRecord& record)
-    {
-        return archive << record.path << record.size << record.digest;
-    }
-
-    static Archive& operator<<(Archive& archive, Diagnostic& diagnostic)
-    {
-        bool located = diagnostic.location.has_value();
-        archive << diagnostic.severity << diagnostic.code << diagnostic.message << located;
-
-        if (located)
-        {
-            std::string file = archive.IsSaving() ? ToUtf8(diagnostic.location->file) : std::string();
-            SourceLocation& location = diagnostic.location ? *diagnostic.location : diagnostic.location.emplace();
-            archive << file << location.line << location.column;
-            location.file = ToPath(file);
-        }
-
-        return archive;
-    }
-
-    template<typename T, typename Serialize>
-    static void SerializeMap(Archive& archive, std::map<std::string, T>& map, Serialize serialize)
-    {
-        u32 count = static_cast<u32>(map.size());
-        archive << count;
-
-        if (archive.IsSaving())
-        {
-            for (auto& [key, value] : map)
-            {
-                std::string name = key;
-                archive << name;
-                serialize(archive, value);
-            }
-
-            return;
-        }
-
-        map.clear();
-
-        for (u32 index = 0; index < count && !archive.IsError(); ++index)
-        {
-            std::string name;
-            T value{};
-            archive << name;
-            serialize(archive, value);
-            map.emplace(std::move(name), std::move(value));
-        }
-    }
-
-    static void SerializeText(Archive& archive, std::string& text)
-    {
-        archive << text;
-    }
-
-    static Archive& operator<<(Archive& archive, CacheRecord& record)
-    {
-        CacheKey& key = record.key;
-        archive << key.source << key.settings << key.compiler << key.target;
-        SerializeMap(archive, key.dependencies, SerializeText);
-        SerializeMap(archive, key.formats, SerializeText);
-        SerializeMap(archive, key.tools, SerializeText);
-
-        return archive << record.outputs << record.references << record.diagnostics;
     }
 
     struct FileDigest
@@ -224,6 +252,13 @@ namespace AssetCompiler
         i64 time = 0;
         u64 size = 0;
         std::string digest;
+
+        static void Serialize(auto& archive, auto& digest)
+        {
+            archive.Serialize(digest.time);
+            archive.Serialize(digest.size);
+            archive.Serialize(digest.digest);
+        }
     };
 
     // The records of the last cook by source, and the digest of each file it read, kept with
@@ -232,7 +267,7 @@ namespace AssetCompiler
     {
     public:
         static constexpr u32 Magic = 0x48434B43u;
-        static constexpr u32 Version = 1;
+        static constexpr u32 Version = 2;
 
         explicit CompilationCache(const std::filesystem::path& directory)
             : directory(directory)
@@ -245,7 +280,7 @@ namespace AssetCompiler
                 return;
             }
 
-            MemoryReader reader(data);
+            ArchiveReader reader(data);
 
             if (!Serialize(reader) || reader.IsError())
             {
@@ -295,8 +330,9 @@ namespace AssetCompiler
         void Save()
         {
             std::vector<u8> data;
-            MemoryWriter writer(data);
+            ArchiveWriter writer(data);
             Serialize(writer);
+            writer.Finish();
 
             SaveFileAtomic(directory / CacheFile, data);
         }
@@ -306,25 +342,20 @@ namespace AssetCompiler
         std::mutex mutex;
 
     private:
-        bool Serialize(Archive& archive)
+        bool Serialize(auto& archive)
         {
             u32 magic = Magic;
             u32 version = Version;
-            archive << magic << version;
+            archive.Serialize(magic);
+            archive.Serialize(version);
 
-            if (magic != Magic || version != Version)
+            if (!archive.Check(magic == Magic && version == Version))
             {
                 return false;
             }
 
-            SerializeMap(archive, records, [](Archive& archive, CacheRecord& record)
-            {
-                archive << record;
-            });
-            SerializeMap(archive, digests, [](Archive& archive, FileDigest& digest)
-            {
-                archive << digest.time << digest.size << digest.digest;
-            });
+            SerializeMap(archive, records);
+            SerializeMap(archive, digests);
 
             return true;
         }
