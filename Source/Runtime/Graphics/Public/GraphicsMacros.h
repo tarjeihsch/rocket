@@ -49,6 +49,11 @@
     #define GRAPHICS_FRAME_RING_SIZE (16ull * 1024 * 1024)
 #endif
 
+// The passes of a frame the GPU stats time. Passes past it are not shown.
+#ifndef GRAPHICS_MAX_TIMED_PASSES
+    #define GRAPHICS_MAX_TIMED_PASSES 64u
+#endif
+
 #ifndef GRAPHICS_HEADLESS_WIDTH
     #define GRAPHICS_HEADLESS_WIDTH 1280u
 #endif

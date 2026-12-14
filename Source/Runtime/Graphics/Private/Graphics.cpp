@@ -18,9 +18,36 @@
 #include <Hash.h>
 #include <Jobs/JobResume.h>
 #include <Log.h>
+#include <Stats.h>
 #include <Window.h>
 
 #include "GraphicsUtils.h"
+
+DECLARE_STAT_GROUP(Graphics, "Graphics");
+DECLARE_CYCLE_STAT(Submit, "Submit", Graphics);
+DECLARE_CYCLE_STAT(Present, "Present", Graphics);
+DECLARE_CYCLE_STAT(FrameWait, "Frame Wait", Graphics);
+DECLARE_COUNTER_STAT(Passes, "Passes", Graphics);
+DECLARE_COUNTER_STAT(SkippedPasses, "Skipped Passes", Graphics);
+DECLARE_COUNTER_STAT(Draws, "Draws", Graphics);
+DECLARE_COUNTER_STAT(Dispatches, "Dispatches", Graphics);
+DECLARE_COUNTER_STAT(Copies, "Copies", Graphics);
+DECLARE_COUNTER_STAT(Barriers, "Barriers", Graphics);
+DECLARE_COUNTER_STAT(PipelineBinds, "Pipeline Binds", Graphics);
+DECLARE_COUNTER_STAT(CommandLists, "Command Lists", Graphics);
+DECLARE_COUNTER_STAT(Submits, "Submits", Graphics);
+DECLARE_MEMORY_STAT(UploadBytes, "Upload Bytes", Graphics);
+DECLARE_COUNTER_STAT(QueuedUploads, "Queued Uploads", Graphics);
+DECLARE_MEMORY_STAT(FrameRingUsed, "Frame Ring Used", Graphics);
+DECLARE_COUNTER_STAT(FrameOverflow, "Frame Overflow", Graphics);
+DECLARE_COUNTER_STAT(TextureSlots, "Texture Slots", Graphics);
+DECLARE_COUNTER_STAT(StorageSlots, "Storage Slots", Graphics);
+DECLARE_MEMORY_STAT(ArrayMemory, "Arrays", Graphics);
+DECLARE_MEMORY_STAT(ImageMemory, "Images", Graphics);
+DECLARE_COUNTER_STAT(LiveResources, "Live Resources", Graphics);
+
+DECLARE_STAT_GROUP(GPU, "GPU");
+DECLARE_FLOAT_STAT(GPUFrame, "GPU Frame (ms)", GPU);
 
 namespace Graphics
 {
@@ -169,12 +196,29 @@ namespace Graphics
         }
     };
 
+    // Its queries are query and query + 1.
+    struct TimedPass
+    {
+        std::string name;
+        bool raster = false;
+        u32 draws = 0;
+        u32 dispatches = 0;
+        u32 query = 0;
+        double milliseconds = 0.0;
+    };
+
     struct FrameSlot
     {
         RHI::GPUCommandAllocator* allocator = nullptr;
         std::vector<RHI::GPUCommandList*> lists;
         u32 used = 0;
         u64 value = 0;
+
+        // Set when the GPU stats time the slot's frame, whose own queries are 0 and 1.
+        RHI::GPUQueryPool* queries = nullptr;
+        u32 query_count = 0;
+        bool timing = false;
+        std::vector<TimedPass> timed;
     };
 
     // Released once the graphics timeline reaches value and the upload timeline upload_value.
@@ -308,6 +352,8 @@ namespace
     constexpr u64 OpenFrame = ~0ull;
     constexpr u64 FrameAlignment = 64;
 
+    constexpr u32 QueryCapacity = 2 + 2 * GRAPHICS_MAX_TIMED_PASSES;
+
     struct DeviceState
     {
         bool initialized = false;
@@ -347,9 +393,17 @@ namespace
 
         UploadState upload;
         FrameRing frame;
+
+        // Nanoseconds per GPU tick, and the bits a timestamp holds.
+        double timestamp_period = 0.0;
+        u64 timestamp_mask = 0;
+        std::vector<u64> timestamps;
     };
 
     DeviceState g_state;
+
+    // The passes of the last frame the GPU stats timed, those of one name together.
+    std::vector<TimedPass> g_pass_timings;
 
     // Counts the times the device started, for a task that outlives one.
     u32 g_device_epoch = 0;
@@ -493,6 +547,15 @@ namespace
         state.free_resources.push_back(index);
     }
 
+    bool IsTimingGPU()
+    {
+#if STATS_ENABLED
+        return StatGroup_GPU.IsEnabled();
+#else
+        return false;
+#endif
+    }
+
     void ResetFrameSlot(FrameSlot& slot)
     {
         if (slot.used > 0)
@@ -500,6 +563,14 @@ namespace
             slot.allocator->Reset();
             slot.used = 0;
         }
+
+        if (slot.query_count > 0)
+        {
+            slot.queries->Reset(0, slot.query_count);
+            slot.query_count = 0;
+        }
+        slot.timing = false;
+        slot.timed.clear();
     }
 
     RHI::GPUCommandList* BeginCommandList(DeviceState& state)
@@ -514,7 +585,145 @@ namespace
 
         RHI::GPUCommandList* list = slot.lists[slot.used++];
         list->Begin();
+        ADD_COUNTER_STAT(CommandLists, 1);
+
+        // The first list of the frame decides whether the frame is timed.
+        if (slot.used == 1)
+        {
+            slot.timing = slot.queries != nullptr && IsTimingGPU();
+            if (slot.timing)
+            {
+                list->WriteTimestamp(slot.queries, 0);
+                slot.query_count = 2;
+            }
+        }
         return list;
+    }
+
+    u32 BeginTiming(FrameSlot& slot, RHI::GPUCommandList& list, const char* name, bool raster)
+    {
+        if (!slot.timing || slot.query_count + 2 > QueryCapacity)
+        {
+            return InvalidResourceIndex;
+        }
+
+        list.WriteTimestamp(slot.queries, slot.query_count);
+        slot.timed.push_back({ name, raster, 0, 0, slot.query_count });
+        slot.query_count += 2;
+        return static_cast<u32>(slot.timed.size() - 1);
+    }
+
+    double GetMilliseconds(const DeviceState& state, u32 query)
+    {
+        const u64 ticks = (state.timestamps[query + 1] - state.timestamps[query]) & state.timestamp_mask;
+        return static_cast<double>(ticks) * state.timestamp_period / 1.0e6;
+    }
+
+    // Called once the GPU is done with the slot's frame.
+    void ReadTimings(DeviceState& state, const FrameSlot& slot)
+    {
+        if (!slot.timing)
+        {
+            g_pass_timings.clear();
+            return;
+        }
+
+        state.timestamps.resize(slot.query_count);
+        if (!slot.queries->GetTimestamps(0, slot.query_count, state.timestamps.data()))
+        {
+            return;
+        }
+
+        g_pass_timings.clear();
+        for (const TimedPass& pass : slot.timed)
+        {
+            auto timing = std::ranges::find_if(g_pass_timings, [&pass](const TimedPass& other)
+            {
+                return other.raster == pass.raster && other.name == pass.name;
+            });
+            if (timing == g_pass_timings.end())
+            {
+                g_pass_timings.push_back({ pass.name, pass.raster });
+                timing = g_pass_timings.end() - 1;
+            }
+
+            timing->draws += pass.draws;
+            timing->dispatches += pass.dispatches;
+            timing->milliseconds += GetMilliseconds(state, pass.query);
+        }
+
+        SET_FLOAT_STAT(GPUFrame, static_cast<float>(GetMilliseconds(state, 0)));
+    }
+
+#if STATS_ENABLED
+    constexpr StatColumn PassColumns[] =
+    {
+        { "Name", StatColumnType::Text },
+        { "Kind", StatColumnType::Text },
+        { "Draws", StatColumnType::Integer },
+        { "Dispatches", StatColumnType::Integer },
+        { "GPU", StatColumnType::Duration },
+    };
+
+    void FillPassTable(StatTableWriter& writer)
+    {
+        for (const TimedPass& pass : g_pass_timings)
+        {
+            writer.Text(pass.name);
+            writer.Text(pass.raster ? "Raster" : "Compute");
+            writer.Number(pass.draws);
+            writer.Number(pass.dispatches);
+            writer.Number(pass.milliseconds);
+            writer.EndRow();
+        }
+    }
+#endif
+
+    void RecordStats(DeviceState& state)
+    {
+#if STATS_ENABLED
+        if (!StatGroup_Graphics.IsEnabled())
+        {
+            return;
+        }
+
+        u64 arrays = 0;
+        u64 images = 0;
+        i32 live = 0;
+        for (const Resource& resource : state.resources)
+        {
+            if (resource.kind == ResourceKind::Free)
+            {
+                continue;
+            }
+
+            ++live;
+            if (resource.kind == ResourceKind::Array && !resource.frame)
+            {
+                arrays += resource.buffer->GetSize();
+            }
+            else if (resource.kind == ResourceKind::Image)
+            {
+                images += resource.texture->GetSize();
+            }
+        }
+
+        u64 ring = 0;
+        for (const StagingRegion& region : state.frame.regions)
+        {
+            ring += region.end - region.begin;
+        }
+
+        SET_MEMORY_STAT(ArrayMemory, arrays);
+        SET_MEMORY_STAT(ImageMemory, images);
+        ADD_COUNTER_STAT(LiveResources, live);
+        SET_MEMORY_STAT(FrameRingUsed, ring);
+        ADD_COUNTER_STAT(FrameOverflow, static_cast<i32>(state.frame.overflow.size()));
+        SET_MEMORY_STAT(UploadBytes, state.upload.frame_bytes);
+        ADD_COUNTER_STAT(QueuedUploads, static_cast<i32>(state.upload.queued.size()));
+        ADD_COUNTER_STAT(TextureSlots, static_cast<i32>(std::ranges::count(state.textures.used, true)));
+        ADD_COUNTER_STAT(StorageSlots, static_cast<i32>(std::ranges::count(state.storage.used, true)));
+#endif
     }
 
     void Flush(DeviceState& state)
@@ -545,6 +754,7 @@ namespace
 
         state.queue->Submit(info);
         state.pending.clear();
+        ADD_COUNTER_STAT(Submits, 1);
 
         if (with_swapchain)
         {
@@ -860,6 +1070,7 @@ namespace
             return;
         }
 
+        ADD_COUNTER_STAT(Barriers, static_cast<i32>(state.buffer_barriers.size() + state.texture_barriers.size()));
         list.Barrier(
             state.buffer_barriers.data(),
             static_cast<u32>(state.buffer_barriers.size()),
@@ -1553,14 +1764,64 @@ namespace
         }
     }
 
+    void CountCommand(FrameSlot& slot, u32 timed, CommandType type)
+    {
+        switch (type)
+        {
+            case CommandType::CopyArray:
+            case CommandType::CopyArrayToImage:
+            case CommandType::CopyImageToArray:
+            case CommandType::CopyImage:
+            case CommandType::FillArray:
+            {
+                ADD_COUNTER_STAT(Copies, 1);
+                break;
+            }
+            case CommandType::BeginComputePass:
+            case CommandType::BeginRasterPass:
+            {
+                ADD_COUNTER_STAT(Passes, 1);
+                break;
+            }
+            case CommandType::Dispatch:
+            case CommandType::DispatchIndirect:
+            {
+                ADD_COUNTER_STAT(Dispatches, 1);
+                if (timed != InvalidResourceIndex)
+                {
+                    ++slot.timed[timed].dispatches;
+                }
+                break;
+            }
+            case CommandType::Draw:
+            case CommandType::DrawIndexed:
+            case CommandType::DrawIndirect:
+            case CommandType::DrawIndexedIndirect:
+            {
+                ADD_COUNTER_STAT(Draws, 1);
+                if (timed != InvalidResourceIndex)
+                {
+                    ++slot.timed[timed].draws;
+                }
+                break;
+            }
+            default:
+            {
+                break;
+            }
+        }
+    }
+
     void Translate(DeviceState& state, RHI::GPUCommandList& list, const Recording& record)
     {
         ensure(record.open_pass == InvalidResourceIndex, "Graphics: a pass was not ended before Submit");
 
+        FrameSlot& slot = state.frames[state.frame_slot];
         PassTarget target;
         bool raster = false;
         bool skipping = false;
         bool shader_bound = false;
+        u32 timed = InvalidResourceIndex;
 
         for (const Command& command : record.commands)
         {
@@ -1568,6 +1829,8 @@ namespace
             {
                 continue;
             }
+
+            CountCommand(slot, timed, command.type);
 
             switch (command.type)
             {
@@ -1638,9 +1901,14 @@ namespace
 
                     raster = command.type == CommandType::BeginRasterPass;
                     shader_bound = false;
+                    timed = BeginTiming(slot, list, record.labels.c_str() + pass.label, raster);
                     if (raster)
                     {
                         skipping = !BeginRasterPass(state, list, record, pass, target);
+                        if (skipping)
+                        {
+                            ADD_COUNTER_STAT(SkippedPasses, 1);
+                        }
                     }
                     else
                     {
@@ -1654,6 +1922,11 @@ namespace
                     {
                         list.EndRenderPass();
                     }
+                    if (timed != InvalidResourceIndex)
+                    {
+                        list.WriteTimestamp(slot.queries, slot.timed[timed].query + 1);
+                        timed = InvalidResourceIndex;
+                    }
                     list.EndLabel();
                     raster = false;
                     skipping = false;
@@ -1662,6 +1935,10 @@ namespace
                 case CommandType::SetShader:
                 {
                     shader_bound = BindShader(state, list, command.args[0], raster ? &target : nullptr);
+                    if (shader_bound)
+                    {
+                        ADD_COUNTER_STAT(PipelineBinds, 1);
+                    }
                     break;
                 }
                 case CommandType::Push:
@@ -2183,6 +2460,8 @@ namespace
     }
 }
 
+DECLARE_TABLE_STAT(GPUPasses, "Passes", GPU, PassColumns, FillPassTable);
+
 namespace Graphics
 {
     // Passes
@@ -2530,6 +2809,8 @@ namespace Graphics
 
     void Device::Submit(std::span<CommandList> command_lists)
     {
+        SCOPE_CYCLE_COUNTER(Submit);
+
         DeviceState& device = GetState();
         RequestShaderAssets();
         AcquireUploads(device);
@@ -2562,17 +2843,28 @@ namespace Graphics
 
     void Device::Present()
     {
+        SCOPE_CYCLE_COUNTER(Present);
+
         DeviceState& device = GetState();
         AcquireUploads(device);
+        RecordStats(device);
 
         const bool presenting = device.acquired;
         const bool acquire_submitted = device.acquire_submitted;
 
-        if (presenting)
+        FrameSlot& slot = device.frames[device.frame_slot];
+        if (presenting || slot.timing)
         {
             RHI::GPUCommandList* list = BeginCommandList(device);
-            Transition(device, { BackbufferIndex, device.resources[BackbufferIndex].generation }, ResourceAccess::Present);
-            FlushBarriers(device, *list);
+            if (presenting)
+            {
+                Transition(device, { BackbufferIndex, device.resources[BackbufferIndex].generation }, ResourceAccess::Present);
+                FlushBarriers(device, *list);
+            }
+            if (slot.timing)
+            {
+                list->WriteTimestamp(slot.queries, 1);
+            }
             list->End();
             device.pending.push_back(list);
         }
@@ -2599,11 +2891,15 @@ namespace Graphics
 
         EndFrame(device);
 
-        device.frames[device.frame_slot].value = device.signaled_value;
+        slot.value = device.signaled_value;
         device.frame_slot = (device.frame_slot + 1) % FramesInFlight;
 
         FrameSlot& next = device.frames[device.frame_slot];
-        device.timeline->Wait(next.value);
+        {
+            SCOPE_CYCLE_COUNTER(FrameWait);
+            device.timeline->Wait(next.value);
+        }
+        ReadTimings(device, next);
         ResetFrameSlot(next);
 
         CloseUploads(device.upload);
@@ -2856,10 +3152,20 @@ namespace Graphics
         state.storage.used.assign(std::min({ adapter.max_storage_textures, RHI::RW_TEXTURE_COUNT, GRAPHICS_STORAGE_TEXTURE_SLOT_COUNT }), false);
         CreateSamplers(state);
 
+        state.timestamp_period = adapter.timestamp_period;
+        state.timestamp_mask = adapter.timestamp_valid_bits >= 64 ? ~0ull : (1ull << adapter.timestamp_valid_bits) - 1;
+        const bool timestamps = adapter.timestamp_query_support && adapter.timestamp_valid_bits > 0;
+
         for (FrameSlot& slot : state.frames)
         {
             slot.allocator = rhi->CreateCommandAllocator(RHI::GPUQueueType::Graphics);
             slot.allocator->SetDebugName("GraphicsCommandAllocator");
+
+            if (timestamps)
+            {
+                slot.queries = rhi->CreateQueryPool(QueryCapacity);
+                slot.queries->SetDebugName("GraphicsPassQueries");
+            }
         }
 
         CreateSwapchain(state);
@@ -2928,6 +3234,7 @@ namespace Graphics
                 delete list;
             }
             delete slot.allocator;
+            delete slot.queries;
         }
 
         for (RHI::GPUSampler* sampler : state.samplers)
