@@ -1,5 +1,8 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <initializer_list>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -75,7 +78,36 @@ namespace Graphics
     {
         Opaque,
         Alpha,
-        Additive
+        Additive,
+
+        // The target times the output.
+        Multiply
+    };
+
+    // The blend of each color attachment, in the order the pass gives them. One blend sets all
+    // of them; a list sets the first ones and leaves the rest opaque.
+    struct BlendTargets
+    {
+        std::array<Blend, MaxColorAttachments> targets = {};
+
+        constexpr BlendTargets() = default;
+
+        constexpr BlendTargets(Blend all)
+        {
+            targets.fill(all);
+        }
+
+        constexpr BlendTargets(std::initializer_list<Blend> each)
+        {
+            std::copy(each.begin(), each.end(), targets.begin());
+        }
+
+        constexpr Blend operator[](u32 index) const
+        {
+            return targets[index];
+        }
+
+        constexpr bool operator==(const BlendTargets&) const = default;
     };
 
     enum class ResourceAccess : u16
@@ -230,7 +262,7 @@ namespace Graphics
         std::string_view vertex;
         std::string_view fragment;
         std::string_view compute;
-        Blend blend = Blend::Opaque;
+        BlendTargets blend;
         RHI::GPUCullMode cull = RHI::GPUCullMode::None;
         RHI::GPUFrontFace front_face = RHI::GPUFrontFace::CounterClockwise;
         RHI::GPUPrimitiveTopology topology = RHI::GPUPrimitiveTopology::TriangleList;

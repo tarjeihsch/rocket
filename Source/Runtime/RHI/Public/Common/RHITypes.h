@@ -584,6 +584,19 @@ namespace RHI
         static GPUSamplerDesc LinearClampMin();
     };
 
+    struct GPUColorBlend
+    {
+        GPUBlendFactor src_blend_factor_color = GPUBlendFactor::One;
+        GPUBlendFactor dst_blend_factor_color = GPUBlendFactor::Zero;
+        GPUBlendOp blend_op_color = GPUBlendOp::Add;
+
+        GPUBlendFactor src_blend_factor_alpha = GPUBlendFactor::One;
+        GPUBlendFactor dst_blend_factor_alpha = GPUBlendFactor::Zero;
+        GPUBlendOp blend_op_alpha = GPUBlendOp::Add;
+
+        bool blend_enable = false;
+    };
+
     struct GPUGraphicsPipelineDesc
     {
         const GPUShader* vertex_shader = nullptr;
@@ -600,17 +613,10 @@ namespace RHI
         GPUFormat depth_format = GPUFormat::Unknown;
         GPUCompareOp depth_compare_op = GPUCompareOp::Less;
 
-        GPUBlendFactor src_blend_factor_color = GPUBlendFactor::One;
-        GPUBlendFactor dst_blend_factor_color = GPUBlendFactor::Zero;
-        GPUBlendOp blend_op_color = GPUBlendOp::Add;
-
-        GPUBlendFactor src_blend_factor_alpha = GPUBlendFactor::One;
-        GPUBlendFactor dst_blend_factor_alpha = GPUBlendFactor::Zero;
-        GPUBlendOp blend_op_alpha = GPUBlendOp::Add;
+        GPUColorBlend color_blends[8] = {};
 
         uint8_t depth_test_enable : 1 = false;
         uint8_t depth_write_enable : 1 = false;
-        uint8_t blend_enable : 1 = false;
 
         static GPUGraphicsPipelineDesc MakeGraphicsPipelineDesc(const GPUShader* vertex_shader, const GPUShader* fragment_shader, GPUFormat color_format, GPUFormat depth_format = GPUFormat::Unknown);
     };

@@ -45,7 +45,8 @@
 #define SHADER_VERTEX(path) static constexpr std::string_view vertex = path;
 #define SHADER_FRAGMENT(path) static constexpr std::string_view fragment = path;
 #define SHADER_COMPUTE(path) static constexpr std::string_view compute = path;
-#define SHADER_BLEND(mode) static constexpr ::Graphics::Blend blend = ::Graphics::Blend::mode;
+#define SHADER_BLEND(mode) static constexpr ::Graphics::BlendTargets blend = ::Graphics::Blend::mode;
+#define SHADER_BLENDS(...) static constexpr ::Graphics::BlendTargets blend = [] { using enum ::Graphics::Blend; return ::Graphics::BlendTargets{ __VA_ARGS__ }; }();
 #define SHADER_CULL(mode) static constexpr ::RHI::GPUCullMode cull = ::RHI::GPUCullMode::mode;
 #define SHADER_FRONT_FACE(face) static constexpr ::RHI::GPUFrontFace front_face = ::RHI::GPUFrontFace::face;
 #define SHADER_TOPOLOGY(type) static constexpr ::RHI::GPUPrimitiveTopology topology = ::RHI::GPUPrimitiveTopology::type;
@@ -141,7 +142,7 @@ namespace Graphics
         static constexpr std::string_view vertex = {};
         static constexpr std::string_view fragment = {};
         static constexpr std::string_view compute = {};
-        static constexpr Blend blend = Blend::Opaque;
+        static constexpr BlendTargets blend = Blend::Opaque;
         static constexpr RHI::GPUCullMode cull = RHI::GPUCullMode::None;
         static constexpr RHI::GPUFrontFace front_face = RHI::GPUFrontFace::CounterClockwise;
         static constexpr RHI::GPUPrimitiveTopology topology = RHI::GPUPrimitiveTopology::TriangleList;

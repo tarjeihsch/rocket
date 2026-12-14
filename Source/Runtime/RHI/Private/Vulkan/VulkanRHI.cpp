@@ -2142,13 +2142,14 @@ namespace RHI
         VkPipelineColorBlendAttachmentState blend_attachments[MAX_COLOR_ATTACHMENT_COUNT] = {};
         for (uint32_t index = 0; index < pipeline_desc.color_format_count; ++index)
         {
-            blend_attachments[index].blendEnable = pipeline_desc.blend_enable;
-            blend_attachments[index].srcColorBlendFactor = GetNativeBlendFactor(pipeline_desc.src_blend_factor_color);
-            blend_attachments[index].dstColorBlendFactor = GetNativeBlendFactor(pipeline_desc.dst_blend_factor_color);
-            blend_attachments[index].colorBlendOp = GetNativeBlendOp(pipeline_desc.blend_op_color);
-            blend_attachments[index].srcAlphaBlendFactor = GetNativeBlendFactor(pipeline_desc.src_blend_factor_alpha);
-            blend_attachments[index].dstAlphaBlendFactor = GetNativeBlendFactor(pipeline_desc.dst_blend_factor_alpha);
-            blend_attachments[index].alphaBlendOp = GetNativeBlendOp(pipeline_desc.blend_op_alpha);
+            const GPUColorBlend& blend = pipeline_desc.color_blends[index];
+            blend_attachments[index].blendEnable = blend.blend_enable;
+            blend_attachments[index].srcColorBlendFactor = GetNativeBlendFactor(blend.src_blend_factor_color);
+            blend_attachments[index].dstColorBlendFactor = GetNativeBlendFactor(blend.dst_blend_factor_color);
+            blend_attachments[index].colorBlendOp = GetNativeBlendOp(blend.blend_op_color);
+            blend_attachments[index].srcAlphaBlendFactor = GetNativeBlendFactor(blend.src_blend_factor_alpha);
+            blend_attachments[index].dstAlphaBlendFactor = GetNativeBlendFactor(blend.dst_blend_factor_alpha);
+            blend_attachments[index].alphaBlendOp = GetNativeBlendOp(blend.blend_op_alpha);
             blend_attachments[index].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         }
 

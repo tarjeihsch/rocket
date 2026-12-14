@@ -1297,6 +1297,32 @@ namespace
         return AddPipelineResource(state, nullptr, compute, desc.name);
     }
 
+    RHI::GPUColorBlend GetColorBlend(Blend blend)
+    {
+        RHI::GPUColorBlend result;
+        result.blend_enable = blend != Blend::Opaque;
+        switch (blend)
+        {
+        case Blend::Opaque:
+            break;
+        case Blend::Alpha:
+            result.src_blend_factor_color = RHI::GPUBlendFactor::SrcAlpha;
+            result.dst_blend_factor_color = RHI::GPUBlendFactor::OneMinusSrcAlpha;
+            break;
+        case Blend::Additive:
+            result.dst_blend_factor_color = RHI::GPUBlendFactor::One;
+            result.dst_blend_factor_alpha = RHI::GPUBlendFactor::One;
+            break;
+        case Blend::Multiply:
+            result.src_blend_factor_color = RHI::GPUBlendFactor::Zero;
+            result.dst_blend_factor_color = RHI::GPUBlendFactor::SrcColor;
+            result.src_blend_factor_alpha = RHI::GPUBlendFactor::Zero;
+            result.dst_blend_factor_alpha = RHI::GPUBlendFactor::SrcAlpha;
+            break;
+        }
+        return result;
+    }
+
     Handle CreateRasterPipeline(DeviceState& state, ShaderEntry& entry, const PipelineFormats& formats)
     {
         const ShaderDesc& desc = entry.desc;
@@ -1340,21 +1366,9 @@ namespace
         pipeline_desc.depth_compare_op = desc.depth_compare;
         pipeline_desc.depth_test_enable = desc.depth_test;
         pipeline_desc.depth_write_enable = desc.depth_write;
-        pipeline_desc.blend_enable = desc.blend != Blend::Opaque;
-
-        if (desc.blend == Blend::Alpha)
+        for (u32 index = 0; index < formats.color_count; ++index)
         {
-            pipeline_desc.src_blend_factor_color = RHI::GPUBlendFactor::SrcAlpha;
-            pipeline_desc.dst_blend_factor_color = RHI::GPUBlendFactor::OneMinusSrcAlpha;
-            pipeline_desc.src_blend_factor_alpha = RHI::GPUBlendFactor::One;
-            pipeline_desc.dst_blend_factor_alpha = RHI::GPUBlendFactor::Zero;
-        }
-        else if (desc.blend == Blend::Additive)
-        {
-            pipeline_desc.src_blend_factor_color = RHI::GPUBlendFactor::One;
-            pipeline_desc.dst_blend_factor_color = RHI::GPUBlendFactor::One;
-            pipeline_desc.src_blend_factor_alpha = RHI::GPUBlendFactor::One;
-            pipeline_desc.dst_blend_factor_alpha = RHI::GPUBlendFactor::Zero;
+            pipeline_desc.color_blends[index] = GetColorBlend(desc.blend[index]);
         }
 
         RHI::GPUGraphicsPipeline* raster = vertex != nullptr && (!has_fragment || fragment != nullptr)
