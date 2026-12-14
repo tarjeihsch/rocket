@@ -121,6 +121,17 @@ namespace RHI
         VkSemaphore semaphore = VK_NULL_HANDLE;
     };
 
+    struct VulkanGPUQueryPool final : GPUQueryPool
+    {
+        ~VulkanGPUQueryPool() override;
+
+        void SetDebugName(const char* debug_name) override;
+        void Reset(uint32_t first, uint32_t count) override;
+        bool GetTimestamps(uint32_t first, uint32_t count, uint64_t* timestamps) const override;
+
+        VkQueryPool pool = VK_NULL_HANDLE;
+    };
+
     struct VulkanGPUMemoryPool final : GPUMemoryPool
     {
         ~VulkanGPUMemoryPool() override;
@@ -201,6 +212,7 @@ namespace RHI
         void BuildAccelerationStructure(const GPUAccelerationStructureBuilder* builder, GPUAccelerationStructure* destination, GPUBuffer* scratch) override;
         void BeginLabel(const char* name) override;
         void EndLabel() override;
+        void WriteTimestamp(GPUQueryPool* pool, uint32_t index) override;
 
         VkCommandBuffer command_buffer = VK_NULL_HANDLE;
         VkCommandPool owner_pool = VK_NULL_HANDLE;
@@ -239,6 +251,7 @@ namespace RHI
         GPUCommandList* CreateCommandList(GPUCommandAllocator* allocator) override;
         GPUSemaphore* CreateSemaphore(uint64_t initial_value = 0) override;
         GPUMemoryPool* CreateMemoryPool(const GPUMemoryPoolDesc& desc) override;
+        GPUQueryPool* CreateQueryPool(uint32_t count) override;
         GPUAccelerationStructureBuilder* CreateAccelerationStructureBuilder(GPUAccelerationStructureType type) override;
         GPUAccelerationStructure* CreateAccelerationStructure(GPUAccelerationStructureType type, GPUBuffer* buffer) override;
         void WriteAccelerationStructureInstance(void* destination, const GPUAccelerationStructureInstance& instance) override;

@@ -83,6 +83,15 @@ namespace RHI
         virtual bool Wait(uint64_t value, uint64_t timeout_ns = UINT64_MAX) const = 0;
     };
 
+    struct GPUQueryPool
+    {
+        virtual ~GPUQueryPool() = default;
+
+        virtual void SetDebugName(const char* debug_name) = 0;
+        virtual void Reset(uint32_t first, uint32_t count) = 0;
+        virtual bool GetTimestamps(uint32_t first, uint32_t count, uint64_t* timestamps) const = 0;
+    };
+
     struct GPUMemoryPool
     {
         virtual ~GPUMemoryPool() = default;
@@ -143,6 +152,7 @@ namespace RHI
         virtual void BuildAccelerationStructure(const GPUAccelerationStructureBuilder* builder, GPUAccelerationStructure* destination, GPUBuffer* scratch) = 0;
         virtual void BeginLabel(const char* name) = 0;
         virtual void EndLabel() = 0;
+        virtual void WriteTimestamp(GPUQueryPool* pool, uint32_t index) = 0;
 
         void Barrier(const GPUBufferBarrier& barrier) { Barrier(&barrier, 1, nullptr, 0); }
         void Barrier(const GPUTextureBarrier& barrier) { Barrier(nullptr, 0, &barrier, 1); }
@@ -179,6 +189,7 @@ namespace RHI
         virtual GPUCommandList* CreateCommandList(GPUCommandAllocator* allocator) = 0;
         virtual GPUSemaphore* CreateSemaphore(uint64_t initial_value = 0) = 0;
         virtual GPUMemoryPool* CreateMemoryPool(const GPUMemoryPoolDesc& desc) = 0;
+        virtual GPUQueryPool* CreateQueryPool(uint32_t count) = 0;
 
         virtual GPUAccelerationStructureBuilder* CreateAccelerationStructureBuilder(GPUAccelerationStructureType type) = 0;
         virtual GPUAccelerationStructure* CreateAccelerationStructure(GPUAccelerationStructureType type, GPUBuffer* buffer) = 0;

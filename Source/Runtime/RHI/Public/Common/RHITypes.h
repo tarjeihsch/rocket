@@ -20,6 +20,7 @@ namespace RHI
     struct GPUMemoryPool;
     struct GPUAccelerationStructure;
     struct GPUSemaphore;
+    struct GPUQueryPool;
     struct GPUCommandAllocator;
     struct GPUCommandList;
     struct GPUSwapchain;

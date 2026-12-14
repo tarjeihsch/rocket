@@ -661,6 +661,30 @@ namespace RHI
         return result == VK_SUCCESS;
     }
 
+    VulkanGPUQueryPool::~VulkanGPUQueryPool()
+    {
+        if (pool != VK_NULL_HANDLE)
+        {
+            RHI::vkDestroyQueryPool(g_logical_device, pool, nullptr);
+        }
+    }
+
+    void VulkanGPUQueryPool::SetDebugName(const char* debug_name)
+    {
+        SetDebugNameInternal(VK_OBJECT_TYPE_QUERY_POOL, reinterpret_cast<uint64_t>(pool), debug_name);
+    }
+
+    void VulkanGPUQueryPool::Reset(uint32_t first, uint32_t count)
+    {
+        RHI::vkResetQueryPool(g_logical_device, pool, first, count);
+    }
+
+    bool VulkanGPUQueryPool::GetTimestamps(uint32_t first, uint32_t count, uint64_t* timestamps) const
+    {
+        const VkResult result = RHI::vkGetQueryPoolResults(g_logical_device, pool, first, count, sizeof(uint64_t) * count, timestamps, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+        return result == VK_SUCCESS;
+    }
+
     VulkanGPUMemoryPool::~VulkanGPUMemoryPool()
     {
         if (pool != nullptr)
@@ -1350,6 +1374,11 @@ namespace RHI
         }
 
         RHI::vkCmdEndDebugUtilsLabelEXT(command_buffer);
+    }
+
+    void VulkanGPUCommandList::WriteTimestamp(GPUQueryPool* pool, uint32_t index)
+    {
+        RHI::vkCmdWriteTimestamp2(command_buffer, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, static_cast<VulkanGPUQueryPool*>(pool)->pool, index);
     }
 
     void VulkanGPUQueue::SetDebugName(const char* debug_name)
@@ -2339,6 +2368,22 @@ namespace RHI
 
         memory_pool->dedicated = desc.dedicated;
         return memory_pool;
+    }
+
+    GPUQueryPool* VulkanRHI::CreateQueryPool(uint32_t count)
+    {
+        VulkanGPUQueryPool* query_pool = new VulkanGPUQueryPool();
+
+        VkQueryPoolCreateInfo create_info = {};
+        create_info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+        create_info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        create_info.queryCount = count;
+
+        VkResult result = RHI::vkCreateQueryPool(g_logical_device, &create_info, nullptr, &query_pool->pool);
+        ensure(result == VK_SUCCESS);
+
+        RHI::vkResetQueryPool(g_logical_device, query_pool->pool, 0, count);
+        return query_pool;
     }
 
     uint64_t VulkanRHI::GetMemoryPoolUsage(const GPUMemoryPool* pool) const

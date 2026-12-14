@@ -126,6 +126,11 @@ namespace RHI
     extern PFN_vkSetDebugUtilsObjectNameEXT vkSetDebugUtilsObjectNameEXT;
     extern PFN_vkCmdBeginDebugUtilsLabelEXT vkCmdBeginDebugUtilsLabelEXT;
     extern PFN_vkCmdEndDebugUtilsLabelEXT vkCmdEndDebugUtilsLabelEXT;
+    extern PFN_vkCreateQueryPool vkCreateQueryPool;
+    extern PFN_vkDestroyQueryPool vkDestroyQueryPool;
+    extern PFN_vkResetQueryPool vkResetQueryPool;
+    extern PFN_vkGetQueryPoolResults vkGetQueryPoolResults;
+    extern PFN_vkCmdWriteTimestamp2 vkCmdWriteTimestamp2;
 
     void LoadVulkanLibrary();
     void UnloadVulkanLibrary();

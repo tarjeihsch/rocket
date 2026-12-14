@@ -136,6 +136,11 @@ namespace RHI
     PFN_vkSetDebugUtilsObjectNameEXT vkSetDebugUtilsObjectNameEXT = nullptr;
     PFN_vkCmdBeginDebugUtilsLabelEXT vkCmdBeginDebugUtilsLabelEXT = nullptr;
     PFN_vkCmdEndDebugUtilsLabelEXT vkCmdEndDebugUtilsLabelEXT = nullptr;
+    PFN_vkCreateQueryPool vkCreateQueryPool = nullptr;
+    PFN_vkDestroyQueryPool vkDestroyQueryPool = nullptr;
+    PFN_vkResetQueryPool vkResetQueryPool = nullptr;
+    PFN_vkGetQueryPoolResults vkGetQueryPoolResults = nullptr;
+    PFN_vkCmdWriteTimestamp2 vkCmdWriteTimestamp2 = nullptr;
 
 #define LOAD_GLOBAL(fn) \
     fn = reinterpret_cast<PFN_##fn>(vkGetInstanceProcAddr(nullptr, #fn))
@@ -301,6 +306,11 @@ namespace RHI
         LOAD_DEVICE(device, vkSetDebugUtilsObjectNameEXT);
         LOAD_DEVICE(device, vkCmdBeginDebugUtilsLabelEXT);
         LOAD_DEVICE(device, vkCmdEndDebugUtilsLabelEXT);
+        LOAD_DEVICE(device, vkCreateQueryPool);
+        LOAD_DEVICE(device, vkDestroyQueryPool);
+        LOAD_DEVICE(device, vkResetQueryPool);
+        LOAD_DEVICE(device, vkGetQueryPoolResults);
+        LOAD_DEVICE(device, vkCmdWriteTimestamp2);
     }
 }
 
