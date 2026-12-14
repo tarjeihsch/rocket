@@ -564,6 +564,102 @@ static void TestCreateFromDecoded()
     ECS::RemoveActor(actor);
 }
 
+namespace
+{
+    // A component between guard bytes, which reading it must never change.
+    struct GuardedBody
+    {
+        static constexpr u8 Guard = 0xCD;
+
+        std::array<u8, 64> before;
+        Body body;
+        std::array<u8, 64> after;
+
+        explicit GuardedBody(const Body& value)
+            : body(value)
+        {
+            before.fill(Guard);
+            after.fill(Guard);
+        }
+
+        bool AreGuardsIntact() const
+        {
+            return std::all_of(before.begin(), before.end(), [](u8 byte) { return byte == Guard; })
+                && std::all_of(after.begin(), after.end(), [](u8 byte) { return byte == Guard; });
+        }
+    };
+
+    // What any read leaves in a body: every value is one the encodings can produce.
+    void AssertReadable(const Body& body)
+    {
+        assert(std::abs(body.position.x) <= 100.0f && std::abs(body.position.y) <= 100.0f && std::abs(body.position.z) <= 100.0f);
+        assert(std::isfinite(body.rotation.Magnitude()));
+        assert(body.speed >= 0.0f && body.speed <= 50.0f);
+        assert(static_cast<u8>(body.mode) <= 2);
+        assert(body.target == InvalidActorID || body.target < 100);
+        assert(body.leader == InvalidActorID || body.leader < 100);
+
+        for (float wheel : body.wheels)
+        {
+            assert(wheel >= -1.0f && wheel <= 1.0f);
+        }
+    }
+}
+
+// Every cut of a written body, and random payloads, read into a body between guards.
+static void TestMalformedPayloads()
+{
+    const ComponentNetCodec& codec = GetCodec();
+    std::mt19937 random(59);
+
+    for (u32 iteration = 0; iteration < 200; ++iteration)
+    {
+        const u32 fields = (random() & BodyFields::All) | BodyFields::Leader;
+        Body source = RandomBody(random);
+        source.leader = random() % 100;
+
+        std::vector<u8> bytes;
+        ArchiveWriter writer(bytes);
+        codec.write(writer, &source, fields, TestMap);
+        writer.Finish();
+
+        for (size_t length = 0; length < bytes.size(); ++length)
+        {
+            GuardedBody guarded(RoundTrip(RandomBody(random)));
+            ArchiveReader reader(std::span<const u8>(bytes).first(length));
+            codec.read(reader, &guarded.body, fields, TestMap);
+
+            assert(reader.IsError());
+            assert(guarded.AreGuardsIntact());
+            AssertReadable(guarded.body);
+        }
+    }
+
+    u32 failed = 0;
+
+    for (u32 iteration = 0; iteration < 100000; ++iteration)
+    {
+        std::vector<u8> bytes(random() % 200);
+        for (u8& byte : bytes)
+        {
+            byte = static_cast<u8>(random() % 3 == 0 ? random() : random() % 4);
+        }
+
+        const Body before = RoundTrip(RandomBody(random));
+        GuardedBody guarded(before);
+        ArchiveReader reader(bytes);
+        codec.read(reader, &guarded.body, random() & BodyFields::All, TestMap);
+
+        assert(guarded.AreGuardsIntact());
+        assert(guarded.body.local == before.local);
+        AssertReadable(guarded.body);
+        failed += reader.IsError() ? 1 : 0;
+    }
+
+    assert(failed > 0 && failed < 100000);
+    std::printf("Codec fuzz: %u of 100000 payloads failed\n", failed);
+}
+
 int main()
 {
     TestRoundTrip();
@@ -576,6 +672,7 @@ int main()
     TestReplicatedComponents();
     TestSchemaHash();
     TestCreateFromDecoded();
+    TestMalformedPayloads();
 
     std::printf("All ECS net tests passed\n");
     return 0;

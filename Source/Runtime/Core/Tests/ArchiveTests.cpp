@@ -9,12 +9,22 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <random>
 #include <span>
 #include <string>
 #include <vector>
 
 #include "Archive.h"
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 namespace
 {
@@ -1570,6 +1580,490 @@ static void TestSame()
     assert(!CheckSame(Reading{ 0.5f, 2 }, Reading{ 0.6f, 2 }, Encoding::Default{}));
 }
 
+namespace
+{
+    // Memory whose last byte is followed by a page that cannot be read, so a read past the end
+    // of a buffer placed against it crashes the test instead of going unseen.
+    class FencedMemory
+    {
+    public:
+        FencedMemory()
+        {
+#if defined(_WIN32)
+            SYSTEM_INFO info;
+            GetSystemInfo(&info);
+            page = info.dwPageSize;
+            base = static_cast<u8*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+            DWORD previous = 0;
+            assert(base != nullptr && VirtualProtect(base + page, page, PAGE_NOACCESS, &previous));
+#else
+            page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+            base = static_cast<u8*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+            assert(base != MAP_FAILED && mprotect(base + page, page, PROT_NONE) == 0);
+#endif
+        }
+
+        ~FencedMemory()
+        {
+#if defined(_WIN32)
+            VirtualFree(base, 0, MEM_RELEASE);
+#else
+            munmap(base, page * 2);
+#endif
+        }
+
+        FencedMemory(const FencedMemory&) = delete;
+        FencedMemory& operator=(const FencedMemory&) = delete;
+
+        // The last bytes of the readable page.
+        std::span<u8> Get(size_t size)
+        {
+            assert(size <= page);
+            return { base + page - size, size };
+        }
+
+    private:
+        u8* base = nullptr;
+        size_t page = 0;
+    };
+
+    // Bytes that are random, or runs of zeros and ones, which reach further into the decoders.
+    void FillFuzz(std::span<u8> bytes, std::mt19937& random)
+    {
+        const u32 style = random() % 4;
+
+        for (u8& byte : bytes)
+        {
+            switch (style)
+            {
+            case 0: byte = static_cast<u8>(random()); break;
+            case 1: byte = random() % 4 == 0 ? static_cast<u8>(random()) : 0; break;
+            case 2: byte = random() % 4 == 0 ? static_cast<u8>(random()) : 0xFF; break;
+            default: byte = static_cast<u8>(random() % 3 == 0 ? random() : random() % 4); break;
+            }
+        }
+    }
+
+    template<typename T, typename E = Encoding::Default>
+    T FuzzRead(ArchiveReader& reader, T value, const E& encoding = {})
+    {
+        reader.Serialize(value, encoding);
+        return value;
+    }
+
+    bool IsZero(const Vector3& vector)
+    {
+        return vector.x == 0.0f && vector.y == 0.0f && vector.z == 0.0f;
+    }
+
+    bool IsUnit(const Quaternion& quaternion)
+    {
+        return std::isfinite(quaternion.Magnitude()) && std::abs(quaternion.Magnitude() - 1.0f) < 1e-5f;
+    }
+
+    // One read of the fuzzer. When the reader was in error before it, whatever it reads is zero,
+    // empty, or for a rotation the identity.
+    void FuzzOneRead(ArchiveReader& reader, std::mt19937& random)
+    {
+        const bool was_error = reader.IsError();
+
+        switch (random() % 26)
+        {
+        case 0:
+        {
+            const u32 value = reader.ReadBits(random() % 32 + 1);
+            assert(!was_error || value == 0);
+            break;
+        }
+        case 1:
+        {
+            const u64 value = reader.ReadBits64(random() % 64 + 1);
+            assert(!was_error || value == 0);
+            break;
+        }
+        case 2:
+        {
+            const bool value = reader.ReadBool();
+            assert(!was_error || !value);
+            break;
+        }
+        case 3:
+        {
+            std::array<u8, 16> bytes;
+            bytes.fill(0x5A);
+            const size_t count = random() % 17;
+            reader.ReadBytes({ bytes.data(), count });
+            assert(!reader.IsError() || std::all_of(bytes.begin(), bytes.begin() + count, [](u8 byte) { return byte == 0; }));
+            assert(std::all_of(bytes.begin() + count, bytes.end(), [](u8 byte) { return byte == 0x5A; }));
+            break;
+        }
+        case 4:
+            reader.Align();
+            break;
+        case 5:
+            assert(FuzzRead<u8>(reader, 7) == 0 || !was_error);
+            break;
+        case 6:
+            assert(FuzzRead<i32>(reader, 7) == 0 || !was_error);
+            break;
+        case 7:
+            assert(FuzzRead<u64>(reader, 7) == 0 || !was_error);
+            break;
+        case 8:
+        {
+            const float value = FuzzRead<float>(reader, 7.0f);
+            assert(std::isfinite(value) && (!was_error || value == 0.0f));
+            break;
+        }
+        case 9:
+        {
+            const double value = FuzzRead<double>(reader, 7.0);
+            assert(std::isfinite(value) && (!was_error || value == 0.0));
+            break;
+        }
+        case 10:
+            assert(FuzzRead<u32>(reader, 7, Encoding::VarUInt{}) == 0 || !was_error);
+            break;
+        case 11:
+            assert(FuzzRead<u64>(reader, 7, Encoding::VarUInt{}) == 0 || !was_error);
+            break;
+        case 12:
+        {
+            const u32 bits = random() % 16 + 1;
+            const u16 value = FuzzRead<u16>(reader, 7, Encoding::Bits{ bits });
+            assert(value <= ArchiveLowBits(bits) && (!was_error || value == 0));
+            break;
+        }
+        case 13:
+        {
+            const i32 value = FuzzRead<i32>(reader, 7, Encoding::Range{ -1000, 1000 });
+            assert(value >= -1000 && value <= 1000 && (!was_error || value == 0));
+            break;
+        }
+        case 14:
+        {
+            const Gear value = FuzzRead<Gear>(reader, Gear::Second, Encoding::Range{ 0, 4 });
+            assert(static_cast<u8>(value) <= 4 && (!was_error || value == Gear::Reverse));
+            break;
+        }
+        case 15:
+        {
+            const float value = FuzzRead<float>(reader, 7.0f, Encoding::Quantize{ -2048.0f, 2048.0f, 0.001f });
+            assert(value >= -2048.0f && value <= 2048.0f && (!was_error || value == 0.0f));
+            break;
+        }
+        case 16:
+        {
+            const Vector3 value = FuzzRead<Vector3>(reader, Vector3(7.0f, 7.0f, 7.0f), Encoding::Quantize{ -128.0f, 128.0f, 0.01f });
+            assert(std::abs(value.x) <= 128.0f && std::abs(value.y) <= 128.0f && std::abs(value.z) <= 128.0f);
+            assert(!was_error || IsZero(value));
+            break;
+        }
+        case 17:
+        {
+            const Quaternion value = FuzzRead<Quaternion>(reader, Quaternion(0.0f, 0.0f, 0.0f, 0.0f), Encoding::UnitQuat{ random() % 15 + 2 });
+            assert(IsUnit(value));
+            assert(!was_error || (value.w == 1.0f && value.wi == 0.0f && value.wj == 0.0f && value.wk == 0.0f));
+            break;
+        }
+        case 18:
+        {
+            const Quaternion value = FuzzRead<Quaternion>(reader, Quaternion());
+            assert(std::isfinite(value.w) && std::isfinite(value.wi) && std::isfinite(value.wj) && std::isfinite(value.wk));
+            assert(!was_error || (value.w == 0.0f && value.wi == 0.0f && value.wj == 0.0f && value.wk == 0.0f));
+            break;
+        }
+        case 19:
+        {
+            std::string text = "junk";
+            reader >> Bounded(text, 64);
+            assert(text.size() <= 64 && (!was_error || text.empty()));
+            break;
+        }
+        case 20:
+        {
+            const size_t remaining = reader.GetBitsRemaining() / 8;
+            const std::string text = FuzzRead<std::string>(reader, "junk");
+            assert(text.size() <= remaining && (!was_error || text.empty()));
+            break;
+        }
+        case 21:
+        {
+            std::vector<u16> values = { 7 };
+            reader >> Bounded(values, 32);
+            assert(values.size() <= 32 && (!was_error || values.empty()));
+            break;
+        }
+        case 22:
+        {
+            const u64 remaining = reader.GetBitsRemaining();
+            const std::vector<u32> values = FuzzRead<std::vector<u32>>(reader, { 7 }, Encoding::VarUInt{});
+            assert(values.size() <= remaining && (!was_error || values.empty()));
+            break;
+        }
+        case 23:
+        {
+            const Reading value = FuzzRead<Reading>(reader, Reading{ 0.5f, 3 });
+            assert(value.level >= 0.0f && value.level <= 1.0f && value.channel < 8);
+            assert(!was_error || (value.level == 0.0f && value.channel == 0));
+            break;
+        }
+        case 24:
+        {
+            const Sample value = FuzzRead<Sample>(reader, Sample{ 7, 7.0f }, Encoding::Raw{});
+            assert(!was_error || (value.a == 0 && std::bit_cast<u32>(value.b) == 0));
+            break;
+        }
+        default:
+            assert(!FuzzRead<bool>(reader, true) || !was_error);
+            break;
+        }
+    }
+}
+
+// Random buffers against the end of readable memory, each read with a random sequence of reads
+// and encodings, past the point the reader fails.
+static void TestReaderFuzz()
+{
+    FencedMemory memory;
+    std::mt19937 random(61);
+
+    u32 failed = 0;
+
+    for (u32 iteration = 0; iteration < 100000; ++iteration)
+    {
+        const std::span<u8> bytes = memory.Get(random() % 1501);
+        FillFuzz(bytes, random);
+
+        ArchiveReader reader(bytes);
+        const u32 reads = random() % 64 + 1;
+
+        for (u32 read = 0; read < reads; ++read)
+        {
+            FuzzOneRead(reader, random);
+            assert(reader.GetBitsRead() <= bytes.size() * 8);
+        }
+
+        failed += reader.IsError() ? 1 : 0;
+    }
+
+    // Most buffers have to fail somewhere, or the fuzzer reaches nothing.
+    assert(failed > 50000 && failed < 100000);
+    std::printf("Reader fuzz: %u of 100000 buffers failed\n", failed);
+}
+
+namespace
+{
+    // A write the writer fuzz makes, and what reading it gives back.
+    struct FuzzWrite
+    {
+        u32 kind = 0;
+        u64 value = 0;
+        u32 bits = 0;
+        float number = 0.0f;
+        Quaternion rotation;
+        std::vector<u8> bytes;
+        std::string text;
+        std::vector<u16> values;
+    };
+
+    constexpr Encoding::Quantize FuzzPosition{ -2048.0f, 2048.0f, 0.001f };
+
+    FuzzWrite MakeFuzzWrite(std::mt19937& random)
+    {
+        FuzzWrite write;
+        write.kind = random() % 12;
+
+        const u64 wide = static_cast<u64>(random()) << 32 | random();
+
+        switch (write.kind)
+        {
+        case 0:
+            write.bits = random() % 32 + 1;
+            write.value = wide & ArchiveLowBits(write.bits);
+            break;
+        case 1:
+            write.bits = random() % 64 + 1;
+            write.value = wide & ArchiveLowBits(write.bits);
+            break;
+        case 2:
+            write.value = random() % 2;
+            break;
+        case 3:
+            write.bytes.resize(random() % 25);
+            FillFuzz(write.bytes, random);
+            break;
+        case 5:
+            write.value = wide >> (random() % 64);
+            break;
+        case 6:
+            write.value = static_cast<u64>(static_cast<i64>(random() % 2001) - 1000);
+            break;
+        case 7:
+            write.number = Decode<float>(Encode(std::uniform_real_distribution<float>(-2048.0f, 2048.0f)(random), FuzzPosition), FuzzPosition);
+            break;
+        case 8:
+            write.rotation = RandomRotation(random);
+            break;
+        case 9:
+            write.text.resize(random() % 41);
+            for (char& character : write.text)
+            {
+                character = static_cast<char>('a' + random() % 26);
+            }
+            break;
+        case 10:
+            write.values.resize(random() % 33);
+            for (u16& value : write.values)
+            {
+                value = static_cast<u16>(random());
+            }
+            break;
+        case 11:
+            write.number = std::uniform_real_distribution<float>(-1e6f, 1e6f)(random);
+            break;
+        default:
+            break;
+        }
+
+        return write;
+    }
+
+    void WriteFuzz(ArchiveWriter& writer, const FuzzWrite& write)
+    {
+        switch (write.kind)
+        {
+        case 0: writer.WriteBits(static_cast<u32>(write.value), write.bits); break;
+        case 1: writer.WriteBits64(write.value, write.bits); break;
+        case 2: writer.WriteBool(write.value != 0); break;
+        case 3: writer.WriteBytes(write.bytes); break;
+        case 4: writer.Align(); break;
+        case 5: writer.Serialize(write.value, Encoding::VarUInt{}); break;
+        case 6: writer.Serialize(static_cast<i32>(static_cast<i64>(write.value)), Encoding::Range{ -1000, 1000 }); break;
+        case 7: writer.Serialize(write.number, FuzzPosition); break;
+        case 8: writer.Serialize(write.rotation, Encoding::UnitQuat{}); break;
+        case 9: writer << Bounded(write.text, 64); break;
+        case 10: writer << Bounded(write.values, 32); break;
+        default: writer.Serialize(write.number); break;
+        }
+    }
+
+    void CheckFuzz(ArchiveReader& reader, const FuzzWrite& write)
+    {
+        switch (write.kind)
+        {
+        case 0: assert(reader.ReadBits(write.bits) == write.value); break;
+        case 1: assert(reader.ReadBits64(write.bits) == write.value); break;
+        case 2: assert(reader.ReadBool() == (write.value != 0)); break;
+        case 3:
+        {
+            std::vector<u8> bytes(write.bytes.size());
+            reader.ReadBytes(bytes);
+            assert(bytes == write.bytes);
+            break;
+        }
+        case 4: reader.Align(); break;
+        case 5: assert(FuzzRead<u64>(reader, 0, Encoding::VarUInt{}) == write.value); break;
+        case 6: assert(FuzzRead<i32>(reader, 0, Encoding::Range{ -1000, 1000 }) == static_cast<i32>(static_cast<i64>(write.value))); break;
+        case 7: assert(FuzzRead<float>(reader, 0.0f, FuzzPosition) == write.number); break;
+        case 8:
+        {
+            const Quaternion read = FuzzRead<Quaternion>(reader, Quaternion(), Encoding::UnitQuat{});
+            const Quaternion expected = Decode<Quaternion>(Encode(write.rotation, Encoding::UnitQuat{}), Encoding::UnitQuat{});
+            assert(read.w == expected.w && read.wi == expected.wi && read.wj == expected.wj && read.wk == expected.wk);
+            break;
+        }
+        case 9:
+        {
+            std::string text;
+            reader >> Bounded(text, 64);
+            assert(text == write.text);
+            break;
+        }
+        case 10:
+        {
+            std::vector<u16> values;
+            reader >> Bounded(values, 32);
+            assert(values == write.values);
+            break;
+        }
+        default: assert(FuzzRead<float>(reader, 0.0f) == write.number); break;
+        }
+
+        assert(!reader.IsError());
+    }
+}
+
+// Random writes into buffers too small for all of them. A write that fails is taken back to the
+// mark before it, as a packet writer does, and some that fit are taken back too. What is kept
+// reads back exactly, and nothing is written outside the buffer.
+static void TestWriterFuzz()
+{
+    std::mt19937 random(67);
+
+    for (u32 iteration = 0; iteration < 20000; ++iteration)
+    {
+        const bool growing = random() % 2 == 0;
+
+        GuardedBuffer buffer(random() % 300, 0xEE);
+        std::vector<u8> storage(random() % 8, 0xAB);
+        const std::vector<u8> prefix = storage;
+
+        std::vector<FuzzWrite> kept;
+        std::span<const u8> written;
+
+        {
+            std::unique_ptr<ArchiveWriter> writer = growing ? std::make_unique<ArchiveWriter>(storage) : std::make_unique<ArchiveWriter>(buffer.Span());
+            const u32 writes = random() % 64 + 1;
+
+            for (u32 index = 0; index < writes; ++index)
+            {
+                const FuzzWrite write = MakeFuzzWrite(random);
+                const ArchiveWriter::Mark mark = writer->GetMark();
+
+                WriteFuzz(*writer, write);
+
+                if (writer->IsError() || random() % 16 == 0)
+                {
+                    writer->Rewind(mark);
+                    assert(!writer->IsError() && writer->GetBitsWritten() == mark.bits);
+                }
+                else
+                {
+                    kept.push_back(write);
+                }
+
+                assert(buffer.AreGuardsIntact());
+            }
+
+            written = writer->Finish();
+            assert(buffer.AreGuardsIntact());
+
+            if (growing)
+            {
+                assert(std::equal(prefix.begin(), prefix.end(), storage.begin()));
+                written = std::span<const u8>(storage).subspan(prefix.size());
+            }
+            else
+            {
+                std::vector<u8> copy(written.begin(), written.end());
+                written = {};
+                storage = std::move(copy);
+                written = storage;
+            }
+        }
+
+        ArchiveReader reader(written);
+
+        for (const FuzzWrite& write : kept)
+        {
+            CheckFuzz(reader, write);
+        }
+
+        assert(reader.GetBitsRemaining() < 8);
+    }
+}
+
 int main()
 {
     TestRoundTrip();
@@ -1593,6 +2087,8 @@ int main()
     TestQuantize();
     TestUnitQuat();
     TestSame();
+    TestReaderFuzz();
+    TestWriterFuzz();
 
     std::printf("All archive tests passed\n");
     return 0;
