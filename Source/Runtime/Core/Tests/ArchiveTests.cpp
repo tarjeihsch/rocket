@@ -2,8 +2,10 @@
 #undef NDEBUG
 
 #include <algorithm>
+#include <array>
 #include <assert.h>
 #include <bit>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -1106,6 +1108,468 @@ static void TestFiles()
     assert(huge_mounts.IsError() && never_mounts.capacity() == 0);
 }
 
+namespace
+{
+    enum class Gear : u8
+    {
+        Reverse,
+        Neutral,
+        First,
+        Second,
+        Third,
+    };
+
+    enum class Offset : i16
+    {
+        Low = -300,
+        High = 300,
+    };
+
+    struct Sample
+    {
+        u32 a;
+        float b;
+
+        bool operator==(const Sample&) const = default;
+    };
+
+    // Compared by writing it, as it has a MaxBits and no Same.
+    struct Reading
+    {
+        float level = 0.0f;
+        u8 channel = 0;
+
+        static constexpr u32 MaxBits = 10 + 3;
+
+        static void Serialize(auto& archive, auto& reading)
+        {
+            archive.Serialize(reading.level, Encoding::Quantize{ 0.0f, 1.0f, 0.001f });
+            archive.Serialize(reading.channel, Encoding::Bits{ 3 });
+        }
+    };
+
+    template<typename T, typename E>
+    std::vector<u8> Encode(const T& value, const E& encoding)
+    {
+        std::vector<u8> bytes;
+        ArchiveWriter writer(bytes);
+        writer.Serialize(value, encoding);
+        writer.Finish();
+        assert(!writer.IsError());
+        return bytes;
+    }
+
+    template<typename T, typename E>
+    T Decode(std::span<const u8> bytes, const E& encoding)
+    {
+        ArchiveReader reader(bytes);
+        T value{};
+        reader.Serialize(value, encoding);
+        assert(!reader.IsError());
+        return value;
+    }
+
+    // SerializesSame must say exactly whether the two values write the same bits.
+    template<typename T, typename E>
+    bool CheckSame(const T& a, const T& b, const E& encoding)
+    {
+        const bool same = SerializesSame(a, b, encoding);
+        assert(same == (Encode(a, encoding) == Encode(b, encoding)));
+        return same;
+    }
+
+    // Reads bits the writer was given directly, as a packet from someone else would hold them.
+    template<typename T, typename E>
+    bool ReadsAsError(u64 bits, u32 count, const E& encoding)
+    {
+        std::vector<u8> bytes;
+        ArchiveWriter writer(bytes);
+        writer.WriteBits64(bits, count);
+        writer.Finish();
+
+        ArchiveReader reader(bytes);
+        T value{};
+        reader.Serialize(value, encoding);
+        return reader.IsError() && value == T{};
+    }
+
+    float RandomIn(std::mt19937& random, float min, float max)
+    {
+        return std::uniform_real_distribution<float>(min, max)(random);
+    }
+
+    Quaternion RandomRotation(std::mt19937& random)
+    {
+        std::normal_distribution<float> normal;
+        return Quaternion(normal(random), normal(random), normal(random), normal(random)).Normalize();
+    }
+
+    // The angle between two rotations, which ignores the sign of either. atan2 keeps it precise
+    // for small angles, where acos of the dot product does not.
+    double AngleBetween(const Quaternion& a, const Quaternion& b)
+    {
+        double dot = 0.0;
+        for (u32 index = 0; index < 4; ++index)
+        {
+            dot += static_cast<double>(a.Data[index]) * b.Data[index];
+        }
+
+        const double sign = dot < 0.0 ? -1.0 : 1.0;
+        double difference = 0.0;
+        double sum = 0.0;
+
+        for (u32 index = 0; index < 4; ++index)
+        {
+            const double minus = a.Data[index] - sign * b.Data[index];
+            const double plus = a.Data[index] + sign * b.Data[index];
+            difference += minus * minus;
+            sum += plus * plus;
+        }
+
+        return 4.0 * std::atan2(std::sqrt(difference), std::sqrt(sum));
+    }
+}
+
+static void TestBitsEncoding()
+{
+    static_assert(GetMaxBits<u8>(Encoding::Bits{ 3 }) == 3);
+    static_assert(GetMaxBits<Gear>(Encoding::Bits{ 3 }) == 3);
+
+    std::mt19937 random(31);
+
+    for (u32 iteration = 0; iteration < 1000000; ++iteration)
+    {
+        const u32 bits = random() % 64 + 1;
+        const u64 value = (static_cast<u64>(random()) << 32 | random()) & ArchiveLowBits(bits);
+
+        const std::vector<u8> bytes = Encode(value, Encoding::Bits{ bits });
+        assert(bytes.size() == (bits + 7) / 8);
+        assert(Decode<u64>(bytes, Encoding::Bits{ bits }) == value);
+    }
+
+    for (Gear gear : { Gear::Reverse, Gear::Neutral, Gear::Third })
+    {
+        assert(Decode<Gear>(Encode(gear, Encoding::Bits{ 3 }), Encoding::Bits{ 3 }) == gear);
+    }
+
+    // Wider than the type is malformed.
+    assert(ReadsAsError<u8>(1, 9, Encoding::Bits{ 9 }));
+
+    assert(CheckSame(u16{ 5 }, u16{ 5 }, Encoding::Bits{ 4 }));
+    assert(!CheckSame(u16{ 5 }, u16{ 6 }, Encoding::Bits{ 4 }));
+}
+
+static void TestRange()
+{
+    static_assert(GetMaxBits<u8>(Encoding::Range{ 0, 7 }) == 3);
+    static_assert(GetMaxBits<i32>(Encoding::Range{ -5, 5 }) == 4);
+    static_assert(GetMaxBits<u32>(Encoding::Range{ 9, 9 }) == 0);
+    static_assert(GetMaxBits<i64>(Encoding::Range{ std::numeric_limits<i64>::min(), std::numeric_limits<i64>::max() }) == 64);
+
+    // Both ends.
+    {
+        const Encoding::Range range{ -5, 5 };
+        assert(Decode<i32>(Encode(-5, range), range) == -5);
+        assert(Decode<i32>(Encode(5, range), range) == 5);
+
+        const Encoding::Range full{ std::numeric_limits<i64>::min(), std::numeric_limits<i64>::max() };
+        assert(Decode<i64>(Encode(std::numeric_limits<i64>::min(), full), full) == std::numeric_limits<i64>::min());
+        assert(Decode<i64>(Encode(std::numeric_limits<i64>::max(), full), full) == std::numeric_limits<i64>::max());
+
+        const Encoding::Range bytes{ -128, 127 };
+        assert(Decode<i8>(Encode(i8{ -128 }, bytes), bytes) == -128);
+        assert(Encode(i8{ 127 }, bytes).size() == 1);
+    }
+
+    // One value writes nothing.
+    {
+        const Encoding::Range single{ 9, 9 };
+        assert(Encode(9u, single).empty());
+
+        ArchiveReader reader(std::span<const u8>{});
+        u32 value = 0;
+        reader.Serialize(value, single);
+        assert(!reader.IsError() && value == 9);
+    }
+
+    // Enums, by their underlying values.
+    {
+        const Encoding::Range gears{ 0, 4 };
+        assert(Decode<Gear>(Encode(Gear::Third, gears), gears) == Gear::Third);
+
+        const Encoding::Range offsets{ -300, 300 };
+        assert(GetMaxBits<Offset>(offsets) == 10);
+        assert(Decode<Offset>(Encode(Offset::Low, offsets), offsets) == Offset::Low);
+        assert(Decode<Offset>(Encode(Offset::High, offsets), offsets) == Offset::High);
+    }
+
+    std::mt19937 random(37);
+
+    for (u32 iteration = 0; iteration < 1000000; ++iteration)
+    {
+        const i64 min = static_cast<i32>(random());
+        const i64 max = min + random() % 100000;
+        const i64 value = min + static_cast<i64>(random() % (max - min + 1));
+        const Encoding::Range range{ min, max };
+
+        const std::vector<u8> bytes = Encode(value, range);
+        assert(bytes.size() == (GetMaxBits<i64>(range) + 7) / 8);
+        assert(Decode<i64>(bytes, range) == value);
+    }
+
+    // A distance past max, or a value the type cannot hold, is malformed.
+    assert(ReadsAsError<u32>(6, 3, Encoding::Range{ 0, 5 }));
+    assert(ReadsAsError<i32>(7, 3, Encoding::Range{ -2, 3 }));
+    assert(!ReadsAsError<u32>(5, 3, Encoding::Range{ 0, 5 }));
+    assert(ReadsAsError<u8>(300, 10, Encoding::Range{ 0, 1000 }));
+    assert(ReadsAsError<Gear>(5, 3, Encoding::Range{ 0, 5 }) == false);
+    assert(ReadsAsError<Gear>(1, 9, Encoding::Range{ 0, 256 }) == false);
+    assert(ReadsAsError<Gear>(256, 9, Encoding::Range{ 0, 256 }));
+
+    assert(CheckSame(3, 3, Encoding::Range{ 0, 7 }));
+    assert(!CheckSame(3, 4, Encoding::Range{ 0, 7 }));
+}
+
+static void TestQuantize()
+{
+    // The steps and widths are pinned, so a compiler that computes them differently fails here.
+    static_assert(ArchiveQuantizeSteps({ -2048.0f, 2048.0f, 0.001f }) == 4096000);
+    static_assert(ArchiveQuantizeSteps({ -128.0f, 128.0f, 0.01f }) == 25601);
+    static_assert(ArchiveQuantizeSteps({ -32.0f, 32.0f, 0.01f }) == 6401);
+    static_assert(ArchiveQuantizeSteps({ 0.0f, 1.0f, 1.0f / 255.0f }) == 255);
+    static_assert(ArchiveQuantizeSteps({ -1.0f, 1.0f, 1.0f / 127.0f }) == 255);
+    static_assert(ArchiveQuantizeSteps({ 0.0f, 1.0f, 0.5f }) == 2);
+    static_assert(ArchiveQuantizeSteps({ 1.0f, 1.0f, 0.5f }) == 0);
+    static_assert(ArchiveQuantizeSteps({ 0.0f, 1.0f, 0.0f }) == 0);
+    static_assert(ArchiveQuantizeSteps({ 0.0f, 1.0f, 1e-10f }) == 0);
+
+    static_assert(GetMaxBits<float>(Encoding::Quantize{ -2048.0f, 2048.0f, 0.001f }) == 22);
+    static_assert(GetMaxBits<Vector3>(Encoding::Quantize{ -2048.0f, 2048.0f, 0.001f }) == 66);
+    static_assert(GetMaxBits<Vector3>(Encoding::Quantize{ -128.0f, 128.0f, 0.01f }) == 45);
+    static_assert(GetMaxBits<Vector3>(Encoding::Quantize{ -32.0f, 32.0f, 0.01f }) == 39);
+
+    const Encoding::Quantize encodings[] = {
+        { -2048.0f, 2048.0f, 0.001f },
+        { -128.0f, 128.0f, 0.01f },
+        { -32.0f, 32.0f, 0.01f },
+        { 0.0f, 1.0f, 1.0f / 255.0f },
+        { -1.0f, 1.0f, 1.0f / 127.0f },
+        { 0.0f, 100.0f, 0.01f },
+        { 0.0f, 1.0f, 0.5f },
+    };
+
+    std::mt19937 random(41);
+
+    for (const Encoding::Quantize& quantize : encodings)
+    {
+        const u32 bits = GetMaxBits<float>(quantize);
+        const double magnitude = std::max(std::abs(quantize.min), std::abs(quantize.max));
+        const double bound = quantize.precision / 2.0 + magnitude * std::numeric_limits<float>::epsilon();
+
+        // min and max read back exactly.
+        assert(Decode<float>(Encode(quantize.min, quantize), quantize) == quantize.min);
+        assert(Decode<float>(Encode(quantize.max, quantize), quantize) == quantize.max);
+
+        double worst = 0.0;
+
+        for (u32 iteration = 0; iteration < 1000000; ++iteration)
+        {
+            const float value = RandomIn(random, quantize.min, quantize.max);
+
+            std::array<u8, 8> buffer = {};
+            ArchiveWriter writer{ std::span<u8>(buffer) };
+            writer.Serialize(value, quantize);
+            assert(writer.GetBitsWritten() == bits);
+
+            ArchiveReader reader(writer.Finish());
+            float read = 0.0f;
+            reader.Serialize(read, quantize);
+            assert(!reader.IsError());
+
+            const double error = std::abs(static_cast<double>(read) - value);
+            assert(error <= bound);
+            worst = std::max(worst, error);
+        }
+
+        std::printf("Quantize [%g, %g] by %g: %u bits, worst error %g\n", quantize.min, quantize.max, quantize.precision, bits, worst);
+
+        // An index past the last step is malformed.
+        const u64 steps = ArchiveQuantizeSteps(quantize);
+        if (steps + 1 <= ArchiveLowBits(bits))
+        {
+            assert(ReadsAsError<float>(steps + 1, bits, quantize));
+        }
+        assert(!ReadsAsError<float>(steps, bits, quantize));
+    }
+
+    // Vectors take it for each component.
+    {
+        const Encoding::Quantize position{ -2048.0f, 2048.0f, 0.001f };
+        const Vector3 value(12.3456f, -2047.9991f, 0.0004f);
+        const std::vector<u8> bytes = Encode(value, position);
+        assert(bytes.size() == 9);
+
+        const Vector3 read = Decode<Vector3>(bytes, position);
+        for (u32 axis = 0; axis < 3; ++axis)
+        {
+            assert(std::abs(read.data[axis] - value.data[axis]) <= 0.0005f + 2048.0f * std::numeric_limits<float>::epsilon());
+        }
+
+        const std::array<float, 4> axes = { 0.0f, 0.25f, 0.5f, 1.0f };
+        const Encoding::Quantize quarters{ 0.0f, 1.0f, 0.25f };
+        const std::array<float, 4> read_axes = Decode<std::array<float, 4>>(Encode(axes, quarters), quarters);
+        assert(read_axes == axes);
+    }
+
+    // Changes smaller than a step are the same on the wire, and Same says so.
+    {
+        const Encoding::Quantize speed{ -128.0f, 128.0f, 0.01f };
+        u32 same = 0;
+
+        for (u32 iteration = 0; iteration < 100000; ++iteration)
+        {
+            const float a = RandomIn(random, -127.0f, 127.0f);
+            const float b = a + RandomIn(random, -0.02f, 0.02f);
+            same += CheckSame(a, b, speed) ? 1 : 0;
+        }
+
+        assert(same > 10000 && same < 90000);
+        // From values on a step, so a small change cannot cross to the next one.
+        const Vector3 on_step = Decode<Vector3>(Encode(Vector3(1.0f, 2.0f, 3.0f), speed), speed);
+        assert(CheckSame(on_step, on_step + Vector3(0.002f, -0.002f, 0.002f), speed));
+        assert(!CheckSame(on_step, on_step + Vector3(0.0f, 0.0f, 0.02f), speed));
+    }
+}
+
+static void TestUnitQuat()
+{
+    static_assert(GetMaxBits<Quaternion>(Encoding::UnitQuat{}) == 32);
+    static_assert(GetMaxBits<Quaternion>(Encoding::UnitQuat{ 12 }) == 38);
+
+    std::mt19937 random(43);
+
+    for (u32 bits : { 8u, 10u, 12u, 16u })
+    {
+        const Encoding::UnitQuat encoding{ bits };
+        const double step = 2.0 * 0.70710678118654752440 / static_cast<double>((1u << bits) - 1);
+
+        // Each component within half a step, and the restored one within three halves.
+        const double bound = 3.5 * step;
+
+        std::vector<Quaternion> rotations;
+
+        for (u32 index = 0; index < 1000000; ++index)
+        {
+            rotations.push_back(RandomRotation(random));
+        }
+
+        for (u32 index = 0; index < 1000; ++index)
+        {
+            const Vector3 axis = Vector3(RandomIn(random, -1.0f, 1.0f), RandomIn(random, -1.0f, 1.0f), RandomIn(random, -1.0f, 1.0f)).Normalize();
+            rotations.push_back(Quaternion::FromAxisAngle(axis, RandomIn(random, -0.001f, 0.001f)));
+            rotations.push_back(Quaternion::FromAxisAngle(Vector3(1.0f, 0.0f, 0.0f), 3.14159265f + RandomIn(random, -0.001f, 0.001f)));
+        }
+
+        rotations.push_back(Quaternion());
+        rotations.push_back(Quaternion(0.0f, 1.0f, 0.0f, 0.0f));
+        rotations.push_back(Quaternion(0.0f, 0.0f, 0.0f, -1.0f));
+        rotations.push_back(Quaternion(0.5f, -0.5f, 0.5f, -0.5f));
+        rotations.push_back(Quaternion(0.70710678f, 0.70710678f, 0.0f, 0.0f));
+
+        double worst = 0.0;
+
+        for (const Quaternion& rotation : rotations)
+        {
+            std::array<u8, 8> buffer = {};
+            ArchiveWriter writer{ std::span<u8>(buffer) };
+            writer.Serialize(rotation, encoding);
+            assert(writer.GetBitsWritten() == 2 + 3 * bits);
+
+            ArchiveReader reader(writer.Finish());
+            Quaternion read;
+            reader.Serialize(read, encoding);
+            assert(!reader.IsError());
+            assert(std::abs(read.Magnitude() - 1.0f) < 1e-5f);
+
+            const double angle = AngleBetween(rotation, read);
+            if (angle > bound)
+            {
+                std::printf("%u bits: (%g, %g, %g, %g) read as (%g, %g, %g, %g), %g > %g\n", bits, rotation.w, rotation.wi, rotation.wj, rotation.wk, read.w, read.wi, read.wj, read.wk, angle, bound);
+            }
+            assert(angle <= bound);
+            worst = std::max(worst, angle);
+        }
+
+        std::printf("UnitQuat %u bits: worst error %g degrees\n", bits, worst * 180.0 / 3.14159265358979);
+    }
+
+    // q and -q are one rotation, and write the same bits.
+    for (u32 index = 0; index < 10000; ++index)
+    {
+        const Quaternion q = RandomRotation(random);
+        const Quaternion negated(-q.w, -q.wi, -q.wj, -q.wk);
+        assert(Encode(q, Encoding::UnitQuat{}) == Encode(negated, Encoding::UnitQuat{}));
+        assert(CheckSame(q, negated, Encoding::UnitQuat{}));
+    }
+
+    // Small turns below the precision are the same; larger ones are not.
+    {
+        const Quaternion q = RandomRotation(random);
+        const Quaternion turned = (q * Quaternion::FromAxisAngle(Vector3(0.0f, 1.0f, 0.0f), 0.1f)).Normalize();
+        assert(!CheckSame(q, turned, Encoding::UnitQuat{}));
+        assert(CheckSame(q, q, Encoding::UnitQuat{}));
+
+        u32 same = 0;
+        for (u32 iteration = 0; iteration < 10000; ++iteration)
+        {
+            const Quaternion a = RandomRotation(random);
+            const Quaternion b = (a * Quaternion::FromAxisAngle(Vector3(1.0f, 0.0f, 0.0f), RandomIn(random, -0.002f, 0.002f))).Normalize();
+            same += CheckSame(a, b, Encoding::UnitQuat{}) ? 1 : 0;
+        }
+        assert(same > 100 && same < 9900);
+    }
+
+    // Three components whose squares add up to more than one are malformed.
+    {
+        const u64 largest = 0;
+        const u64 most = 1023;
+        const u64 bits = largest | most << 2 | most << 12 | most << 22;
+
+        std::vector<u8> bytes;
+        ArchiveWriter writer(bytes);
+        writer.WriteBits64(bits, 32);
+        writer.Finish();
+
+        ArchiveReader reader(bytes);
+        Quaternion read(0.0f, 1.0f, 0.0f, 0.0f);
+        reader.Serialize(read, Encoding::UnitQuat{});
+        assert(reader.IsError());
+        assert(read.w == 1.0f && read.wi == 0.0f && read.wj == 0.0f && read.wk == 0.0f);
+    }
+}
+
+static void TestSame()
+{
+    assert(CheckSame(1.5f, 1.5f, Encoding::Default{}));
+    assert(!CheckSame(0.0f, -0.0f, Encoding::Default{}));
+    assert(CheckSame(Quaternion(), Quaternion(), Encoding::Default{}));
+    assert(CheckSame(7u, 7u, Encoding::VarUInt{}));
+    assert(!CheckSame(7u, 8u, Encoding::VarUInt{}));
+    assert(CheckSame(std::string("abc"), std::string("abc"), Encoding::Default{}));
+    assert(!CheckSame(std::string("abc"), std::string("abd"), Encoding::Default{}));
+    assert(!CheckSame(std::vector<u16>{ 1, 2 }, std::vector<u16>{ 1, 2, 3 }, Encoding::Default{}));
+    assert(CheckSame(std::vector<float>{ 0.1f, 0.2f }, std::vector<float>{ 0.1001f, 0.2f }, Encoding::Quantize{ 0.0f, 1.0f, 0.01f }));
+
+    assert(CheckSame(Sample{ 1, 2.0f }, Sample{ 1, 2.0f }, Encoding::Raw{}));
+    assert(!CheckSame(Sample{ 1, 2.0f }, Sample{ 1, 2.5f }, Encoding::Raw{}));
+
+    static_assert(GetMaxBits<float>(Encoding::Quantize{ 0.0f, 1.0f, 0.001f }) == 10);
+
+    assert(CheckSame(Reading{ 0.5f, 2 }, Reading{ 0.50001f, 2 }, Encoding::Default{}));
+    assert(!CheckSame(Reading{ 0.5f, 2 }, Reading{ 0.5f, 3 }, Encoding::Default{}));
+    assert(!CheckSame(Reading{ 0.5f, 2 }, Reading{ 0.6f, 2 }, Encoding::Default{}));
+}
+
 int main()
 {
     TestRoundTrip();
@@ -1124,6 +1588,11 @@ int main()
     TestArrays();
     TestGrowingWriter();
     TestFiles();
+    TestBitsEncoding();
+    TestRange();
+    TestQuantize();
+    TestUnitQuat();
+    TestSame();
 
     std::printf("All archive tests passed\n");
     return 0;
