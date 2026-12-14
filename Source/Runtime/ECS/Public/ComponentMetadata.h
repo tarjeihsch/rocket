@@ -10,8 +10,13 @@
 #include <vector>
 
 #include <Color.h>
+#include <CoreTypes.h>
 #include <Math/Quaternion.h>
 #include <Math/Vector.h>
+
+using ActorID = u32;
+
+constexpr ActorID InvalidActorID = 0xFFFFFFFFu;
 
 // A member of a component, by the pointer to it. The compiler checks that the member
 // exists and has the type it has, so the metadata cannot name a field the component lost.

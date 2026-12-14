@@ -82,6 +82,14 @@ namespace ECS
     Schema BuildSchema();
     ECS_API bool SaveSchema(const std::filesystem::path& path);
 
+    // The components that have a net codec, in the order of their name hashes, which both ends
+    // of a connection agree on: the index of a component here is its index on the wire.
+    std::span<ComponentStorage* const> GetReplicatedComponents();
+
+    // The schema hashes of the replicated components, in that order. Two programs whose hashes
+    // differ cannot read each other's components.
+    u64 GetNetSchemaHash();
+
     // Broadcast with the name of a level once it is spawned, and with the name of the level it
     // replaces, before the replacement spawns.
     extern MulticastDelegate<void(std::string_view)> OnLevelLoaded;

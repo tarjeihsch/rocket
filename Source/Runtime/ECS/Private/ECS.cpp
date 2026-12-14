@@ -6,6 +6,7 @@
 #include <cstring>
 #include <span>
 #include <string_view>
+#include <utility>
 
 #include <Asset.h>
 #include <Math/MathTypes.h>
@@ -626,4 +627,40 @@ bool ECS::SaveSchema(const std::filesystem::path& path)
     writer.Finish();
 
     return SaveFileAtomic(path, data) != SaveResult::Failed;
+}
+
+std::span<ComponentStorage* const> ECS::GetReplicatedComponents()
+{
+    // Built on first use, once every set has attached itself.
+    static const auto replicated = []
+    {
+        std::pair<std::array<ComponentStorage*, MAX_COMPONENTS>, u32> list{};
+
+        for (u32 index = 0; index < g_ecs_component_count; ++index)
+        {
+            if (g_ecs_components[index]->net != nullptr)
+            {
+                list.first[list.second++] = g_ecs_components[index];
+            }
+        }
+
+        std::sort(list.first.begin(), list.first.begin() + list.second, [](const ComponentStorage* a, const ComponentStorage* b) { return a->hash < b->hash; });
+        return list;
+    }();
+
+    return { replicated.first.data(), replicated.second };
+}
+
+u64 ECS::GetNetSchemaHash()
+{
+    const std::span<ComponentStorage* const> components = GetReplicatedComponents();
+    const u32 count = static_cast<u32>(components.size());
+    u64 hash = HashBytes({ reinterpret_cast<const u8*>(&count), sizeof(count) });
+
+    for (const ComponentStorage* storage : components)
+    {
+        hash = HashBytes({ reinterpret_cast<const u8*>(&storage->net->schema_hash), sizeof(u64) }, hash);
+    }
+
+    return hash;
 }

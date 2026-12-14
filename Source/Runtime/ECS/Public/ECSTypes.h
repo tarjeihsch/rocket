@@ -12,11 +12,8 @@
 #include <Hash.h>
 
 #include "ComponentMetadata.h"
+#include "ComponentNet.h"
 #include "ECSMacros.h"
-
-using ActorID = u32;
-
-constexpr ActorID InvalidActorID = 0xFFFFFFFFu;
 
 template<typename T>
 concept ComponentHasOnCreate = requires(ActorID actor, T& component) { ComponentMetadata<T>::OnCreate(actor, component); };
@@ -49,6 +46,9 @@ struct ComponentStorage
 
     void (*on_create)(ActorID actor, void* component);
     void (*on_destroy)(ActorID actor, void* component);
+
+    // How the component goes over the network, or nullptr when it is not replicated.
+    const ComponentNetCodec* net;
 
     bool Contains(ActorID actor) const
     {
@@ -144,6 +144,12 @@ struct ComponentSet
         if constexpr (ComponentHasOnDestroy<T>)
         {
             storage.on_destroy = [](ActorID actor, void* component) { ComponentMetadata<T>::OnDestroy(actor, *static_cast<T*>(component)); };
+        }
+
+        if constexpr (ComponentReplicated<T>)
+        {
+            static const ComponentNetCodec codec = ECS::MakeNetCodec<T>();
+            storage.net = &codec;
         }
 
         ECS::Attach(storage);
