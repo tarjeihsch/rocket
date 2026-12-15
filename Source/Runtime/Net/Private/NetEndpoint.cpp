@@ -1210,7 +1210,7 @@ void Net::Endpoint::Receive(double now)
     for (u32 count = 0; count < ReceivesPerCall; ++count)
     {
         NetAddress from;
-        const u32 size = s.io.receive(s.io.user, from, s.receive_buffer);
+        const u32 size = s.io.receive(s.io.user, from, std::span<u8>(s.receive_buffer));
 
         if (size == 0)
         {

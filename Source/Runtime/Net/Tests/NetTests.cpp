@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -262,7 +263,7 @@ static void TestSocketIO()
 
     for (int i = 0; i < 1000 && size == 0; ++i)
     {
-        size = io_b.receive(io_b.user, from, buffer);
+        size = io_b.receive(io_b.user, from, std::span<u8>(buffer));
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
@@ -538,6 +539,9 @@ namespace
         u32 unordered_count = 0;
         u32 bad_messages = 0;
 
+        // Every handler call but write's.
+        u64 calls = 0;
+
         NetHandler Handler()
         {
             NetHandler handler;
@@ -545,11 +549,13 @@ namespace
             handler.connected = [](void* user, ConnectionId id)
             {
                 Peer& peer = *static_cast<Peer*>(user);
+                ++peer.calls;
                 peer.events.push_back({ true, id, DisconnectReason::None, peer.now });
             };
             handler.disconnected = [](void* user, ConnectionId id, DisconnectReason reason)
             {
                 Peer& peer = *static_cast<Peer*>(user);
+                ++peer.calls;
                 peer.events.push_back({ false, id, reason, peer.now });
             };
             handler.write = [](void* user, ConnectionId id, u16 sequence, ArchiveWriter& writer)
@@ -571,6 +577,7 @@ namespace
             handler.read = [](void* user, ConnectionId, u16 sequence, bool, ArchiveReader& reader)
             {
                 Peer& peer = *static_cast<Peer*>(user);
+                ++peer.calls;
                 const u32 written = reader.ReadBits(16);
                 const u32 marker = reader.ReadBits(24);
                 ++peer.reads;
@@ -586,6 +593,7 @@ namespace
             handler.message = [](void* user, ConnectionId id, std::span<const u8> message)
             {
                 Peer& peer = *static_cast<Peer*>(user);
+                ++peer.calls;
                 Delivery delivery;
                 u32 index = 0;
 
@@ -608,6 +616,7 @@ namespace
             handler.delivered = [](void* user, ConnectionId id, u16 sequence, bool acked)
             {
                 Peer& peer = *static_cast<Peer*>(user);
+                ++peer.calls;
 
                 if (id == 0)
                 {
@@ -1242,7 +1251,7 @@ static void TestReliableMessages()
     }
 
     const ConnectionStats stats = client.endpoint->GetStats(0);
-    std::printf("  12,500 reliable messages each way: %llu resent, %.1f s\n", stats.messages_resent, Now() - (end - 60.0));
+    std::printf("  12,500 reliable messages each way: %llu resent, %.1f s\n", static_cast<unsigned long long>(stats.messages_resent), Now() - (end - 60.0));
     std::fflush(stdout);
     assert(stats.messages_resent > 0 && server.events.size() == 1 && client.events.size() == 1);
 }
@@ -1356,6 +1365,351 @@ static void TestMessageLimits()
     assert(server.Count(false, DisconnectReason::Remote) == 1);
 }
 
+namespace
+{
+    // Sits between a client and a server and passes their datagrams on, keeping some of each
+    // direction's, and the session key from the challenge it saw.
+    struct Relay
+    {
+        Net::Socket socket;
+        NetAddress server;
+        NetAddress client;
+        u64 protocol = 0;
+        u64 key = 0;
+        std::vector<std::vector<u8>> to_server;
+        std::vector<std::vector<u8>> to_client;
+        std::mt19937_64* random = nullptr;
+        u8 buffer[NET_MAX_DATAGRAM_BYTES];
+
+        // The first 16 of each direction are kept for good, so the handshake stays in it.
+        void Keep(std::vector<std::vector<u8>>& corpus, std::span<const u8> datagram)
+        {
+            if (corpus.size() < 256)
+            {
+                corpus.emplace_back(datagram.begin(), datagram.end());
+            }
+            else
+            {
+                corpus[16 + (*random)() % (corpus.size() - 16)].assign(datagram.begin(), datagram.end());
+            }
+        }
+
+        void Pump(bool forward)
+        {
+            NetAddress from;
+
+            while (const u32 size = socket.Receive(from, buffer))
+            {
+                const std::span<const u8> datagram(buffer, size);
+                const bool from_server = from == server;
+
+                if (!from_server)
+                {
+                    client = from;
+                }
+
+                Keep(from_server ? to_client : to_server, datagram);
+
+                if (from_server && size > Net::CheckBytes)
+                {
+                    ArchiveReader reader(datagram.subspan(Net::CheckBytes));
+
+                    if (reader.ReadBits(Net::TypeBits) == static_cast<u32>(Net::PacketType::Challenge))
+                    {
+                        const u64 client_salt = reader.ReadBits64(64);
+                        const u64 server_salt = reader.ReadBits64(64);
+                        key = Net::SessionKey(client_salt, server_salt, protocol);
+                    }
+                }
+
+                if (forward && client.IsValid())
+                {
+                    socket.Send(from_server ? client : server, datagram);
+                }
+            }
+        }
+    };
+
+    std::vector<u8> RandomDatagram(std::mt19937_64& random)
+    {
+        std::vector<u8> datagram(1 + random() % NET_MAX_DATAGRAM_BYTES);
+
+        for (u8& byte : datagram)
+        {
+            byte = static_cast<u8>(random());
+        }
+
+        return datagram;
+    }
+
+    // Flips a bit, then may set bytes, cut the end or add to it, and never gives back the source.
+    std::vector<u8> Mutate(std::span<const u8> source, std::mt19937_64& random)
+    {
+        std::vector<u8> datagram(source.begin(), source.end());
+        const u32 operations = 1 + random() % 4;
+
+        for (u32 operation = 0; operation < operations; ++operation)
+        {
+            switch (operation == 0 ? 0 : random() % 4)
+            {
+                case 0:
+                    datagram[random() % datagram.size()] ^= static_cast<u8>(1u << random() % 8);
+                    break;
+                case 1:
+                    datagram[random() % datagram.size()] = static_cast<u8>(random());
+                    break;
+                case 2:
+                    datagram.resize(1 + random() % datagram.size());
+                    break;
+                default:
+                    for (u32 count = random() % 64; count > 0 && datagram.size() < NET_MAX_DATAGRAM_BYTES; --count)
+                    {
+                        datagram.push_back(static_cast<u8>(random()));
+                    }
+
+                    break;
+            }
+        }
+
+        if (datagram.size() == source.size() && std::memcmp(datagram.data(), source.data(), source.size()) == 0)
+        {
+            datagram[random() % datagram.size()] ^= static_cast<u8>(1u << random() % 8);
+        }
+
+        return datagram;
+    }
+
+    // Gives the datagram the check its type is sealed with, keeping the type of the original
+    // nine times in ten, and never ending the connection with a Disconnect but rarely, so most
+    // of the fuzzing reaches a connection that is up.
+    void Reseal(std::vector<u8>& datagram, std::span<const u8> original, u64 key, std::mt19937_64& random)
+    {
+        if (datagram.size() < Net::CheckBytes + 1 || original.size() < Net::CheckBytes + 1)
+        {
+            return;
+        }
+
+        constexpr u8 TypeMask = (1u << Net::TypeBits) - 1;
+
+        if (random() % 10 != 0)
+        {
+            datagram[Net::CheckBytes] = static_cast<u8>((datagram[Net::CheckBytes] & ~TypeMask) | (original[Net::CheckBytes] & TypeMask));
+        }
+
+        const std::span<const u8> body(datagram.data() + Net::CheckBytes, datagram.size() - Net::CheckBytes);
+        ArchiveReader reader(body);
+        const Net::PacketType type = static_cast<Net::PacketType>(reader.ReadBits(Net::TypeBits));
+
+        if (type == Net::PacketType::Disconnect && random() % 1000 != 0)
+        {
+            datagram[Net::CheckBytes] = static_cast<u8>((datagram[Net::CheckBytes] & ~TypeMask) | static_cast<u8>(Net::PacketType::Payload));
+        }
+
+        const bool handshake = type == Net::PacketType::ConnectionRequest || type == Net::PacketType::Challenge
+            || type == Net::PacketType::ChallengeResponse || type == Net::PacketType::Denied;
+        Net::StoreCheck(datagram.data(), Net::ComputeCheck(body, handshake ? Net::HandshakeSeed : key));
+    }
+
+    void QueueSomeMessages(Peer& peer, u32& index)
+    {
+        if (peer.endpoint->GetState(0) != ConnectionState::Connected || peer.endpoint->GetStats(0).reliable_in_flight > 128)
+        {
+            return;
+        }
+
+        for (Delivery delivery : { Delivery::ReliableOrdered, Delivery::ReliableUnordered, Delivery::Unreliable })
+        {
+            peer.endpoint->QueueMessage(0, delivery, MakeMessage(delivery, index++));
+        }
+    }
+
+    u64 TotalDropped(const EndpointStats& stats)
+    {
+        u64 total = 0;
+
+        for (u64 count : stats.dropped)
+        {
+            total += count;
+        }
+
+        return total;
+    }
+}
+
+static void TestFuzz()
+{
+    std::mt19937_64 random(0x5eed);
+    Relay relay;
+    relay.random = &random;
+    relay.protocol = Settings().protocol;
+    assert(relay.socket.Open({ .buffer_bytes = 4u << 20 }));
+
+    Net::Socket stranger;
+    assert(stranger.Open({}));
+
+    std::unique_ptr<Peer> server;
+    std::unique_ptr<Peer> client;
+    u32 sessions = 0;
+    u32 message_index = 0;
+
+    // A new server and client, connected through the relay.
+    auto connect = [&]()
+    {
+        server = std::make_unique<Peer>();
+        client = std::make_unique<Peer>();
+        MakeServer(*server, Settings(4));
+        MakeClient(*client, Settings());
+        relay.server = Loopback(server->Port());
+        relay.client = {};
+        relay.key = 0;
+        client->endpoint->Connect(Loopback(relay.socket.GetPort()));
+        ++sessions;
+
+        const double end = Now() + 5.0;
+
+        while ((client->Count(true) == 0 || server->Count(true) == 0) && Now() < end)
+        {
+            Step({ server.get(), client.get() }, 0.01);
+            relay.Pump(true);
+        }
+
+        assert(client->Count(true) == 1 && server->Count(true) == 1 && relay.key != 0);
+    };
+
+    // Real traffic with messages both ways, which also fills the relay's corpus.
+    auto converse = [&](double seconds)
+    {
+        const double end = Now() + seconds;
+
+        while (Now() < end)
+        {
+            QueueSomeMessages(*server, message_index);
+            QueueSomeMessages(*client, message_index);
+            Step({ server.get(), client.get() }, 0.005);
+            relay.Pump(true);
+        }
+    };
+
+    connect();
+    converse(0.5);
+
+    const auto endpoint_address = [&](bool to_server)
+    {
+        return to_server ? relay.server : Loopback(client->Port());
+    };
+
+    // Datagrams that fail their check, from the address each endpoint knows the other by. Only
+    // Receive runs, so nothing else can call a handler, and every one is counted as dropped
+    // before anything after the check.
+    const u32 unsealed = 400000;
+    const u32 batch = 16;
+    u32 sent = 0;
+
+    while (sent < unsealed)
+    {
+        relay.Pump(false);
+
+        for (bool to_server : { true, false })
+        {
+            Peer& target = to_server ? *server : *client;
+
+            // Real datagrams the relay passed on before.
+            target.endpoint->Receive(Now());
+
+            const EndpointStats before = target.endpoint->GetEndpointStats();
+            const u64 calls = target.calls;
+            const std::vector<std::vector<u8>>& corpus = to_server ? relay.to_server : relay.to_client;
+
+            for (u32 count = 0; count < batch; ++count)
+            {
+                const std::vector<u8> datagram = random() % 2 == 0 ? RandomDatagram(random) : Mutate(corpus[random() % corpus.size()], random);
+                assert(relay.socket.Send(endpoint_address(to_server), datagram));
+            }
+
+            const double end = Now() + 1.0;
+
+            while (target.endpoint->GetEndpointStats().datagrams_in < before.datagrams_in + batch && Now() < end)
+            {
+                target.endpoint->Receive(Now());
+            }
+
+            const EndpointStats after = target.endpoint->GetEndpointStats();
+
+            if (after.datagrams_in != before.datagrams_in + batch || TotalDropped(after) != TotalDropped(before) + batch)
+            {
+                std::printf("  to the %s: %llu datagrams in, %llu dropped, of %u\n", to_server ? "server" : "client",
+                    static_cast<unsigned long long>(after.datagrams_in - before.datagrams_in), static_cast<unsigned long long>(TotalDropped(after) - TotalDropped(before)), batch);
+                std::fflush(stdout);
+            }
+
+            assert(after.datagrams_in == before.datagrams_in + batch);
+            assert(TotalDropped(after) == TotalDropped(before) + batch);
+            assert(after.GetDropped(NetDrop::Malformed) == before.GetDropped(NetDrop::Malformed));
+            assert(after.GetDropped(NetDrop::RateLimited) == before.GetDropped(NetDrop::RateLimited));
+            assert(target.calls == calls);
+            sent += batch;
+        }
+
+        // Keeps the connection up between batches.
+        if (sent % 4096 == 0)
+        {
+            converse(0.02);
+        }
+    }
+
+    // Mutations of real datagrams sealed as their type is, so they reach the parsing behind the
+    // check, and a few from a stranger. One that ends the connection starts a new session.
+    const u32 sealed = 600000;
+    sent = 0;
+
+    while (sent < sealed)
+    {
+        for (u32 count = 0; count < batch; ++count)
+        {
+            const bool to_server = random() % 2 == 0;
+            const std::vector<std::vector<u8>>& corpus = to_server ? relay.to_server : relay.to_client;
+            const std::vector<u8>& original = corpus[random() % corpus.size()];
+            std::vector<u8> datagram = Mutate(original, random);
+            Reseal(datagram, original, relay.key, random);
+
+            Net::Socket& from = to_server && random() % 8 == 0 ? stranger : relay.socket;
+            assert(from.Send(endpoint_address(to_server), datagram));
+        }
+
+        sent += batch;
+        QueueSomeMessages(*server, message_index);
+        QueueSomeMessages(*client, message_index);
+        Step({ server.get(), client.get() }, 0.005);
+        relay.Pump(true);
+
+        NetAddress ignored;
+        u8 buffer[NET_MAX_DATAGRAM_BYTES];
+
+        while (stranger.Receive(ignored, buffer) > 0)
+        {
+        }
+
+        if (server->events.size() != 1 || client->events.size() != 1)
+        {
+            connect();
+        }
+    }
+
+    // Long enough for the datagrams still waiting to be read.
+    Run({ server.get(), client.get() }, 0.05);
+
+    const EndpointStats server_stats = server->endpoint->GetEndpointStats();
+    const EndpointStats client_stats = client->endpoint->GetEndpointStats();
+    std::printf("  1,000,000 datagrams in %u sessions; the last session's server dropped %llu for the check, %llu malformed\n",
+        sessions, static_cast<unsigned long long>(server_stats.GetDropped(NetDrop::Check)), static_cast<unsigned long long>(server_stats.GetDropped(NetDrop::Malformed)));
+    std::fflush(stdout);
+
+    for (const EndpointStats& stats : { server_stats, client_stats })
+    {
+        assert(stats.GetDropped(NetDrop::Check) > 0 && stats.GetDropped(NetDrop::Malformed) > 0);
+    }
+}
+
 static void TestOverSockets()
 {
     Peer server;
@@ -1450,6 +1804,7 @@ int main(int argc, char** argv)
     Timed("TestUnreliableMessages", TestUnreliableMessages);
     Timed("TestMessageLimits", TestMessageLimits);
     Timed("TestOverSockets", TestOverSockets);
+    Timed("TestFuzz", TestFuzz);
 
     Module::Unregister(Module::GetModule("NetModule"));
     Module::Unregister(Module::GetModule("CoreModule"));
