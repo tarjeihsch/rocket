@@ -38,6 +38,7 @@ endif()
 
 add_compile_definitions($<$<CONFIG:Debug>:RK_DEBUG=1>)
 add_compile_definitions($<$<CONFIG:Release,Dist>:RK_RELEASE=1>)
+add_compile_definitions($<$<CONFIG:Dist>:RK_DIST=1>)
 
 # Rocket is used where it is built, which a game reaches with add_subdirectory(<root>), so
 # these are paths into this checkout.
@@ -81,11 +82,12 @@ add_subdirectory(Source/Runtime/Asset)
 add_subdirectory(Source/Runtime/UI)
 add_subdirectory(Source/Runtime/VM)
 add_subdirectory(Source/Runtime/ECS)
+add_subdirectory(Source/Runtime/Net)
 add_subdirectory(Source/Developer/AssetCompiler)
 
 if(ROCKET_BUILD_TESTS)
     add_custom_target(Tests)
-    add_dependencies(Tests RHIBackendTest RHIComputeTest CoreTest ArchiveTest GraphicsTest VMTest ECSTest ECSNetTest ArchiveBench ECSScriptTest PlatformTest UIScriptTest AudioTest AssetCompilerTest)
+    add_dependencies(Tests RHIBackendTest RHIComputeTest CoreTest ArchiveTest GraphicsTest VMTest ECSTest ECSNetTest ArchiveBench ECSScriptTest NetTest PlatformTest UIScriptTest AudioTest AssetCompilerTest)
 
     if(RK_RHI_VULKAN)
         add_dependencies(Tests UIHeadlessTest UIEngineScriptsTest)
