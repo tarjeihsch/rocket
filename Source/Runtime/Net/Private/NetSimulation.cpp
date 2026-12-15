@@ -1,19 +1,19 @@
-#include "NetSimulator.h"
+#include "NetSimulation.h"
 
 #include <algorithm>
 #include <cstring>
 
-bool Net::Simulator::Later(const Due& a, const Due& b)
+bool Net::Simulation::Later(const Due& a, const Due& b)
 {
     return a.time != b.time ? a.time > b.time : a.order > b.order;
 }
 
-Net::Simulator::Simulator(u64 seed)
+Net::Simulation::Simulation(u64 seed)
     : state(seed)
 {
 }
 
-float Net::Simulator::NextFloat()
+float Net::Simulation::NextFloat()
 {
     state += 0x9e3779b97f4a7c15ull;
     u64 z = state;
@@ -24,7 +24,7 @@ float Net::Simulator::NextFloat()
     return static_cast<float>(z >> 40) * (1.0f / 16777216.0f);
 }
 
-bool Net::Simulator::Hold(const NetAddress& to, std::span<const u8> bytes, double time)
+bool Net::Simulation::Hold(const NetAddress& to, std::span<const u8> bytes, double time)
 {
     if (slots.empty())
     {
@@ -58,7 +58,7 @@ bool Net::Simulator::Hold(const NetAddress& to, std::span<const u8> bytes, doubl
     return true;
 }
 
-bool Net::Simulator::Send(const NetDatagramIO& io, const NetAddress& to, std::span<const u8> bytes, double now, const NetSimulationSettings& settings)
+bool Net::Simulation::Send(const NetDatagramIO& io, const NetAddress& to, std::span<const u8> bytes, double now, const NetSimulationSettings& settings)
 {
     if (!settings.IsActive())
     {
@@ -96,7 +96,7 @@ bool Net::Simulator::Send(const NetDatagramIO& io, const NetAddress& to, std::sp
     return sent;
 }
 
-void Net::Simulator::Flush(const NetDatagramIO& io, double now)
+void Net::Simulation::Flush(const NetDatagramIO& io, double now)
 {
     while (!queue.empty() && queue.front().time <= now)
     {
@@ -110,7 +110,7 @@ void Net::Simulator::Flush(const NetDatagramIO& io, double now)
     }
 }
 
-void Net::Simulator::Clear()
+void Net::Simulation::Clear()
 {
     for (const Due& due : queue)
     {

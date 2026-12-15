@@ -46,6 +46,15 @@ struct NetDatagramIO
     u32 (*receive)(void* user, NetAddress& from, std::span<u8> buffer) = nullptr;
 };
 
+// Reliable messages arrive once, and the ordered ones in the order sent, after every message
+// sent before them. An unreliable message arrives at most once.
+enum class Delivery : u8
+{
+    ReliableOrdered,
+    ReliableUnordered,
+    Unreliable,
+};
+
 enum class ConnectionState : u8
 {
     Disconnected,
@@ -143,6 +152,14 @@ struct ConnectionStats
     // Received again, or older than the 256 sequences remembered.
     u64 packets_duplicate = 0;
     u64 packets_stale = 0;
+
+    u64 messages_in = 0;
+    u64 messages_out = 0;
+    u64 messages_resent = 0;
+    u64 unreliable_dropped = 0;
+
+    // Reliable messages sent and not yet acked, out of NET_MESSAGE_WINDOW.
+    u32 reliable_in_flight = 0;
 };
 
 enum class NetDrop : u8

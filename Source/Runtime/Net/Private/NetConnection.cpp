@@ -38,6 +38,30 @@ u64 Net::SessionKey(u64 client_salt, u64 server_salt, u64 protocol)
     return HashBytes(std::span<const u8>(key, sizeof(key)), 0x53455353494f4e31ull);
 }
 
+void Net::Messages::Reset()
+{
+    next_id = 0;
+    oldest_id = 0;
+    receive_base = 0;
+    unreliable_bytes = 0;
+
+    for (Outgoing& message : outgoing)
+    {
+        message.in_use = false;
+    }
+
+    for (Incoming& message : incoming)
+    {
+        message.received = false;
+        message.held = false;
+    }
+
+    for (u8& count : carried_count)
+    {
+        count = 0;
+    }
+}
+
 void Net::Connection::Reset()
 {
     const u32 next_generation = generation + 1;

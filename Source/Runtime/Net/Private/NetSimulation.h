@@ -13,12 +13,12 @@ namespace Net
     // delays datagrams as the settings say. A delayed datagram waits in a pool, allocated the
     // first time one waits, until a Flush at or after its time sends it. Datagrams due at the
     // same time leave in the order they were sent.
-    class Simulator
+    class Simulation
     {
     public:
         static constexpr u32 Capacity = 2048;
 
-        explicit Simulator(u64 seed = 0x9e3779b97f4a7c15ull);
+        explicit Simulation(u64 seed = 0x9e3779b97f4a7c15ull);
 
         // Hands the datagram on now, holds it, or loses it. Returns what the IO returned, or
         // true when the datagram was held or lost on purpose.

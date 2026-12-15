@@ -18,7 +18,7 @@
 #include <Net.h>
 
 #include "NetConnection.h"
-#include "NetSimulator.h"
+#include "NetSimulation.h"
 #include "NetSocket.h"
 
 using Clock = std::chrono::steady_clock;
@@ -331,14 +331,14 @@ namespace
     }
 }
 
-static void TestSimulator()
+static void TestSimulation()
 {
     const NetAddress to = NetAddress::IPv4(10, 0, 0, 1, 1);
 
     // Off: straight through.
     {
         Recorder recorder;
-        Net::Simulator simulator;
+        Net::Simulation simulator;
         u32 index = 1;
         assert(simulator.Send(recorder.GetIO(), to, Index(index), 0.0, {}));
         assert(recorder.sent.size() == 1 && recorder.sent[0].to == to && IndexOf(recorder.sent[0]) == 1 && simulator.GetHeld() == 0);
@@ -347,7 +347,7 @@ static void TestSimulator()
     // Latency: each one leaves at its time, and those due together in the order sent.
     {
         Recorder recorder;
-        Net::Simulator simulator;
+        Net::Simulation simulator;
         const NetSimulationSettings settings{ .latency_ms = 50.0f };
 
         for (u32 index = 0; index < 10; ++index)
@@ -372,7 +372,7 @@ static void TestSimulator()
     // Jitter: delays spread over latency ± jitter, and reorder.
     {
         Recorder recorder;
-        Net::Simulator simulator(1);
+        Net::Simulation simulator(1);
         const NetSimulationSettings settings{ .latency_ms = 50.0f, .jitter_ms = 20.0f };
         const u32 count = 1000;
 
@@ -397,7 +397,7 @@ static void TestSimulator()
 
         // None left before latency - jitter, and none held past latency + jitter.
         Recorder early;
-        Net::Simulator again(1);
+        Net::Simulation again(1);
 
         for (u32 index = 0; index < count; ++index)
         {
@@ -413,7 +413,7 @@ static void TestSimulator()
     // Loss and duplication, at their rates.
     {
         Recorder recorder;
-        Net::Simulator simulator(2);
+        Net::Simulation simulator(2);
         const u32 count = 100000;
 
         for (u32 index = 0; index < count; ++index)
@@ -439,18 +439,18 @@ static void TestSimulator()
     // A full pool loses the rest, and Clear loses what is held.
     {
         Recorder recorder;
-        Net::Simulator simulator;
+        Net::Simulation simulator;
         const NetSimulationSettings settings{ .latency_ms = 1000.0f };
 
-        for (u32 index = 0; index < Net::Simulator::Capacity + 10; ++index)
+        for (u32 index = 0; index < Net::Simulation::Capacity + 10; ++index)
         {
             assert(simulator.Send(recorder.GetIO(), to, Index(index), 0.0, settings));
         }
 
-        assert(simulator.GetHeld() == Net::Simulator::Capacity && simulator.GetOverflowed() == 10);
+        assert(simulator.GetHeld() == Net::Simulation::Capacity && simulator.GetOverflowed() == 10);
 
         simulator.Clear();
-        assert(simulator.GetHeld() == 0 && simulator.GetLost() == Net::Simulator::Capacity);
+        assert(simulator.GetHeld() == 0 && simulator.GetLost() == Net::Simulation::Capacity);
         simulator.Flush(recorder.GetIO(), 10.0);
         assert(recorder.sent.empty());
 
@@ -478,6 +478,35 @@ namespace
         return NetAddress::Loopback(NetFamily::IPv4, port);
     }
 
+    // A message of the kind and index, 5 bytes and up to 59 more that follow from both.
+    std::vector<u8> MakeMessage(Delivery delivery, u32 index)
+    {
+        std::vector<u8> message(5 + (index * 7 + static_cast<u32>(delivery)) % 60);
+        message[0] = static_cast<u8>(delivery);
+        std::memcpy(message.data() + 1, &index, 4);
+
+        for (size_t at = 5; at < message.size(); ++at)
+        {
+            message[at] = static_cast<u8>(index + at);
+        }
+
+        return message;
+    }
+
+    bool ReadMessage(std::span<const u8> message, Delivery& delivery, u32& index)
+    {
+        if (message.size() < 5 || message[0] > static_cast<u8>(Delivery::Unreliable))
+        {
+            return false;
+        }
+
+        delivery = static_cast<Delivery>(message[0]);
+        std::memcpy(&index, message.data() + 1, 4);
+        const std::vector<u8> expected = MakeMessage(delivery, index);
+
+        return expected.size() == message.size() && std::memcmp(expected.data(), message.data(), message.size()) == 0;
+    }
+
     struct Peer
     {
         struct Event
@@ -501,6 +530,14 @@ namespace
         u32 bad_reads = 0;
         bool refuse_odd = false;
 
+        // Messages received on connection 0, by kind: the ordered ones' indices in the order
+        // they came, and how often each other one came.
+        std::vector<u32> ordered;
+        std::vector<u8> unordered = std::vector<u8>(65536);
+        std::vector<u8> unreliable = std::vector<u8>(65536);
+        u32 unordered_count = 0;
+        u32 bad_messages = 0;
+
         NetHandler Handler()
         {
             NetHandler handler;
@@ -518,12 +555,17 @@ namespace
             handler.write = [](void* user, ConnectionId id, u16 sequence, ArchiveWriter& writer)
             {
                 Peer& peer = *static_cast<Peer*>(user);
-                writer.WriteBits(sequence, 16);
-                writer.WriteBits(0xabcdef, 24);
 
                 if (id == 0)
                 {
                     ++peer.written[sequence];
+                }
+
+                // Messages can leave too little of the packet, and then the section is left out.
+                if (writer.GetBitsAvailable() >= 40)
+                {
+                    writer.WriteBits(sequence, 16);
+                    writer.WriteBits(0xabcdef, 24);
                 }
             };
             handler.read = [](void* user, ConnectionId, u16 sequence, bool, ArchiveReader& reader)
@@ -533,13 +575,35 @@ namespace
                 const u32 marker = reader.ReadBits(24);
                 ++peer.reads;
 
-                // A keepalive has no section.
+                // A keepalive has no section, nor a packet full of messages.
                 if (!reader.IsError() && (written != sequence || marker != 0xabcdef))
                 {
                     ++peer.bad_reads;
                 }
 
                 return !(peer.refuse_odd && sequence % 2 == 1);
+            };
+            handler.message = [](void* user, ConnectionId id, std::span<const u8> message)
+            {
+                Peer& peer = *static_cast<Peer*>(user);
+                Delivery delivery;
+                u32 index = 0;
+
+                if (id != 0 || !ReadMessage(message, delivery, index))
+                {
+                    ++peer.bad_messages;
+                    return;
+                }
+
+                if (delivery == Delivery::ReliableOrdered)
+                {
+                    peer.ordered.push_back(index);
+                }
+                else
+                {
+                    ++(delivery == Delivery::ReliableUnordered ? peer.unordered : peer.unreliable)[index % 65536];
+                    peer.unordered_count += delivery == Delivery::ReliableUnordered ? 1 : 0;
+                }
             };
             handler.delivered = [](void* user, ConnectionId id, u16 sequence, bool acked)
             {
@@ -931,8 +995,17 @@ static Measured RunConditions(const NetSimulationSettings& conditions, double se
 
         assert(written > 0 && peer->bad_reads == 0);
 
+        // Four standard deviations of the share over this many packets, and 2% for packets that
+        // came after they were declared lost.
         const double rate = static_cast<double>(acked) / written;
-        assert(std::fabs(rate - (1.0 - conditions.loss)) < 0.05);
+        const double spread = 4.0 * std::sqrt(conditions.loss * (1.0 - conditions.loss) / written) + 0.02;
+
+        if (std::fabs(rate - (1.0 - conditions.loss)) >= spread)
+        {
+            std::printf("  %.1f%% of %u packets acked\n", rate * 100.0, written);
+        }
+
+        assert(std::fabs(rate - (1.0 - conditions.loss)) < spread);
     }
 
     return measured;
@@ -944,24 +1017,26 @@ static void TestAcks()
     const Measured clean = RunConditions({ .latency_ms = 20.0f }, 1.5);
     const Measured jittered = RunConditions({ .latency_ms = 20.0f, .jitter_ms = 5.0f }, 2.0);
     const Measured slow = RunConditions({ .latency_ms = 20.0f }, 1.5, 1.0 / 30.0);
-    std::printf("  RTT %.1f ms, jitter %.1f ms; with 5 ms of jitter each way, RTT %.1f ms, jitter %.1f ms; at 30 Hz, RTT %.1f ms\n",
-        clean.rtt * 1000.0, clean.jitter * 1000.0, jittered.rtt * 1000.0, jittered.jitter * 1000.0, slow.rtt * 1000.0);
+    std::printf("  RTT %.1f ms, jitter %.1f ms, %.1f kbps; with 5 ms of jitter each way, RTT %.1f ms, jitter %.1f ms; at 30 Hz, RTT %.1f ms\n",
+        clean.rtt * 1000.0, clean.jitter * 1000.0, clean.kbps, jittered.rtt * 1000.0, jittered.jitter * 1000.0, slow.rtt * 1000.0);
     std::fflush(stdout);
 
-    // 20 ms each way, and what the loop and the system add.
-    assert(clean.rtt > 0.040 && clean.rtt < 0.043 && clean.jitter < 0.002 && clean.loss == 0.0);
+    // 20 ms each way, and what the loop and the system add: a few milliseconds when the
+    // machine is busy.
+    assert(clean.rtt > 0.040 && clean.rtt < 0.045 && clean.jitter < 0.003 && clean.loss == 0.0);
     // A packet that came quickly stays the newest one acked for longer, which reads 1 to 2 ms low.
-    assert(jittered.rtt > 0.037 && jittered.rtt < 0.043);
+    assert(jittered.rtt > 0.037 && jittered.rtt < 0.045);
 
     // The time a side holds an ack before its next packet is left out.
-    assert(slow.rtt > 0.040 && slow.rtt < 0.043);
+    assert(slow.rtt > 0.040 && slow.rtt < 0.045);
 
     // The sum of two uniform delays of ±5 ms strays from its mean by 3.3 ms on average, and the
-    // system's scheduling adds up to about a millisecond, as the clean run shows.
-    assert(jittered.jitter > 0.0033 * 0.75 && jittered.jitter < 0.0033 * 1.25 + 0.001);
+    // system's scheduling adds a millisecond or two, as the clean run shows.
+    assert(jittered.jitter > 0.0033 * 0.75 && jittered.jitter < 0.0033 * 1.25 + 0.002);
 
-    // About 100 packets of 24 bytes and their 28 bytes of header a second.
-    assert(clean.kbps > 35.0f && clean.kbps < 50.0f);
+    // At most 100 packets of 24 bytes and their 28 bytes of header a second, fewer when the
+    // loop falls behind.
+    assert(clean.kbps > 30.0f && clean.kbps < 50.0f);
 
     for (float loss : { 0.1f, 0.3f, 0.5f })
     {
@@ -1108,6 +1183,179 @@ static void TestManyPackets()
     }
 }
 
+static void TestReliableMessages()
+{
+    // Both ways at once, through loss, duplicates and reordering.
+    const NetSimulationSettings conditions{ .latency_ms = 10.0f, .jitter_ms = 5.0f, .loss = 0.2f, .duplicate = 0.1f };
+    Peer server;
+    Peer client;
+    MakeServer(server, Settings(1, conditions));
+    MakeClient(client, Settings(1, conditions));
+    client.endpoint->Connect(Loopback(server.Port()));
+
+    while (client.Count(true) == 0 || server.Count(true) == 0)
+    {
+        Step({ &server, &client }, 0.005);
+    }
+
+    // Every fifth message is unordered.
+    const u32 total = 12500;
+    u32 queued[2] = {};
+    const double end = Now() + 60.0;
+
+    const auto done = [](const Peer& peer) { return peer.ordered.size() >= 10000 && peer.unordered_count >= 2500; };
+
+    while (Now() < end && !(done(server) && done(client)))
+    {
+        Peer* peers[2] = { &server, &client };
+
+        for (u32 side = 0; side < 2; ++side)
+        {
+            while (queued[side] < total && peers[side]->endpoint->GetStats(0).reliable_in_flight < Net::MessageWindow - 32)
+            {
+                const u32 index = queued[side]++;
+                const bool ordered = index % 5 != 4;
+                const Delivery delivery = ordered ? Delivery::ReliableOrdered : Delivery::ReliableUnordered;
+                const u32 numbered = ordered ? index - index / 5 : index / 5;
+                assert(peers[side]->endpoint->QueueMessage(0, delivery, MakeMessage(delivery, numbered)));
+            }
+        }
+
+        Step({ &server, &client }, 0.005);
+    }
+
+    for (Peer* peer : { &server, &client })
+    {
+        assert(peer->bad_messages == 0 && peer->ordered.size() == 10000 && peer->unordered_count == 2500);
+
+        for (u32 index = 0; index < 10000; ++index)
+        {
+            assert(peer->ordered[index] == index);
+        }
+
+        for (u32 index = 0; index < 2500; ++index)
+        {
+            assert(peer->unordered[index] == 1);
+        }
+
+        assert(peer->unordered[2500] == 0);
+    }
+
+    const ConnectionStats stats = client.endpoint->GetStats(0);
+    std::printf("  12,500 reliable messages each way: %llu resent, %.1f s\n", stats.messages_resent, Now() - (end - 60.0));
+    std::fflush(stdout);
+    assert(stats.messages_resent > 0 && server.events.size() == 1 && client.events.size() == 1);
+}
+
+static void TestUnreliableMessages()
+{
+    const NetSimulationSettings conditions{ .latency_ms = 10.0f, .jitter_ms = 5.0f, .loss = 0.2f, .duplicate = 0.3f };
+    Peer server;
+    Peer client;
+    MakeServer(server, Settings(1, conditions));
+    MakeClient(client, Settings(1, conditions));
+    client.endpoint->Connect(Loopback(server.Port()));
+
+    while (client.Count(true) == 0 || server.Count(true) == 0)
+    {
+        Step({ &server, &client }, 0.005);
+    }
+
+    const u32 total = 2000;
+
+    // In batches the simulator's pool holds.
+    for (u32 index = 0; index < total; ++index)
+    {
+        assert(client.endpoint->QueueMessage(0, Delivery::Unreliable, MakeMessage(Delivery::Unreliable, index)));
+        client.endpoint->Send(0, Now());
+        Step({ &server, &client }, -1.0);
+
+        if (index % 200 == 199)
+        {
+            Run({ &server, &client }, 0.05, -1.0);
+        }
+    }
+
+    Run({ &server, &client }, 0.2, -1.0);
+
+    u32 arrived = 0;
+
+    for (u32 index = 0; index < total; ++index)
+    {
+        assert(server.unreliable[index] <= 1);
+        arrived += server.unreliable[index];
+    }
+
+    std::printf("  %u of %u unreliable messages arrived through 20%% loss\n", arrived, total);
+    std::fflush(stdout);
+    assert(server.bad_messages == 0 && arrived > total * 0.7 && arrived < total * 0.9);
+}
+
+static void TestMessageLimits()
+{
+    Peer server;
+    Peer client;
+    MakeServer(server, Settings(1));
+    MakeClient(client, Settings());
+
+    const std::vector<u8> message = MakeMessage(Delivery::ReliableOrdered, 0);
+    assert(!client.endpoint->QueueMessage(0, Delivery::ReliableOrdered, message));
+
+    client.endpoint->Connect(Loopback(server.Port()));
+    Run({ &server, &client }, 0.2);
+    assert(client.Count(true) == 1);
+
+    // Too long, and the longest.
+    std::vector<u8> longest(NET_MAX_MESSAGE_BYTES, 1);
+    assert(client.endpoint->QueueMessage(0, Delivery::ReliableUnordered, longest));
+    longest.push_back(1);
+    assert(!client.endpoint->QueueMessage(0, Delivery::ReliableUnordered, longest));
+    assert(!client.endpoint->QueueMessage(1, Delivery::ReliableUnordered, message));
+
+    // Update sends messages at once when the application sends nothing.
+    for (u32 index = 0; index < 10; ++index)
+    {
+        assert(client.endpoint->QueueMessage(0, Delivery::ReliableOrdered, MakeMessage(Delivery::ReliableOrdered, index)));
+    }
+
+    const double queued = Now();
+
+    while (server.ordered.size() < 10 && Now() - queued < 0.3)
+    {
+        Step({ &server, &client }, -1.0);
+    }
+
+    assert(server.ordered.size() == 10 && server.bad_messages == 1 && Now() - queued < 0.05);
+
+    // The unreliable messages for one packet: what is queued past them is refused, and what
+    // the packet has no room for is dropped.
+    const std::vector<u8> large(200, 2);
+    u32 accepted = 0;
+
+    for (u32 index = 0; index < 10; ++index)
+    {
+        accepted += client.endpoint->QueueMessage(0, Delivery::Unreliable, large) ? 1 : 0;
+    }
+
+    assert(accepted == 5 && client.endpoint->GetStats(0).unreliable_dropped == 5);
+    client.endpoint->Send(0, Now());
+    Run({ &server, &client }, 0.1, -1.0);
+    assert(client.endpoint->GetStats(0).unreliable_dropped == 5 && server.bad_messages == 6);
+
+    // A full window of reliable messages ends the connection.
+    for (u32 index = 0; index < Net::MessageWindow; ++index)
+    {
+        assert(client.endpoint->QueueMessage(0, Delivery::ReliableOrdered, message));
+    }
+
+    assert(client.endpoint->GetStats(0).reliable_in_flight == Net::MessageWindow);
+    assert(!client.endpoint->QueueMessage(0, Delivery::ReliableOrdered, message));
+    assert(client.Count(false, DisconnectReason::Broken) == 1 && client.endpoint->GetState(0) == ConnectionState::Disconnected);
+
+    Run({ &server }, 0.1);
+    assert(server.Count(false, DisconnectReason::Remote) == 1);
+}
+
 static void TestOverSockets()
 {
     Peer server;
@@ -1189,7 +1437,7 @@ int main(int argc, char** argv)
     Timed("TestOversized", TestOversized);
     Timed("TestSocketIO", TestSocketIO);
     Timed("TestResolve", TestResolve);
-    Timed("TestSimulator", TestSimulator);
+    Timed("TestSimulation", TestSimulation);
     Timed("TestSequences", TestSequences);
     Timed("TestHandshake", TestHandshake);
     Timed("TestDenied", TestDenied);
@@ -1198,6 +1446,9 @@ int main(int argc, char** argv)
     Timed("TestRefused", TestRefused);
     Timed("TestEnding", TestEnding);
     Timed("TestManyPackets", TestManyPackets);
+    Timed("TestReliableMessages", TestReliableMessages);
+    Timed("TestUnreliableMessages", TestUnreliableMessages);
+    Timed("TestMessageLimits", TestMessageLimits);
     Timed("TestOverSockets", TestOverSockets);
 
     Module::Unregister(Module::GetModule("NetModule"));

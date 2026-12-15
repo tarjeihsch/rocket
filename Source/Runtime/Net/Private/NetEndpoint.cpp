@@ -14,7 +14,7 @@
 #include <Stats.h>
 
 #include "NetConnection.h"
-#include "NetSimulator.h"
+#include "NetSimulation.h"
 #include "NetSocket.h"
 
 DECLARE_STAT_GROUP_EXTERN(Net);
@@ -57,12 +57,13 @@ struct Net::EndpointState
     NetHandler handler;
     NetDatagramIO io;
     Socket socket;
-    Simulator simulator;
+    Simulation simulator;
 
     bool listening = false;
     bool client = false;
 
     std::vector<Connection> connections;
+    std::vector<Messages> messages;
     std::array<RateEntry, 256> rates;
     EndpointStats stats;
 
@@ -88,6 +89,7 @@ struct Net::EndpointState
         secret = random();
 
         connections.resize(this->settings.max_connections);
+        messages.resize(this->settings.max_connections);
     }
 
     NetSimulationSettings GetSimSettings() const
@@ -273,6 +275,7 @@ struct Net::EndpointState
 
         const bool report = connection.reported || client;
         connection.Reset();
+        messages[id].Reset();
 
         if (report && handler.disconnected != nullptr)
         {
@@ -305,6 +308,7 @@ struct Net::EndpointState
         {
             ++connection.stats.packets_acked;
             ADD_COUNTER_STAT(PacketsAcked, 1);
+            AckMessages(id, sent.sequence % Window);
         }
         else
         {
@@ -321,6 +325,254 @@ struct Net::EndpointState
         handler.delivered(handler.user, id, sent.sequence, acked);
 
         return connection.generation == generation;
+    }
+
+    // The reliable messages a packet carried arrived. A lost packet's are sent again when due.
+    void AckMessages(ConnectionId id, u32 slot)
+    {
+        Messages& queue = messages[id];
+
+        for (u32 index = 0; index < queue.carried_count[slot]; ++index)
+        {
+            const u16 message_id = queue.carried[slot][index];
+            Messages::Outgoing& message = queue.outgoing[message_id % MessageWindow];
+
+            if (message.in_use && message.id == message_id)
+            {
+                message.acked = true;
+            }
+        }
+
+        while (queue.oldest_id != queue.next_id)
+        {
+            Messages::Outgoing& oldest = queue.outgoing[queue.oldest_id % MessageWindow];
+
+            if (oldest.in_use && !oldest.acked)
+            {
+                break;
+            }
+
+            oldest.in_use = false;
+            ++queue.oldest_id;
+        }
+    }
+
+    static double GetResendInterval(const Connection& connection)
+    {
+        return (std::max)(1.25 * (connection.has_rtt ? connection.rtt : 0.1), 0.033);
+    }
+
+    // A reliable message never sent, or not acked in time. The application may send no packets
+    // of its own, so Update sends one for these.
+    bool HasDueMessages(ConnectionId id, double now) const
+    {
+        const Messages& queue = messages[id];
+        const double resend = GetResendInterval(connections[id]);
+
+        for (u16 message_id = queue.oldest_id; message_id != queue.next_id; ++message_id)
+        {
+            const Messages::Outgoing& message = queue.outgoing[message_id % MessageWindow];
+
+            if (message.in_use && !message.acked && (!message.sent || now - message.last_sent >= resend))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // The reliable messages due, oldest first, then the unreliable ones queued, each list ended
+    // by a 0 bit. Whatever does not fit waits for the next packet, or for an unreliable one is
+    // dropped.
+    void WriteMessages(ConnectionId id, u32 slot, ArchiveWriter& writer, double now)
+    {
+        Connection& connection = connections[id];
+        Messages& queue = messages[id];
+        u8& carried = queue.carried_count[slot];
+        carried = 0;
+
+        const double resend = GetResendInterval(connection);
+
+        for (u16 message_id = queue.oldest_id; message_id != queue.next_id && carried < MaxPacketMessages; ++message_id)
+        {
+            Messages::Outgoing& message = queue.outgoing[message_id % MessageWindow];
+
+            if (!message.in_use || message.acked || (message.sent && now - message.last_sent < resend))
+            {
+                continue;
+            }
+
+            const ArchiveWriter::Mark mark = writer.GetMark();
+            writer.WriteBool(true);
+            writer.WriteBits(message_id, 16);
+            writer.WriteBool(message.ordered);
+            writer.Serialize(static_cast<u32>(message.size), Encoding::VarUInt{});
+            writer.SerializeBytes(message.bytes, message.size);
+
+            // Room left for the two lists' ends.
+            if (writer.IsError() || writer.GetBitsAvailable() < 2)
+            {
+                writer.Rewind(mark);
+                break;
+            }
+
+            ++(message.sent ? connection.stats.messages_resent : connection.stats.messages_out);
+            message.sent = true;
+            message.last_sent = now;
+            queue.carried[slot][carried++] = message_id;
+        }
+
+        writer.WriteBool(false);
+
+        for (u32 offset = 0; offset + 2 <= queue.unreliable_bytes;)
+        {
+            const u32 size = queue.unreliable[offset] | static_cast<u32>(queue.unreliable[offset + 1]) << 8;
+            const ArchiveWriter::Mark mark = writer.GetMark();
+            writer.WriteBool(true);
+            writer.Serialize(size, Encoding::VarUInt{});
+            writer.SerializeBytes(queue.unreliable + offset + 2, size);
+
+            if (writer.IsError() || writer.GetBitsAvailable() < 1)
+            {
+                writer.Rewind(mark);
+                ++connection.stats.unreliable_dropped;
+            }
+            else
+            {
+                ++connection.stats.messages_out;
+            }
+
+            offset += 2 + size;
+        }
+
+        queue.unreliable_bytes = 0;
+        writer.WriteBool(false);
+    }
+
+    // Delivers the message. False when the handler ended the connection.
+    bool Deliver(ConnectionId id, std::span<const u8> message)
+    {
+        ++connections[id].stats.messages_in;
+
+        if (handler.message == nullptr)
+        {
+            return true;
+        }
+
+        const u32 generation = connections[id].generation;
+        handler.message(handler.user, id, message);
+
+        return connections[id].generation == generation;
+    }
+
+    bool ReceiveReliable(ConnectionId id, u16 message_id, bool ordered, std::span<const u8> bytes)
+    {
+        Messages& queue = messages[id];
+
+        // Already received and passed, or further ahead than a sender keeps in flight.
+        if (static_cast<u16>(message_id - queue.receive_base) >= MessageWindow)
+        {
+            return true;
+        }
+
+        Messages::Incoming& incoming = queue.incoming[message_id % MessageWindow];
+
+        if (incoming.received && incoming.id == message_id)
+        {
+            return true;
+        }
+
+        incoming.id = message_id;
+        incoming.received = true;
+        incoming.held = ordered;
+
+        if (ordered)
+        {
+            incoming.size = static_cast<u16>(bytes.size());
+            std::memcpy(incoming.bytes, bytes.data(), bytes.size());
+        }
+        else if (!Deliver(id, bytes))
+        {
+            return false;
+        }
+
+        // Ordered messages go once every message before them has come.
+        while (true)
+        {
+            Messages::Incoming& next = queue.incoming[queue.receive_base % MessageWindow];
+
+            if (!next.received || next.id != queue.receive_base)
+            {
+                return true;
+            }
+
+            const bool held = next.held;
+            next.received = false;
+            next.held = false;
+            ++queue.receive_base;
+
+            if (held && !Deliver(id, std::span<const u8>(next.bytes, next.size)))
+            {
+                return false;
+            }
+        }
+    }
+
+    // False when the lists are malformed, which drops the packet, or the handler ended the
+    // connection.
+    bool ReadMessages(ConnectionId id, ArchiveReader& reader)
+    {
+        u8 bytes[NET_MAX_MESSAGE_BYTES];
+
+        for (u32 list = 0; list < 2; ++list)
+        {
+            const bool reliable = list == 0;
+
+            while (reader.ReadBool())
+            {
+                u16 message_id = 0;
+                bool ordered = false;
+
+                if (reliable)
+                {
+                    message_id = static_cast<u16>(reader.ReadBits(16));
+                    ordered = reader.ReadBool();
+                }
+
+                u32 size = 0;
+                reader.Serialize(size, Encoding::VarUInt{});
+
+                if (reader.IsError() || size > NET_MAX_MESSAGE_BYTES)
+                {
+                    Drop(NetDrop::Malformed);
+                    return false;
+                }
+
+                reader.SerializeBytes(bytes, size);
+
+                if (reader.IsError())
+                {
+                    Drop(NetDrop::Malformed);
+                    return false;
+                }
+
+                const std::span<const u8> message(bytes, size);
+
+                if (reliable ? !ReceiveReliable(id, message_id, ordered, message) : !Deliver(id, message))
+                {
+                    return false;
+                }
+            }
+
+            if (reader.IsError())
+            {
+                Drop(NetDrop::Malformed);
+                return false;
+            }
+        }
+
+        return true;
     }
 
     bool Ack(ConnectionId id, u16 sequence)
@@ -422,9 +674,7 @@ struct Net::EndpointState
             writer.WriteBits(connection.GetAckDelay(now), AckDelayBits);
         }
 
-        // Reliable and unreliable messages.
-        writer.WriteBool(false);
-        writer.WriteBool(false);
+        WriteMessages(id, sequence % Window, writer, now);
 
         if (from_application && handler.write != nullptr)
         {
@@ -605,10 +855,7 @@ struct Net::EndpointState
             ack_delay = reader.ReadBits(AckDelayBits);
         }
 
-        const bool reliable = reader.ReadBool();
-        const bool unreliable = reader.ReadBool();
-
-        if (reader.IsError() || reliable || unreliable)
+        if (reader.IsError())
         {
             Drop(NetDrop::Malformed);
             return;
@@ -653,6 +900,11 @@ struct Net::EndpointState
                     return;
                 }
             }
+        }
+
+        if (!ReadMessages(id, reader))
+        {
+            return;
         }
 
         const bool accepted = handler.read == nullptr || handler.read(handler.user, id, sequence, newest, reader);
@@ -1019,7 +1271,7 @@ void Net::Endpoint::Update(double now)
                     break;
                 }
 
-                if (now - connection.last_sent >= s.settings.keepalive)
+                if (now - connection.last_sent >= s.settings.keepalive || s.HasDueMessages(id, now))
                 {
                     s.SendPayload(id, now, false);
                 }
@@ -1046,6 +1298,53 @@ void Net::Endpoint::Send(ConnectionId connection, double now)
     s.simulator.Flush(s.io, now);
 }
 
+bool Net::Endpoint::QueueMessage(ConnectionId connection, Delivery delivery, std::span<const u8> message)
+{
+    EndpointState& s = *state;
+
+    if (connection >= s.connections.size() || s.connections[connection].state != ConnectionState::Connected || message.size() > NET_MAX_MESSAGE_BYTES)
+    {
+        return false;
+    }
+
+    Messages& queue = s.messages[connection];
+
+    if (delivery == Delivery::Unreliable)
+    {
+        if (queue.unreliable_bytes + 2 + message.size() > sizeof(queue.unreliable))
+        {
+            ++s.connections[connection].stats.unreliable_dropped;
+            return false;
+        }
+
+        u8* entry = queue.unreliable + queue.unreliable_bytes;
+        entry[0] = static_cast<u8>(message.size());
+        entry[1] = static_cast<u8>(message.size() >> 8);
+        std::memcpy(entry + 2, message.data(), message.size());
+        queue.unreliable_bytes += 2 + static_cast<u32>(message.size());
+
+        return true;
+    }
+
+    if (queue.GetInFlight() >= MessageWindow)
+    {
+        Disconnect(connection, DisconnectReason::Broken);
+        return false;
+    }
+
+    Messages::Outgoing& outgoing = queue.outgoing[queue.next_id % MessageWindow];
+    outgoing.id = queue.next_id;
+    outgoing.size = static_cast<u16>(message.size());
+    outgoing.in_use = true;
+    outgoing.acked = false;
+    outgoing.ordered = delivery == Delivery::ReliableOrdered;
+    outgoing.sent = false;
+    std::memcpy(outgoing.bytes, message.data(), message.size());
+    ++queue.next_id;
+
+    return true;
+}
+
 ConnectionState Net::Endpoint::GetState(ConnectionId connection) const
 {
     return connection < state->connections.size() ? state->connections[connection].state : ConnectionState::Disconnected;
@@ -1053,7 +1352,15 @@ ConnectionState Net::Endpoint::GetState(ConnectionId connection) const
 
 ConnectionStats Net::Endpoint::GetStats(ConnectionId connection) const
 {
-    return connection < state->connections.size() ? state->connections[connection].GetStats() : ConnectionStats{};
+    if (connection >= state->connections.size())
+    {
+        return {};
+    }
+
+    ConnectionStats stats = state->connections[connection].GetStats();
+    stats.reliable_in_flight = state->messages[connection].GetInFlight();
+
+    return stats;
 }
 
 NetAddress Net::Endpoint::GetAddress(ConnectionId connection) const

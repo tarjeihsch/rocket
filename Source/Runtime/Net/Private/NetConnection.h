@@ -49,6 +49,61 @@ namespace Net
 
     u64 SessionKey(u64 client_salt, u64 server_salt, u64 protocol);
 
+    inline constexpr u32 MessageWindow = NET_MESSAGE_WINDOW;
+    static_assert(MessageWindow >= 1 && MessageWindow <= 32768 && (MessageWindow & (MessageWindow - 1)) == 0);
+
+    // The most reliable messages one packet carries, so a packet's slot can name them.
+    inline constexpr u32 MaxPacketMessages = 32;
+
+    // A connection's messages. Kept apart from Connection, which is reset by assignment, so
+    // resetting this clears its flags and leaves its buffers.
+    struct Messages
+    {
+        struct Outgoing
+        {
+            double last_sent = 0.0;
+            u16 id = 0;
+            u16 size = 0;
+            bool in_use = false;
+            bool acked = false;
+            bool ordered = false;
+            bool sent = false;
+            u8 bytes[NET_MAX_MESSAGE_BYTES];
+        };
+
+        struct Incoming
+        {
+            u16 id = 0;
+            u16 size = 0;
+            bool received = false;
+            bool held = false;
+            u8 bytes[NET_MAX_MESSAGE_BYTES];
+        };
+
+        u16 next_id = 0;
+        u16 oldest_id = 0;
+        Outgoing outgoing[MessageWindow];
+
+        // The lowest ID not yet received. Every one below it was.
+        u16 receive_base = 0;
+        Incoming incoming[MessageWindow];
+
+        // The reliable messages each sent packet carried, by its slot in Connection::sent.
+        u16 carried[Window][MaxPacketMessages];
+        u8 carried_count[Window] = {};
+
+        // The unreliable messages for the next packet, each a 16-bit size and its bytes.
+        u8 unreliable[NET_MAX_PACKET_BYTES];
+        u32 unreliable_bytes = 0;
+
+        void Reset();
+
+        u32 GetInFlight() const
+        {
+            return static_cast<u16>(next_id - oldest_id);
+        }
+    };
+
     struct Connection
     {
         enum class Fate : u8

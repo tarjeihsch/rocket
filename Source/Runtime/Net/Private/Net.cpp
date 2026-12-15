@@ -11,18 +11,15 @@
 #include <Module.h>
 #include <Stats.h>
 
-#include "NetSimulator.h"
+#include "NetSimulation.h"
 
 DECLARE_STAT_GROUP(Net, "Net");
 
 #if !defined(RK_DIST)
-
-// Added to every datagram an endpoint sends, so a round trip between two endpoints that both
-// simulate takes twice the latency.
-static CVar<float> CVarSimLatency("net_sim_latency_ms", 0.0f, { 0.0f, 5000.0f });
-static CVar<float> CVarSimJitter("net_sim_jitter_ms", 0.0f, { 0.0f, 5000.0f });
-static CVar<float> CVarSimLoss("net_sim_loss", 0.0f, { 0.0f, 1.0f });
-static CVar<float> CVarSimDuplicate("net_sim_duplicate", 0.0f, { 0.0f, 1.0f });
+    static CVar<float> CVarSimLatency("net_sim_latency_ms", 0.0f, { 0.0f, 5000.0f });
+    static CVar<float> CVarSimJitter("net_sim_jitter_ms", 0.0f, { 0.0f, 5000.0f });
+    static CVar<float> CVarSimLoss("net_sim_loss", 0.0f, { 0.0f, 1.0f });
+    static CVar<float> CVarSimDuplicate("net_sim_duplicate", 0.0f, { 0.0f, 1.0f });
 #endif
 
 NetSimulationSettings Net::GetSimSettings()
