@@ -7,9 +7,10 @@ function(rocket_glob_assets OUT_VARIABLE DIRECTORY)
 endfunction()
 
 # ASSETS is the directory of the assets the calling project owns, which the cook target shows.
-# The other mounts are shown by the projects that own them.
+# The other mounts are shown by the projects that own them. PROGRAM names each program that
+# reads the cooked assets, such as a client and a server, so each mounts them the same way.
 function(rocket_compile_assets)
-    cmake_parse_arguments(ARG "" "TARGET;PROGRAM;COMPILER;OUTPUT_DIR;CACHE_DIR;PLATFORM;SCHEMA_TARGET;SESSION_FILE;ASSETS" "MOUNTS" ${ARGN})
+    cmake_parse_arguments(ARG "" "TARGET;COMPILER;OUTPUT_DIR;CACHE_DIR;PLATFORM;SCHEMA_TARGET;SESSION_FILE;ASSETS" "PROGRAM;MOUNTS" ${ARGN})
 
     # The compiler target, built in the configuration being built. A project that cooks types of
     # its own passes a compiler program that links Rocket::AssetCompiler and registers them.
@@ -29,9 +30,9 @@ function(rocket_compile_assets)
         set(ARG_PLATFORM "$<IF:${PACKAGE},Windows-Vulkan-Shipping,Windows-Vulkan-Development>")
     endif()
 
-    if(ARG_PROGRAM)
-        target_compile_definitions(${ARG_PROGRAM} PRIVATE ROCKET_ASSET_PACKAGE=${PACKAGE})
-    endif()
+    foreach(PROGRAM IN LISTS ARG_PROGRAM)
+        target_compile_definitions(${PROGRAM} PRIVATE ROCKET_ASSET_PACKAGE=${PACKAGE})
+    endforeach()
 
     set(COMPILER_ARGUMENTS
         --output "$<IF:${PACKAGE},${ARG_CACHE_DIR}/Cooked,${ARG_OUTPUT_DIR}>"
