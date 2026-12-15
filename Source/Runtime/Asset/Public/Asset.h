@@ -145,8 +145,8 @@ public:
     static AssetManager& Get();
 
     // Makes the assets of a cooked type loadable, including as the dependency
-    // of another asset, which names no type. AssetModule registers the types the
-    // engine reads.
+    // of another asset, which names no type. Each module registers the types it
+    // reads, such as AudioModule's AudioClip.
     template<typename T>
     void RegisterAsset()
     {

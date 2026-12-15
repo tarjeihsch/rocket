@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <Asset.h>
 #include <CVar.h>
 #include <Jobs/JobSystem.h>
 #include <Log.h>
@@ -499,6 +500,7 @@ public:
 
     void Init() override
     {
+        AssetManager::Get().RegisterAsset<AudioClip>();
         s_rate = AudioDevice::Start();
 
         // After the frame's simulation, so the voices it started and moved are heard this frame.

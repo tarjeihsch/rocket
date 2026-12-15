@@ -12,7 +12,6 @@
 #include <Utils/Time.h>
 
 #include <Archive.h>
-#include <AudioTypes.h>
 #include <CommandLine.h>
 #include <CVar.h>
 #include <Jobs/JobSystem.h>
@@ -767,10 +766,6 @@ public:
 
     void Init() override
     {
-        AssetManager& asset_manager = AssetManager::Get();
-
-        asset_manager.RegisterAsset<AudioClip>();
-
         // After the coroutines of the loads have been pumped, so a reload does not
         // start in the middle of one.
         TickScheduler::Register(TickScheduler::Stage::PreSimulation, 12, "AssetHotReload", TickHotReload);

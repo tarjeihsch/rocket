@@ -38,6 +38,8 @@ target_include_directories(Audio
 target_link_libraries(Audio
     PUBLIC
         Rocket::Core
+    PRIVATE
+        Rocket::Asset
 )
 
 # The output device: WASAPI on Windows and ALSA on Linux.
