@@ -1,43 +1,43 @@
 #pragma once
 
-#include <vector>
+#include <memory>
+#include <string_view>
 
 #include <NetTypes.h>
 
 namespace Net
 {
-    // Hosts in one process that pass datagrams to each other through memory, for tests. Each
-    // host has an address and a queue of what was sent to it. A datagram is lost when no host
-    // has its address or the host's queue is full, as UDP loses it. Allocates only when
-    // created.
-    class MemoryNetwork
+    struct EndpointState;
+
+    // One end of the connections a process has: a server that listens and accepts up to
+    // max_connections, or a client with one connection to a server. The application drives
+    // it: Receive reads what arrived, Update keeps connections alive and times them out, and
+    // Send builds and sends one packet to a connection. now is in seconds from any monotonic
+    // clock. Everything happens on one thread, and memory is allocated only when an endpoint
+    // is created and when a client connects to a name.
+    class Endpoint
     {
     public:
-        explicit MemoryNetwork(u32 max_hosts = 64, u32 queue_length = 256);
-        ~MemoryNetwork();
+        Endpoint(const EndpointSettings& settings, const NetHandler& handler);
+        ~Endpoint();
 
-        MemoryNetwork(const MemoryNetwork&) = delete;
-        MemoryNetwork& operator=(const MemoryNetwork&) = delete;
+        bool Listen(u16 port);
 
-        // The IO of a new host at the address, which no other host may have. It is valid for
-        // the life of the network.
-        NetDatagramIO Attach(const NetAddress& address);
+        void Connect(std::string_view address, u16 default_port = 0);
+        void Connect(const NetAddress& address);
+        void Disconnect(ConnectionId connection, DisconnectReason reason = DisconnectReason::Requested);
 
-        u32 GetQueued(const NetAddress& address) const;
-        u64 GetLost() const;
+        void Receive(double now);
+        void Update(double now);
+        void Send(ConnectionId connection, double now);
+
+        ConnectionState GetState(ConnectionId connection) const;
+        ConnectionStats GetStats(ConnectionId connection) const;
+        NetAddress GetAddress(ConnectionId connection) const;
+        EndpointStats GetEndpointStats() const;
+        u16 GetPort() const;
 
     private:
-        struct Host;
-
-        Host* Find(const NetAddress& address);
-        const Host* Find(const NetAddress& address) const;
-
-        static bool Send(void* user, const NetAddress& to, std::span<const u8> bytes);
-        static u32 Receive(void* user, NetAddress& from, std::span<u8> buffer);
-
-        std::vector<Host> hosts;
-        u32 max_hosts;
-        u32 queue_length;
-        u64 lost = 0;
+        std::unique_ptr<EndpointState> state;
     };
 }

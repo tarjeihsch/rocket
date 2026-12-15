@@ -58,7 +58,7 @@ bool Net::Simulator::Hold(const NetAddress& to, std::span<const u8> bytes, doubl
     return true;
 }
 
-bool Net::Simulator::Send(const NetDatagramIO& io, const NetAddress& to, std::span<const u8> bytes, double now, const NetSimSettings& settings)
+bool Net::Simulator::Send(const NetDatagramIO& io, const NetAddress& to, std::span<const u8> bytes, double now, const NetSimulationSettings& settings)
 {
     if (!settings.IsActive())
     {

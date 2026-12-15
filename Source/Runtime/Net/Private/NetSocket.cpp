@@ -423,8 +423,7 @@ bool Net::Socket::Send(const NetAddress& to, std::span<const u8> bytes)
         return false;
     }
 
-    const auto sent = sendto(static_cast<SocketHandle>(handle), reinterpret_cast<const char*>(bytes.data()), static_cast<int>(bytes.size()), 0,
-        reinterpret_cast<const sockaddr*>(&address), length);
+    const auto sent = sendto(static_cast<SocketHandle>(handle), reinterpret_cast<const char*>(bytes.data()), static_cast<int>(bytes.size()), 0, reinterpret_cast<const sockaddr*>(&address), length);
 
     if (sent < 0 || static_cast<size_t>(sent) != bytes.size())
     {

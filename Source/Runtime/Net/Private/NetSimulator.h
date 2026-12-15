@@ -4,23 +4,10 @@
 
 #include <NetTypes.h>
 
-struct NetSimSettings
-{
-    float latency_ms = 0.0f;
-    float jitter_ms = 0.0f;
-    float loss = 0.0f;
-    float duplicate = 0.0f;
-
-    bool IsActive() const
-    {
-        return latency_ms > 0.0f || jitter_ms > 0.0f || loss > 0.0f || duplicate > 0.0f;
-    }
-};
-
 namespace Net
 {
     // The net_sim_ variables. All zero in Dist, which has no simulator.
-    NetSimSettings GetSimSettings();
+    NetSimulationSettings GetSimSettings();
 
     // Puts network conditions on the send path of a datagram IO: it loses, duplicates and
     // delays datagrams as the settings say. A delayed datagram waits in a pool, allocated the
@@ -35,7 +22,7 @@ namespace Net
 
         // Hands the datagram on now, holds it, or loses it. Returns what the IO returned, or
         // true when the datagram was held or lost on purpose.
-        bool Send(const NetDatagramIO& io, const NetAddress& to, std::span<const u8> bytes, double now, const NetSimSettings& settings);
+        bool Send(const NetDatagramIO& io, const NetAddress& to, std::span<const u8> bytes, double now, const NetSimulationSettings& settings);
 
         // Sends every held datagram whose time has come.
         void Flush(const NetDatagramIO& io, double now);

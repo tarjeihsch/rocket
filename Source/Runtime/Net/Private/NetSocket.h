@@ -24,11 +24,7 @@ namespace Net
     class Socket
     {
     public:
-        Socket() = default;
         ~Socket();
-
-        Socket(const Socket&) = delete;
-        Socket& operator=(const Socket&) = delete;
 
         bool Open(const SocketSettings& settings);
         void Close();
