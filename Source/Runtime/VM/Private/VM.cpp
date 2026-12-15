@@ -1307,11 +1307,11 @@ static int CreateEnvironment(lua_State* state)
 // table of the script when called, as the one the globals of the VM have is not the script's,
 // and so a version of the script that was loaded again is the one that is called. Returns
 // false when the function raised an error, which is logged. A script that defined none is fine.
-static bool CallScriptFunction(lua_State* state, const VMScript& script, const char* name, std::span<const VMValue> arguments = {})
+static bool CallScriptFunction(lua_State* state, const VMScript& script, std::string_view name, std::span<const VMValue> arguments = {})
 {
     // A raw get, as the environment falls back on the globals of the VM through its metatable.
     lua_rawgeti(state, LUA_REGISTRYINDEX, script.environment);
-    lua_pushstring(state, name);
+    lua_pushlstring(state, name.data(), name.size());
     lua_rawget(state, -2);
     lua_remove(state, -2);
 
@@ -1770,17 +1770,23 @@ static void TickVMStats(float delta_time)
 static DelegateHandle s_level_loaded_handle;
 static DelegateHandle s_level_unloaded_handle;
 
-// Calls the function of each script in the order they were run in, with the name of the level.
-// A script without the function is skipped, and one that fails does not stop the others.
-static void CallLevelFunction(const char* name, std::string_view level)
+bool VM::CallScripts(std::string_view name, std::span<const VMValue> arguments)
 {
     lua_State* state = g_vm_context.state;
-    const VMValue arguments[] = { level };
+    bool succeeded = true;
 
     for (const AssetId id : g_vm_context.run_order)
     {
-        CallScriptFunction(state, g_vm_context.scripts.at(id), name, arguments);
+        succeeded &= CallScriptFunction(state, g_vm_context.scripts.at(id), name, arguments);
     }
+
+    return succeeded;
+}
+
+static void CallLevelFunction(const char* name, std::string_view level)
+{
+    const VMValue arguments[] = { level };
+    VM::CallScripts(name, arguments);
 }
 
 // Initializes the VM, and shuts it down.

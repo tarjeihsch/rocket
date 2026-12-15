@@ -363,6 +363,23 @@ static void CheckEnvironments()
     assert(g_reports == "first2,newer,");
 }
 
+// CallScripts calls the function of every script that has it, in the order they ran, past one
+// that fails.
+static void CheckCallScripts()
+{
+    assert(VM::RunScript(FindScript("Game/Scripts/CallA.script")));
+    assert(VM::RunScript(FindScript("Game/Scripts/CallFail.script")));
+    assert(VM::RunScript(FindScript("Game/Scripts/CallB.script")));
+
+    g_reports.clear();
+    const VMValue arguments[] = { std::string_view("x"), 2.0 };
+    assert(!VM::CallScripts("OnCall", arguments));
+    assert(g_reports == "callax2,callbx2,");
+    assert(CountLogged("call boom") == 1);
+
+    assert(VM::CallScripts("NoneDefineThis"));
+}
+
 // A script's Init is called once when it first runs, before its Update, and its Shutdown is
 // called when the VM shuts down, which CheckShutdown sees. It runs after CheckEnvironments.
 static void CheckInit()
@@ -569,6 +586,9 @@ int main(int argc, char** argv)
         function Shutdown() C.VM_RunCommand('vm_report shutdowna') end
     )");
     WriteScript("Game/Scripts/Plain.script", "");
+    WriteScript("Game/Scripts/CallA.script", "function OnCall(a, b) require('ffi').C.VM_RunCommand('vm_report calla' .. a .. b) end");
+    WriteScript("Game/Scripts/CallFail.script", "function OnCall(a, b) error('call boom') end");
+    WriteScript("Game/Scripts/CallB.script", "function OnCall(a, b) require('ffi').C.VM_RunCommand('vm_report callb' .. a .. b) end");
     WriteScript("Game/Scripts/PlainAsync.script", "");
     WriteScript("Game/Scripts/Pre.script", R"(
         local C = require('ffi').C
@@ -598,7 +618,10 @@ int main(int argc, char** argv)
         "Game/Scripts/ReloadLib.script",
         "Game/Scripts/Failing.script",
         "Game/Scripts/First.script",
-        "Game/Scripts/Second.script"
+        "Game/Scripts/Second.script",
+        "Game/Scripts/CallA.script",
+        "Game/Scripts/CallFail.script",
+        "Game/Scripts/CallB.script"
     };
     std::string manifest_error;
     assert(SaveRegistry(s_asset_dir, scripts, manifest_error) != SaveResult::Failed);
@@ -621,6 +644,7 @@ int main(int argc, char** argv)
     CheckHotReload();
     CheckEnvironments();
     CheckInit();
+    CheckCallScripts();
     CheckAssets();
     CheckLogQueue();
     CheckPreUpdate();

@@ -61,6 +61,11 @@ namespace VM
     // defines is in its own globals, and is not there.
     bool Call(std::string_view function, std::span<const VMValue> arguments = {});
 
+    // Calls the function each script defined under the name, in the order the scripts were
+    // run in, as BeginLevel is called. A script without it is skipped, and one that fails is
+    // logged and does not stop the others. Returns false when any failed.
+    bool CallScripts(std::string_view name, std::span<const VMValue> arguments = {});
+
     // The bytes the scripts hold, and the most they held. The memory of the JIT's machine
     // code is not among them, as LuaJIT takes it from the system itself.
     size_t GetMemoryUsed();
