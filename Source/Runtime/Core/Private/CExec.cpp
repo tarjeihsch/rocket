@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <Assertion.h>
+#include <CommandLine.h>
 
 namespace
 {
@@ -125,6 +126,34 @@ bool CExec::Run(std::string_view line)
     }
 
     return false;
+}
+
+u32 CExec::RunCommandLine()
+{
+    u32 ran = 0;
+
+    for (const std::string_view line : CommandLine::GetArgValues("-cexec"))
+    {
+        std::string_view rest = line;
+        const std::string_view name = TakeWord(rest);
+        const CExec* command = Find(name);
+
+        if (command == nullptr)
+        {
+            Log::Warning("-cexec \"%.*s\": no such command", static_cast<int>(line.size()), line.data());
+        }
+        else if (!command->IsFlagSet(CExecFlags::CommandLine))
+        {
+            Log::Warning("-cexec \"%.*s\": %s may not be run from the command line", static_cast<int>(line.size()), line.data(), command->GetName());
+        }
+        else
+        {
+            Run(line);
+            ++ran;
+        }
+    }
+
+    return ran;
 }
 
 std::span<CExec* const> CExec::GetAll()

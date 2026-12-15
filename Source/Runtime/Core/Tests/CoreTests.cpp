@@ -23,6 +23,8 @@
 #include <vector>
 
 #include "Color.h"
+#include "CExec.h"
+#include "CommandLine.h"
 #include "CoreModule.h"
 #include "CVar.h"
 #include "Delegate.h"
@@ -1775,11 +1777,35 @@ static void TestTable()
     assert(s_fills == 4);
 }
 
+static std::vector<std::string> g_cexec_arguments;
+static u32 g_hidden_runs = 0;
+
+static void TestRunCommandLine()
+{
+    CExec allowed("test_cexec_allowed", [](std::span<const std::string_view> arguments)
+    {
+        g_cexec_arguments.assign(arguments.begin(), arguments.end());
+    }, CExecFlags::CommandLine);
+    CExec hidden("test_cexec_hidden", [](std::span<const std::string_view>) { ++g_hidden_runs; });
+
+    const char* argv[] = { "CoreTest", "-cexec", "test_cexec_hidden", "-cexec", "TEST_CEXEC_ALLOWED 1  two", "-cexec", "no_such_command", "-other", "x" };
+    CommandLine::Init(static_cast<int>(std::size(argv)), argv);
+
+    assert(CExec::RunCommandLine() == 1);
+    assert(g_hidden_runs == 0);
+    assert((g_cexec_arguments == std::vector<std::string>{ "1", "two" }));
+
+    const char* none[] = { "CoreTest" };
+    CommandLine::Init(1, none);
+    assert(CExec::RunCommandLine() == 0);
+}
+
 int main()
 {
     g_main_id = std::this_thread::get_id();
 
     TestColor();
+    TestRunCommandLine();
 
     TestDelegate();
     TestMulticastDelegate();

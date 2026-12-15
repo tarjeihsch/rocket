@@ -47,6 +47,11 @@ public:
     // separate call on CVar, not something a command does on the way through.
     static bool Run(std::string_view line);
 
+    // Runs each -cexec "<line>" of the process command line, in order, whose command
+    // has CExecFlags::CommandLine, and warns of the others. A main calls it once its
+    // modules are registered. Returns how many ran.
+    static u32 RunCommandLine();
+
     static std::span<CExec* const> GetAll();
 
 private:
