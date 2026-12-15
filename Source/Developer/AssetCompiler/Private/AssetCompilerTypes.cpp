@@ -488,8 +488,8 @@ namespace AssetCompiler
         for (size_t pixel = 0; pixel < count; ++pixel)
         {
             const u8 alpha = image.pixels[pixel * 4 + 3];
-            lowest = (std::min)(lowest, alpha);
-            highest = (std::max)(highest, alpha);
+            lowest = Math::Min(lowest, alpha);
+            highest = Math::Max(highest, alpha);
             known[pixel] = alpha > 0;
         }
 
@@ -599,7 +599,7 @@ namespace AssetCompiler
         {
             const u32 size = ReadU32(data, offset + 4);
             const size_t body = offset + 8;
-            const std::span<const u8> chunk = data.subspan(body, (std::min<size_t>)(size, data.size() - body));
+            const std::span<const u8> chunk = data.subspan(body, Math::Min(static_cast<size_t>(size), data.size() - body));
 
             if (std::memcmp(data.data() + offset, "fmt ", 4) == 0)
             {
@@ -782,7 +782,7 @@ namespace AssetCompiler
 
         for (size_t start = 0; start <= path.size();)
         {
-            const size_t end = (std::min)(path.find('/', start), path.size());
+            const size_t end = Math::Min(path.find('/', start), path.size());
             segments.push_back(path.substr(start, end - start));
             start = end + 1;
         }

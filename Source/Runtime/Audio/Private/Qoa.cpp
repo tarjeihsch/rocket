@@ -172,7 +172,7 @@ static u64 EncodeSlice(std::span<const i16> samples, u32 channel_count, u32 chan
                 weights += static_cast<i64>(weight) * weight;
             }
 
-            const i64 penalty = std::max<i64>((weights >> 18) - 0x8ff, 0);
+            const i64 penalty = Math::Max((weights >> 18) - 0x8ff, i64(0));
             const i64 difference = sample - Decode(trial, scale, code);
 
             error += static_cast<u64>(difference * difference + penalty * penalty);

@@ -479,7 +479,7 @@ namespace
 
     u32 GetMipSize(u32 size, u32 mip)
     {
-        return std::max(size >> mip, 1u);
+        return Math::Max(size >> mip, 1u);
     }
 
     Handle AllocateResource(DeviceState& state, ResourceKind kind)
@@ -740,7 +740,7 @@ namespace
         UploadState& upload = state.upload;
         const bool wait_upload = upload.wait > upload.waited;
         const RHI::GPUSemaphoreSubmit wait = RHI::GPUSemaphoreSubmit::MakeSemaphoreSubmit(upload.timeline, upload.wait);
-        upload.waited = std::max(upload.waited, upload.wait);
+        upload.waited = Math::Max(upload.waited, upload.wait);
 
         const RHI::GPUSemaphoreSubmit signal = RHI::GPUSemaphoreSubmit::MakeSemaphoreSubmit(state.timeline, state.signaled_value);
         const RHI::GPUSubmitInfo info = RHI::GPUSubmitInfo::MakeSubmitInfo(
@@ -766,8 +766,8 @@ namespace
     {
         const Vector2i extent = state.swapchain->GetBackBufferSize();
         Image& image = state.resources[BackbufferIndex].image;
-        image.width = static_cast<u32>(std::max(extent.x, 1));
-        image.height = static_cast<u32>(std::max(extent.y, 1));
+        image.width = static_cast<u32>(Math::Max(extent.x, 1));
+        image.height = static_cast<u32>(Math::Max(extent.y, 1));
         image.format = state.swapchain->GetFormat();
     }
 
@@ -834,8 +834,8 @@ namespace
         if (state.window != nullptr)
         {
             const Vector2i extent = state.window->GetFramebufferSize();
-            desc.backbuffer_width = static_cast<u32>(std::max(1, extent.x));
-            desc.backbuffer_height = static_cast<u32>(std::max(1, extent.y));
+            desc.backbuffer_width = static_cast<u32>(Math::Max(1, extent.x));
+            desc.backbuffer_height = static_cast<u32>(Math::Max(1, extent.y));
             desc.present_mode = RHI::GetPresentMode(state.window->GetVSyncMode());
 #if defined(_WIN32)
             desc.window_platform.hwnd = static_cast<HWND>(state.window->GetNativeWindowHandle());
@@ -857,8 +857,8 @@ namespace
         }
         else
         {
-            desc.backbuffer_width = static_cast<u32>(std::max(1, g_headless_extent.x));
-            desc.backbuffer_height = static_cast<u32>(std::max(1, g_headless_extent.y));
+            desc.backbuffer_width = static_cast<u32>(Math::Max(1, g_headless_extent.x));
+            desc.backbuffer_height = static_cast<u32>(Math::Max(1, g_headless_extent.y));
         }
 
         state.swapchain = RHI::GetRHI()->CreateSwapchain(desc);
@@ -1876,7 +1876,7 @@ namespace
                     if (src != nullptr && dst != nullptr)
                     {
                         list.CopyTextureToTexture(src->texture, dst->texture,
-                            std::min(src->image.width, dst->image.width), std::min(src->image.height, dst->image.height));
+                            Math::Min(src->image.width, dst->image.width), Math::Min(src->image.height, dst->image.height));
                     }
                     break;
                 }
@@ -2331,7 +2331,7 @@ namespace
     {
         UploadState& upload = state.upload;
         resource.uploading = false;
-        upload.wait = std::max(upload.wait, resource.upload_ticket);
+        upload.wait = Math::Max(upload.wait, resource.upload_ticket);
 
         if (resource.kind == ResourceKind::Image && upload.queue_type != RHI::GPUQueueType::Graphics)
         {
@@ -3012,8 +3012,8 @@ namespace Graphics
         texture_desc.dimension = RHI::GPUTextureDimension::Texture2D;
         texture_desc.width = desc.width;
         texture_desc.height = desc.height;
-        texture_desc.mip_level_count = std::max(1u, desc.mips);
-        texture_desc.layer_count = std::max(1u, desc.layers);
+        texture_desc.mip_level_count = Math::Max(1u, desc.mips);
+        texture_desc.layer_count = Math::Max(1u, desc.layers);
         texture_desc.flags = RHI::GPUTextureFlag::TransferSrc | RHI::GPUTextureFlag::TransferDst;
         if (HasUsage(desc.usage, ImageUsage::Sampled))
         {
@@ -3148,8 +3148,8 @@ namespace Graphics
         const Handle backbuffer = AllocateResource(state, ResourceKind::Backbuffer);
         ensure(backbuffer.index == BackbufferIndex);
 
-        state.textures.used.assign(std::min({ adapter.max_sampled_textures, RHI::TEXTURE_COUNT, GRAPHICS_TEXTURE_SLOT_COUNT }), false);
-        state.storage.used.assign(std::min({ adapter.max_storage_textures, RHI::RW_TEXTURE_COUNT, GRAPHICS_STORAGE_TEXTURE_SLOT_COUNT }), false);
+        state.textures.used.assign(Math::Min(adapter.max_sampled_textures, Math::Min(RHI::TEXTURE_COUNT, GRAPHICS_TEXTURE_SLOT_COUNT)), false);
+        state.storage.used.assign(Math::Min(adapter.max_storage_textures, Math::Min(RHI::RW_TEXTURE_COUNT, GRAPHICS_STORAGE_TEXTURE_SLOT_COUNT)), false);
         CreateSamplers(state);
 
         state.timestamp_period = adapter.timestamp_period;

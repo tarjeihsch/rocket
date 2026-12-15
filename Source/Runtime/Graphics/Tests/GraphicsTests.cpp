@@ -245,7 +245,7 @@ namespace
 
     std::vector<u8> ReadImage(Device& device, const Image& image, u32 mip = 0)
     {
-        const u64 size = static_cast<u64>(std::max(image.width >> mip, 1u)) * std::max(image.height >> mip, 1u) * 4;
+        const u64 size = static_cast<u64>(Math::Max(image.width >> mip, 1u)) * Math::Max(image.height >> mip, 1u) * 4;
         Array<u8> readback = Malloc<u8>(device, size, MemoryUsage::HostReadback, "ImageReadBack");
 
         CommandList list = device.CreateCommandList();

@@ -77,7 +77,7 @@ namespace AssetCompiler
 
             for (u64 offset = 0; offset < file.size(); offset += AssetPackageIndex::BlockSize)
             {
-                const u64 size = (std::min)(AssetPackageIndex::BlockSize, file.size() - offset);
+                const u64 size = Math::Min(AssetPackageIndex::BlockSize, file.size() - offset);
                 const size_t compressed_size = ZSTD_compress(compressed.data(), compressed.size(), file.data() + offset, size, PackageCompressionLevel);
 
                 if (ZSTD_isError(compressed_size))
@@ -351,7 +351,7 @@ namespace AssetCompiler
 
         for (size_t start = 0; start < output.size();)
         {
-            const size_t end = (std::min)(output.find('\n', start), output.size());
+            const size_t end = Math::Min(output.find('\n', start), output.size());
             std::string_view line = std::string_view(output).substr(start, end - start);
             start = end + 1;
 
@@ -1028,7 +1028,7 @@ namespace AssetCompiler
                 }
 
                 std::vector<u8> data = component->initial;
-                data.resize((std::max<size_t>)(data.size(), component->stride));
+                data.resize(Math::Max(data.size(), static_cast<size_t>(component->stride)));
 
                 for (const auto& [field_name, value] : GetMembers(RequireObject(document, *node)))
                 {
@@ -1114,13 +1114,13 @@ namespace AssetCompiler
 
         for (size_t start = 0; start < source.size();)
         {
-            const size_t end = (std::min)(source.find('\n', start), source.size());
+            const size_t end = Math::Min(source.find('\n', start), source.size());
             std::string_view line = source.substr(start, end - start);
             start = end + 1;
 
             const auto skip = [&]
             {
-                line.remove_prefix((std::min)(line.find_first_not_of(" \t\r\f\v"), line.size()));
+                line.remove_prefix(Math::Min(line.find_first_not_of(" \t\r\f\v"), line.size()));
             };
 
             skip();

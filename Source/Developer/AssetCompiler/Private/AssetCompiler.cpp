@@ -498,12 +498,12 @@ namespace AssetCompiler
         std::string slowest;
         std::string largest;
 
-        for (size_t index = 0; index < (std::min<size_t>)(5, compiled.size()); ++index)
+        for (size_t index = 0; index < Math::Min(size_t(5), compiled.size()); ++index)
         {
             slowest += std::format("{}{} {:.2f} s", index > 0 ? ", " : "", compiled[index]->source, compiled[index]->duration);
         }
 
-        for (size_t index = 0; index < (std::min<size_t>)(5, outputs.size()); ++index)
+        for (size_t index = 0; index < Math::Min(size_t(5), outputs.size()); ++index)
         {
             largest += std::format("{}{} {:.1f} KiB", index > 0 ? ", " : "", outputs[index]->path, outputs[index]->size / 1024.0);
         }
@@ -985,7 +985,7 @@ namespace AssetCompiler
             {
                 return cache.Digest(path);
             };
-            const u32 threads = (std::min)(settings.jobs != 0 ? settings.jobs : (std::max)(1u, std::thread::hardware_concurrency()), static_cast<u32>(jobs.size()));
+            const u32 threads = Math::Min(settings.jobs != 0 ? settings.jobs : Math::Max(1u, std::thread::hardware_concurrency()), static_cast<u32>(jobs.size()));
             std::atomic<size_t> next = 0;
             std::mutex mutex;
 

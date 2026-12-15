@@ -359,7 +359,7 @@ struct Net::EndpointState
 
     static double GetResendInterval(const Connection& connection)
     {
-        return (std::max)(1.25 * (connection.has_rtt ? connection.rtt : 0.1), 0.033);
+        return Math::Max(1.25 * (connection.has_rtt ? connection.rtt : 0.1), 0.033);
     }
 
     // A reliable message never sent, or not acked in time. The application may send no packets

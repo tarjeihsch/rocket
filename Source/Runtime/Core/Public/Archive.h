@@ -763,10 +763,10 @@ struct Encoder<Encoding::Quantize, float>
     {
         const double min = quantize.min;
         const double max = quantize.max;
-        const double clamped = value >= quantize.min ? std::min(static_cast<double>(value), max) : min;
+        const double clamped = value >= quantize.min ? Math::Min(static_cast<double>(value), max) : min;
         const double scaled = (clamped - min) * (static_cast<double>(steps) / (max - min));
 
-        return static_cast<u32>(std::min(std::round(scaled), static_cast<double>(steps)));
+        return static_cast<u32>(Math::Min(std::round(scaled), static_cast<double>(steps)));
     }
 
     static float ToValue(u32 index, const Encoding::Quantize& quantize, u64 steps)
@@ -882,7 +882,7 @@ struct Encoder<Encoding::UnitQuat, Math::Quaternion<T>>
             if (index != packed.largest)
             {
                 const double component = std::clamp(components[index] * sign, -Limit, Limit);
-                packed.indices[slot++] = static_cast<u32>(std::min(std::round((component + Limit) * scale), steps));
+                packed.indices[slot++] = static_cast<u32>(Math::Min(std::round((component + Limit) * scale), steps));
             }
         }
 
@@ -940,7 +940,7 @@ struct Encoder<Encoding::UnitQuat, Math::Quaternion<T>>
             return;
         }
 
-        components[largest] = std::sqrt(std::max(0.0, 1.0 - sum));
+        components[largest] = std::sqrt(Math::Max(0.0, 1.0 - sum));
 
         const double length = std::sqrt(std::fma(components[0], components[0], std::fma(components[1], components[1], std::fma(components[2], components[2], components[3] * components[3]))));
 

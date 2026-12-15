@@ -24,8 +24,8 @@ bool HasBitmapFlags(BitmapFlags flags, BitmapFlags wanted)
 
 u64 GetBitmapMipSize(const Bitmap& bitmap, u32 mip)
 {
-    const u64 width = (std::max)(bitmap.width >> mip, 1u);
-    const u64 height = (std::max)(bitmap.height >> mip, 1u);
+    const u64 width = Math::Max(bitmap.width >> mip, 1u);
+    const u64 height = Math::Max(bitmap.height >> mip, 1u);
     return bitmap.format == BitmapFormat::RGBA8 ? width * height * 4 : ((width + 3) / 4) * ((height + 3) / 4) * 16;
 }
 
@@ -57,7 +57,7 @@ namespace Graphics
         ImageDesc desc;
         desc.width = bitmap.width;
         desc.height = bitmap.height;
-        desc.mips = (std::max)(1u, bitmap.mip_count);
+        desc.mips = Math::Max(1u, bitmap.mip_count);
         desc.format = GetBitmapFormat(bitmap.format);
         desc.usage = ImageUsage::Sampled;
         desc.name = name;

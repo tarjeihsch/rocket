@@ -4,6 +4,7 @@
 #include <bit>
 
 #include "Assertion.h"
+#include "Math/MathTypes.h"
 
 BlockAllocator::BlockAllocator(u64 capacity, u64 alignment)
     : alignment(alignment)
@@ -174,7 +175,7 @@ bool BlockAllocator::Allocate(u64 size, Block& block)
         return false;
     }
 
-    const u64 block_size = (std::max)((size + alignment - 1) / alignment * alignment, alignment);
+    const u64 block_size = Math::Max((size + alignment - 1) / alignment * alignment, alignment);
     const u32 node = FindFree(block_size);
 
     if (node == NoNode)
@@ -219,7 +220,7 @@ bool BlockAllocator::Allocate(u64 size, Block& block)
 
     used_size += block_size;
     ++block_count;
-    high_water_mark = (std::max)(high_water_mark, block.offset + block_size);
+    high_water_mark = Math::Max(high_water_mark, block.offset + block_size);
     return true;
 }
 

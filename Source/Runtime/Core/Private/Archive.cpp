@@ -32,7 +32,7 @@ bool ArchiveWriter::Grow(u64 bits)
     }
 
     const u64 needed = (bit_count + bits + 7) / 8;
-    const u64 capacity = std::max({ needed, capacity_bits / 8 * 2, u64(64) });
+    const u64 capacity = Math::Max(needed, Math::Max(capacity_bits / 8 * 2, u64(64)));
 
     storage->resize(start + capacity);
     data = storage->data() + start;

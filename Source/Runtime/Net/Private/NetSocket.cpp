@@ -633,7 +633,7 @@ Task<NetAddress> Net::Resolve(std::string text, u16 default_port, bool ipv4_only
             for (const addrinfo* entry = list; entry != nullptr; entry = entry->ai_next)
             {
                 sockaddr_storage storage{};
-                std::memcpy(&storage, entry->ai_addr, (std::min)(static_cast<size_t>(entry->ai_addrlen), sizeof(storage)));
+                std::memcpy(&storage, entry->ai_addr, Math::Min(static_cast<size_t>(entry->ai_addrlen), sizeof(storage)));
                 const NetAddress address = FromSockaddr(storage);
 
                 if (address.IsValid() && (!ipv4_only || address.family == NetFamily::IPv4))

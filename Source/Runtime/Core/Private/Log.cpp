@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 
+#include <Math/MathTypes.h>
 #include <Utils/Time.h>
 
 #if defined(_WIN32)
@@ -130,7 +131,7 @@ namespace Log
         }
 
         const ConsoleMessage& queued = g_console_queue.front();
-        const size_t length = std::min<size_t>(queued.text.size(), capacity - 1);
+        const size_t length = Math::Min(queued.text.size(), static_cast<size_t>(capacity - 1));
 
         level = queued.level;
         seconds = Clock::GetDelta(g_start_ticks, queued.ticks).ToSeconds();

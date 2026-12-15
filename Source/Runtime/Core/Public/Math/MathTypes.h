@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cfloat>
 #include <cstddef>
+#include <type_traits>
 
 #include "CoreTypes.h"
 
@@ -20,6 +21,16 @@
 
 namespace Math
 {
+    inline constexpr uint8_t Min(uint8_t A, uint8_t B)
+    {
+        return A < B ? A : B;
+    }
+
+    inline constexpr uint8_t Max(uint8_t A, uint8_t B)
+    {
+        return A > B ? A : B;
+    }
+
     inline constexpr int32_t Min(int32_t A, int32_t B)
     {
         return A + ((B - A) & ((B - A) >> 31));
@@ -50,12 +61,44 @@ namespace Math
         return A > B ? A : B;
     }
 
+    inline constexpr int64_t Min(int64_t A, int64_t B)
+    {
+        return A < B ? A : B;
+    }
+
+    inline constexpr int64_t Max(int64_t A, int64_t B)
+    {
+        return A > B ? A : B;
+    }
+
     inline float Min(float A, float B)
     {
         return A < B ? A : B;
     }
 
     inline float Max(float A, float B)
+    {
+        return A > B ? A : B;
+    }
+
+    inline constexpr double Min(double A, double B)
+    {
+        return A < B ? A : B;
+    }
+
+    inline constexpr double Max(double A, double B)
+    {
+        return A > B ? A : B;
+    }
+
+    template<typename T> requires std::is_enum_v<T>
+    inline constexpr T Min(T A, T B)
+    {
+        return A < B ? A : B;
+    }
+
+    template<typename T> requires std::is_enum_v<T>
+    inline constexpr T Max(T A, T B)
     {
         return A > B ? A : B;
     }

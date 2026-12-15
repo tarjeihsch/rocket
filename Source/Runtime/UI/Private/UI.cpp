@@ -1481,7 +1481,7 @@ UI_API bool UI_InputText(const char* label, char* text, uint32_t capacity)
     std::string value(text);
     const bool changed = UI::InputText(label, &value);
 
-    const size_t length = std::min<size_t>(value.size(), capacity - 1);
+    const size_t length = Math::Min(value.size(), static_cast<size_t>(capacity - 1));
     std::memcpy(text, value.data(), length);
     text[length] = '\0';
 

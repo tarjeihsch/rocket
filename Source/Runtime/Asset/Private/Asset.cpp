@@ -142,7 +142,7 @@ static CookedFile LoadHeaderAndPayload(IAssetSource& source, const AssetRecord& 
         return {};
     }
 
-    file.data.resize(file.disk_size - std::min<u64>(bulk_size, file.disk_size));
+    file.data.resize(file.disk_size - Math::Min(bulk_size, file.disk_size));
 
     if (!source.Read(record, 0, file.data.data(), file.data.size()))
     {

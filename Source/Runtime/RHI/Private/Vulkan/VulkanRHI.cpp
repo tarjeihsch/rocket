@@ -241,16 +241,16 @@ namespace RHI
                 break;
         }
 
-        const uint32_t mip_count = std::max(1u, texture_desc.mip_level_count);
-        const uint32_t layer_count = std::max(1u, texture_desc.layer_count);
+        const uint32_t mip_count = Math::Max(1u, texture_desc.mip_level_count);
+        const uint32_t layer_count = Math::Max(1u, texture_desc.layer_count);
 
         VkImageCreateInfo texture_create_info = {};
         texture_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         texture_create_info.format = format;
-        texture_create_info.extent = { texture_desc.width, texture_desc.height, std::max(1u, texture_desc.depth) };
+        texture_create_info.extent = { texture_desc.width, texture_desc.height, Math::Max(1u, texture_desc.depth) };
         texture_create_info.mipLevels = mip_count;
         texture_create_info.arrayLayers = layer_count;
-        texture_create_info.samples = static_cast<VkSampleCountFlagBits>(std::max(1u, texture_desc.sample_count));
+        texture_create_info.samples = static_cast<VkSampleCountFlagBits>(Math::Max(1u, texture_desc.sample_count));
         texture_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
         texture_create_info.usage = image_usage_flags;
         texture_create_info.imageType = texture_type;
@@ -841,7 +841,7 @@ namespace RHI
 
         const VkFormat texture_format = GetVkFormat(format);
 
-        uint32_t new_image_count = std::max(requested_image_count, surface_capabilities.minImageCount);
+        uint32_t new_image_count = Math::Max(requested_image_count, surface_capabilities.minImageCount);
         if (surface_capabilities.maxImageCount > 0 && new_image_count > surface_capabilities.maxImageCount)
         {
             new_image_count = surface_capabilities.maxImageCount;
@@ -881,7 +881,7 @@ namespace RHI
 
         textures.resize(actual_image_count);
         present_semaphores.resize(actual_image_count, VK_NULL_HANDLE);
-        acquire_semaphores.resize(std::max(actual_image_count, max_frames_in_flight) + 1u, VK_NULL_HANDLE);
+        acquire_semaphores.resize(Math::Max(actual_image_count, max_frames_in_flight) + 1u, VK_NULL_HANDLE);
 
         VkSemaphoreCreateInfo semaphore_create_info = {};
         semaphore_create_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
@@ -1886,9 +1886,9 @@ namespace RHI
         result = vmaCreateAllocator(&memory_allocator_create_info, &g_memory_allocator);
         ensure(result == VK_SUCCESS);
 
-        const uint32_t sampled_texture_count = std::min<uint32_t>(g_adapter.max_sampled_textures, TEXTURE_COUNT);
-        const uint32_t storage_texture_count = std::min<uint32_t>(g_adapter.max_storage_textures, RW_TEXTURE_COUNT);
-        const uint32_t sampler_count = std::min<uint32_t>(g_adapter.max_samplers, SAMPLER_COUNT);
+        const uint32_t sampled_texture_count = Math::Min(g_adapter.max_sampled_textures, TEXTURE_COUNT);
+        const uint32_t storage_texture_count = Math::Min(g_adapter.max_storage_textures, RW_TEXTURE_COUNT);
+        const uint32_t sampler_count = Math::Min(g_adapter.max_samplers, SAMPLER_COUNT);
 
         const VkDescriptorSetLayoutBinding bindings[MAX_SHADER_BINDINGS] =
         {
@@ -2236,7 +2236,7 @@ namespace RHI
     {
         VulkanGPUSwapchain* swapchain = new VulkanGPUSwapchain();
         swapchain->format = desc.backbuffer_format;
-        swapchain->max_frames_in_flight = std::max(1u, desc.max_frames_in_flight);
+        swapchain->max_frames_in_flight = Math::Max(1u, desc.max_frames_in_flight);
 
 #if defined(_WIN32)
         const bool has_window = desc.window_platform.hwnd != nullptr;
@@ -2246,7 +2246,7 @@ namespace RHI
         const bool has_window = false;
 #endif
 
-        const uint32_t desired_image_count = std::max(1u, desc.backbuffer_count);
+        const uint32_t desired_image_count = Math::Max(1u, desc.backbuffer_count);
 
         if (!has_window)
         {

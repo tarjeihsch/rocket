@@ -392,8 +392,8 @@ namespace RHI
             throw std::invalid_argument("Texture copy format is required");
         }
 
-        const uint32_t width = std::max<uint32_t>(1u, desc.width >> mip);
-        const uint32_t height = std::max<uint32_t>(1u, desc.height >> mip);
+        const uint32_t width = Math::Max(1u, static_cast<uint32_t>(desc.width >> mip));
+        const uint32_t height = Math::Max(1u, static_cast<uint32_t>(desc.height >> mip));
 
         GPUTextureCopyFootprint footprint = {};
         footprint.row_size = compressed
@@ -402,7 +402,7 @@ namespace RHI
         footprint.row_pitch = footprint.row_size;
         footprint.row_count = compressed ? (height + 3u) / 4u : height;
         footprint.slice_pitch = footprint.row_pitch * footprint.row_count;
-        footprint.size = footprint.slice_pitch * std::max<uint32_t>(1u, desc.depth >> mip);
+        footprint.size = footprint.slice_pitch * Math::Max(1u, static_cast<uint32_t>(desc.depth >> mip));
         footprint.offset_alignment = std::lcm(4u, block_size);
         return footprint;
     }

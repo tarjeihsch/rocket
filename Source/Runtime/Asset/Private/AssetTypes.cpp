@@ -186,12 +186,12 @@ bool PackageAssetSource::Read(const AssetRecord& record, u64 offset, void* desti
     for (u64 index = first; index <= last; ++index)
     {
         const u64 block_start = index * BlockSize;
-        const u64 block_size = (std::min)(BlockSize, record.size - block_start);
+        const u64 block_size = Math::Min(BlockSize, record.size - block_start);
         const std::span<const u8> block(stored.data() + (block_offsets[base + index] - start), block_offsets[base + index + 1] - block_offsets[base + index]);
 
         // The part of the block the range takes, and where it goes.
-        const u64 from = (std::max)(offset, block_start) - block_start;
-        const u64 to = (std::min)(offset + size, block_start + block_size) - block_start;
+        const u64 from = Math::Max(offset, block_start) - block_start;
+        const u64 to = Math::Min(offset + size, block_start + block_size) - block_start;
         u8* target = static_cast<u8*>(destination) + (block_start + from - offset);
 
         if (block.size() == block_size)

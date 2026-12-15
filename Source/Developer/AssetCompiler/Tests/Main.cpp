@@ -270,7 +270,7 @@ static void TestPackage()
 
         // The whole file, a range from inside its first block, one across the edge of two
         // blocks and its last byte.
-        const u64 edge = std::min<u64>(AssetPackageIndex::BlockSize - 3, loose.size() - 7);
+        const u64 edge = Math::Min(AssetPackageIndex::BlockSize - 3, static_cast<u64>(loose.size() - 7));
         const std::pair<u64, u64> ranges[] = { { 0, loose.size() }, { 1, loose.size() - 1 }, { edge, 7 }, { loose.size() - 1, 1 } };
 
         for (const auto [offset, size] : ranges)

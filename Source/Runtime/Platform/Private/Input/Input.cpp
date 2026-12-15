@@ -97,7 +97,7 @@ static bool CanRead(Input::Context context, Input::Device device)
 void Input::Capture(Context context, Device device)
 {
     Context& capture = g_device_captures[static_cast<uint8_t>(device)];
-    capture = std::min(capture, context);
+    capture = Math::Min(capture, context);
 }
 
 Vector2 Input::GetAxis2D()

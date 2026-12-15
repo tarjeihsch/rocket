@@ -187,7 +187,7 @@ static void* ResizeBlock(VMHeap& heap, void* block, size_t old_size, size_t new_
         return nullptr;
     }
 
-    std::memcpy(moved, block, std::min<size_t>(old_size, new_size));
+    std::memcpy(moved, block, Math::Min(old_size, new_size));
     FreeBlock(heap, block, old_size);
 
     return moved;
@@ -223,7 +223,7 @@ void* VMAllocate(void* user_data, void* block, size_t old_size, size_t new_size)
     }
 
     heap.used = heap.used - old_size + new_size;
-    heap.peak = std::max<size_t>(heap.peak, heap.used);
+    heap.peak = Math::Max(heap.peak, heap.used);
 
     ADD_COUNTER_STAT(Allocations, 1);
 

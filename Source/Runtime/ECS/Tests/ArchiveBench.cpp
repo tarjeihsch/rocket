@@ -194,7 +194,7 @@ namespace
             function();
 
             const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
-            best = (std::min)(best, seconds);
+            best = Math::Min(best, seconds);
             allocations = g_allocations.load() - allocations_before;
         }
 
@@ -218,7 +218,7 @@ namespace
 
     u32 Scaled(u32 count)
     {
-        return g_check_only ? (std::max)(count / 1000, 1u) : count;
+        return g_check_only ? Math::Max(count / 1000, 1u) : count;
     }
 }
 

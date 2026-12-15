@@ -40,7 +40,7 @@ JobDetail::ParallelForState* JobDetail::ParallelForState::Start(const Body P_Bod
     if (P_Grain == 0)
     {
         const uint64_t Target_Chunks = static_cast<uint64_t>(Worker_Count + 1) * Chunks_Per_Thread;
-        P_Grain = static_cast<uint32_t>((std::max)(uint64_t(1), (P_Count + Target_Chunks - 1) / Target_Chunks));
+        P_Grain = static_cast<uint32_t>(Math::Max(uint64_t(1), (P_Count + Target_Chunks - 1) / Target_Chunks));
     }
 
     // 64 bits, so that a count near the limit does not wrap on the way.
@@ -106,7 +106,7 @@ void JobDetail::ParallelForState::Work()
             break;
         }
 
-        const uint64_t End = (std::min)(Begin + M_Grain, static_cast<uint64_t>(M_Count));
+        const uint64_t End = Math::Min(Begin + M_Grain, static_cast<uint64_t>(M_Count));
 
         M_Body(M_Context, static_cast<uint32_t>(Begin), static_cast<uint32_t>(End));
         ++Finished;

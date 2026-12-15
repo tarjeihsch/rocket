@@ -85,7 +85,7 @@ namespace
         while (bit_count > 0)
         {
             Field field = RandomField(random);
-            field.bits = std::min(field.bits, bit_count);
+            field.bits = Math::Min(field.bits, bit_count);
             field.value &= static_cast<u32>(ArchiveLowBits(field.bits));
 
             writer.WriteBits(field.value, field.bits);
@@ -212,7 +212,7 @@ static void TestBufferSizes()
 
         while (reader.GetBitsRemaining() > 0)
         {
-            const u32 bits = std::min<u32>(random() % 32 + 1, reader.GetBitsRemaining());
+            const u32 bits = Math::Min(static_cast<u32>(random() % 32 + 1), static_cast<u32>(reader.GetBitsRemaining()));
             assert(reader.ReadBits(bits) == ArchiveLowBits(bits));
         }
 
@@ -1373,7 +1373,7 @@ static void TestQuantize()
     for (const Encoding::Quantize& quantize : encodings)
     {
         const u32 bits = GetMaxBits<float>(quantize);
-        const double magnitude = std::max(std::abs(quantize.min), std::abs(quantize.max));
+        const double magnitude = Math::Max(std::abs(quantize.min), std::abs(quantize.max));
         const double bound = quantize.precision / 2.0 + magnitude * std::numeric_limits<float>::epsilon();
 
         // min and max read back exactly.
@@ -1398,7 +1398,7 @@ static void TestQuantize()
 
             const double error = std::abs(static_cast<double>(read) - value);
             assert(error <= bound);
-            worst = std::max(worst, error);
+            worst = Math::Max(worst, error);
         }
 
         std::printf("Quantize [%g, %g] by %g: %u bits, worst error %g\n", quantize.min, quantize.max, quantize.precision, bits, worst);
@@ -1507,7 +1507,7 @@ static void TestUnitQuat()
                 std::printf("%u bits: (%g, %g, %g, %g) read as (%g, %g, %g, %g), %g > %g\n", bits, rotation.w, rotation.wi, rotation.wj, rotation.wk, read.w, read.wi, read.wj, read.wk, angle, bound);
             }
             assert(angle <= bound);
-            worst = std::max(worst, angle);
+            worst = Math::Max(worst, angle);
         }
 
         std::printf("UnitQuat %u bits: worst error %g degrees\n", bits, worst * 180.0 / 3.14159265358979);
