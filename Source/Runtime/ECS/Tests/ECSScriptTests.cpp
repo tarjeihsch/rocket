@@ -102,12 +102,13 @@ struct TestLight
     Kind kind;
     Vector3 color;
     float intensity;
+    std::array<u64, 3> masks;
 };
 
 template<> struct ComponentMetadata<TestLight>
 {
     static constexpr std::string_view ComponentName = "light";
-    static constexpr auto members = std::tuple{ ComponentField{ "kind", &TestLight::kind }, ComponentField{ "color", &TestLight::color }, ComponentField{ "intensity", &TestLight::intensity } };
+    static constexpr auto members = std::tuple{ ComponentField{ "kind", &TestLight::kind }, ComponentField{ "color", &TestLight::color }, ComponentField{ "intensity", &TestLight::intensity }, ComponentField{ "masks", &TestLight::masks } };
 };
 
 // A component in level images that has no members, and one that has no name. Only the first
@@ -241,10 +242,16 @@ static void CheckLight()
         light.kind = 1
         light.color.y = 0.5
         light.intensity = 200
+
+        -- An array member is indexed from 0.
+        light.masks[0] = 5
+        light.masks[2] = 0xFFFFFFFFFFull
+        assert(light.masks[1] == 0 and light.masks[0] == 5)
     )", "=light"));
 
     const TestLight& light = ECS::GetComponent<TestLight>(0);
     assert(light.kind == TestLight::Kind::Point && light.color.y == 0.5f && light.intensity == 200.0f);
+    assert(light.masks[0] == 5 && light.masks[1] == 0 && light.masks[2] == 0xFFFFFFFFFFull);
 }
 
 // Only the components with a ComponentName are there to a script, whatever index it asks for.

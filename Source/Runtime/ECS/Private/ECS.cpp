@@ -398,7 +398,7 @@ ECS_API uint32_t ECS_GetComponentSize(uint32_t component)
 
 // Gives the member of a component at an index, or false past the last one. The names are
 // the string literals of the metadata.
-ECS_API bool ECS_GetField(uint32_t component, uint32_t index, const char** name, const char** type, uint32_t* offset)
+ECS_API bool ECS_GetField(uint32_t component, uint32_t index, const char** name, const char** type, uint32_t* offset, uint32_t* count)
 {
     const ComponentStorage* storage = GetScriptStorage(component);
 
@@ -412,6 +412,7 @@ ECS_API bool ECS_GetField(uint32_t component, uint32_t index, const char** name,
     *name = field.name.data();
     *type = field.type.data();
     *offset = static_cast<uint32_t>(field.offset);
+    *count = field.count;
 
     return true;
 }
@@ -609,6 +610,7 @@ Schema ECS::BuildSchema()
             described.type = field.type;
             described.offset = static_cast<u32>(field.offset);
             described.enumerators.assign(field.enumerators.begin(), field.enumerators.end());
+            described.count = field.count;
         }
     }
 

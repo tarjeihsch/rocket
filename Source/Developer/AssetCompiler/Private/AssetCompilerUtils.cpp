@@ -876,8 +876,8 @@ namespace AssetCompiler
         bytes.insert(bytes.end(), data, data + size);
     }
 
-    // The bytes of a field of a component, as the game lays the field out.
-    static std::vector<u8> EncodeField(const JsonDocument& document, const JsonNode& node, const FieldSchema& field, CompilationContext& context)
+    // The bytes of one value of a field of a component, as the game lays the field out.
+    static std::vector<u8> EncodeValue(const JsonDocument& document, const JsonNode& node, const FieldSchema& field, CompilationContext& context)
     {
         const auto type = std::ranges::find(FieldTypes, field.type, &FieldType::name);
 
@@ -977,6 +977,30 @@ namespace AssetCompiler
             }
 
             type->size == 4 ? AppendBytes(bytes, &narrow, sizeof(narrow)) : AppendBytes(bytes, &value, sizeof(value));
+        }
+
+        return bytes;
+    }
+
+    // An array takes up to its count of elements, and those left out keep their defaults.
+    static std::vector<u8> EncodeField(const JsonDocument& document, const JsonNode& node, const FieldSchema& field, CompilationContext& context)
+    {
+        if (field.count == 0)
+        {
+            return EncodeValue(document, node, field, context);
+        }
+
+        if (node.type != JsonNode::Type::Array || node.items.empty() || node.items.size() > field.count)
+        {
+            throw document.Fail("CK2012", std::format("expected an array of 1 to {} values", field.count), node);
+        }
+
+        std::vector<u8> bytes;
+
+        for (const JsonNode& item : node.items)
+        {
+            const std::vector<u8> element = EncodeValue(document, item, field, context);
+            bytes.insert(bytes.end(), element.begin(), element.end());
         }
 
         return bytes;

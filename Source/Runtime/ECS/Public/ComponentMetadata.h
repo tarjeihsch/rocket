@@ -93,6 +93,23 @@ template<> struct ECSCType<Vector4> { static constexpr std::string_view name = "
 template<> struct ECSCType<Quaternion> { static constexpr std::string_view name = "Quaternion"; };
 template<> struct ECSCType<LinearColor> { static constexpr std::string_view name = "LinearColor"; };
 
+// An array member is a fixed number of its element, which the scripts index from 0.
+template<typename T>
+struct ECSArray
+{
+    using Element = T;
+    static constexpr u32 count = 0;
+};
+
+template<typename T, size_t N>
+struct ECSArray<std::array<T, N>>
+{
+    static_assert(N > 0 && ECSArray<T>::count == 0, "An array member holds at least one element, which is not an array");
+
+    using Element = T;
+    static constexpr u32 count = static_cast<u32>(N);
+};
+
 // The names of the values of an enum, which a level names them by. A game specializes it
 // beside the enum, with a name for every enumerator, at the index of its value:
 //
@@ -107,13 +124,15 @@ template<typename T>
 concept ECSEnumNamed = requires { ECSEnum<T>::names; };
 
 // A member of a component as the scripts see it: its name, the C name of its type, where it
-// is in the component, and the names of its values when it is an enum that has them.
+// is in the component, and the names of its values when it is an enum that has them. An array
+// has the type of its element and the number of them, which is 0 for a member of one value.
 struct ECSField
 {
     std::string_view name;
     std::string_view type;
     size_t offset;
     std::span<const std::string_view> enumerators;
+    u32 count = 0;
 };
 
 namespace ECS
@@ -124,14 +143,15 @@ namespace ECS
         const char* base = reinterpret_cast<const char*>(&sample);
         const char* address = reinterpret_cast<const char*>(&(sample.*field.pointer));
 
+        using Element = typename ECSArray<Type>::Element;
         std::span<const std::string_view> enumerators;
 
-        if constexpr (ECSEnumNamed<Type>)
+        if constexpr (ECSEnumNamed<Element>)
         {
-            enumerators = ECSEnum<Type>::names;
+            enumerators = ECSEnum<Element>::names;
         }
 
-        return ECSField{ field.name, ECSCType<Type>::name, static_cast<size_t>(address - base), enumerators };
+        return ECSField{ field.name, ECSCType<Element>::name, static_cast<size_t>(address - base), enumerators, ECSArray<Type>::count };
     }
 
     // The fields of a component, from the members its metadata names.

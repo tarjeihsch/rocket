@@ -210,6 +210,8 @@ struct FieldSchema
     std::string type;
     u32 offset = 0;
     std::vector<std::string> enumerators;
+    // The elements of an array, of the type, or 0 for one value.
+    u32 count = 0;
 
     static void Serialize(auto& archive, auto& field)
     {
@@ -217,6 +219,7 @@ struct FieldSchema
         archive.Serialize(field.type);
         archive.Serialize(field.offset);
         archive.Serialize(field.enumerators);
+        archive.Serialize(field.count);
     }
 };
 
@@ -243,7 +246,7 @@ struct ComponentSchema
 struct Schema
 {
     static constexpr u32 Magic = 0x4D484353u;
-    static constexpr u32 Version = 2;
+    static constexpr u32 Version = 3;
 
     u32 max_actors = 0;
     std::vector<ComponentSchema> components;

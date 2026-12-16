@@ -103,7 +103,7 @@ uint32_t ECS_GetActorCount();
 bool ECS_SpawnLevel(uint64_t level);
 uint32_t ECS_FindComponent(const char* name);
 uint32_t ECS_GetComponentSize(uint32_t component);
-bool ECS_GetField(uint32_t component, uint32_t index, const char** name, const char** type, uint32_t* offset);
+bool ECS_GetField(uint32_t component, uint32_t index, const char** name, const char** type, uint32_t* offset, uint32_t* count);
 void* ECS_AddComponent(uint32_t actor, uint32_t component);
 void* ECS_GetComponent(uint32_t actor, uint32_t component);
 bool ECS_HasComponent(uint32_t actor, uint32_t component);
@@ -713,15 +713,17 @@ local function declare(id, name)
     local field_name = ffi.new("const char*[1]")
     local field_type = ffi.new("const char*[1]")
     local field_offset = ffi.new("uint32_t[1]")
+    local field_count = ffi.new("uint32_t[1]")
 
     local members = {}
     local offsets = {}
     local index = 0
 
-    while C.ECS_GetField(id, index, field_name, field_type, field_offset) do
+    while C.ECS_GetField(id, index, field_name, field_type, field_offset, field_count) do
         local member = ffi.string(field_name[0])
+        local count = field_count[0] > 0 and ("[" .. field_count[0] .. "]") or ""
 
-        members[#members + 1] = ffi.string(field_type[0]) .. " " .. member .. ";"
+        members[#members + 1] = ffi.string(field_type[0]) .. " " .. member .. count .. ";"
         offsets[member] = field_offset[0]
         index = index + 1
     end

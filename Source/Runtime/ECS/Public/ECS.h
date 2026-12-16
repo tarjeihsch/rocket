@@ -185,7 +185,10 @@ extern "C"
     ECS_API const char* ECS_GetComponentName(uint32_t component);
 
     ECS_API uint32_t ECS_GetComponentSize(uint32_t component);
-    ECS_API bool ECS_GetField(uint32_t component, uint32_t index, const char** name, const char** type, uint32_t* offset);
+
+    // The count is the number of elements of an array member, which has the type of its
+    // element, and 0 for a member of one value.
+    ECS_API bool ECS_GetField(uint32_t component, uint32_t index, const char** name, const char** type, uint32_t* offset, uint32_t* count);
 
     // The name of the value of an enum member, by the index of the member as ECS_GetField
     // gives it, or null when the member has no name for the value.

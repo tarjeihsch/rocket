@@ -82,6 +82,7 @@ struct Dial
     Mode mode = Mode::On;
     u8 reserved[3] = {};
     float value = 0.5f;
+    std::array<float, 2> range = { 0.25f, 0.75f };
 };
 
 template<> struct ComponentMetadata<Dial>
@@ -89,7 +90,8 @@ template<> struct ComponentMetadata<Dial>
     static constexpr std::string_view ComponentName = "dial";
     static constexpr auto members = std::tuple{
         ComponentField{ "mode", &Dial::mode },
-        ComponentField{ "value", &Dial::value } };
+        ComponentField{ "value", &Dial::value },
+        ComponentField{ "range", &Dial::range } };
 };
 
 // A component without data.
@@ -302,11 +304,14 @@ static void CheckSchema()
     assert(marker.stride == 0 && marker.initial.empty() && marker.fields.empty());
 
     const ComponentSchema& dial = FindSchema(schema, "dial");
-    assert(dial.stride == sizeof(Dial) && dial.initial.size() == sizeof(Dial) && dial.fields.size() == 2);
+    assert(dial.stride == sizeof(Dial) && dial.initial.size() == sizeof(Dial) && dial.fields.size() == 3);
     assert(dial.fields[0].name == "mode" && dial.fields[0].type == "uint8_t" && dial.fields[0].offset == offsetof(Dial, mode));
     assert((dial.fields[0].enumerators == std::vector<std::string>{ "off", "on" }));
     assert(dial.fields[1].name == "value" && dial.fields[1].type == "float" && dial.fields[1].offset == offsetof(Dial, value));
-    assert(dial.fields[1].enumerators.empty());
+    assert(dial.fields[1].enumerators.empty() && dial.fields[1].count == 0);
+
+    // An array is its element's type and the number of them.
+    assert(dial.fields[2].name == "range" && dial.fields[2].type == "float" && dial.fields[2].offset == offsetof(Dial, range) && dial.fields[2].count == 2);
 
     float initial_value;
     std::memcpy(&initial_value, dial.initial.data() + offsetof(Dial, value), sizeof(float));
@@ -328,6 +333,7 @@ static void CheckSchema()
     const ComponentSchema& loaded_dial = FindSchema(loaded, "dial");
     assert(loaded_dial.hash == dial.hash && loaded_dial.initial == dial.initial);
     assert(loaded_dial.fields[0].enumerators == dial.fields[0].enumerators && loaded_dial.fields[1].offset == dial.fields[1].offset);
+    assert(loaded_dial.fields[2].count == 2 && loaded_dial.fields[1].count == 0);
 
     std::vector<u8> foreign = bytes;
     foreign[0] ^= 1;

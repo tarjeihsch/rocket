@@ -649,6 +649,38 @@ static void TestMountsReferenceEachOther()
     assert(!test.Cook().first);
 }
 
+// An array field takes up to its count of values, and the elements left out keep their defaults.
+static void TestLevelArrays()
+{
+    CookTest test;
+
+    Schema schema;
+    schema.max_actors = 4;
+    schema.components.push_back({ "sprite", 1, 8, 4, std::vector<u8>(8), { { "image", "uint64_t", 0, {} } } });
+    schema.components.push_back({ "tags", 2, 16, 4, std::vector<u8>(16, 0xAB), { { "ids", "uint32_t", 0, {}, 4 } } });
+
+    std::vector<u8> data;
+    ArchiveWriter writer(data);
+    writer << schema;
+    writer.Finish();
+    assert(SaveFileAtomic(test.settings.schema, data) == SaveResult::Written);
+
+    WriteText(test.game / "Tags.level.json", R"({"actors": [{"tags": {"ids": [287454020, 1432778632]}}]})");
+    assert(test.Cook().first);
+
+    std::vector<u8> level;
+    assert(TryLoadFile(test.settings.output / "Game/Tags.level", level));
+    const u8 row[] = { 0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB };
+    assert(std::ranges::search(level, row).begin() != level.end());
+
+    // More values than the array holds, or one value in place of an array, fail.
+    WriteText(test.game / "Tags.level.json", R"({"actors": [{"tags": {"ids": [1, 2, 3, 4, 5]}}]})");
+    assert(!test.Cook().first);
+
+    WriteText(test.game / "Tags.level.json", R"({"actors": [{"tags": {"ids": 1}}]})");
+    assert(!test.Cook().first);
+}
+
 static void TestPackageIndexesTheManifestFirst()
 {
     CookTest test;
@@ -788,6 +820,7 @@ int main()
     TestCookCompilesOnlyWhatChanged();
     TestPlanningErrorKeepsOutputs();
     TestMountsReferenceEachOther();
+    TestLevelArrays();
     TestPackageIndexesTheManifestFirst();
     TestTextureSettingsReachTheBitmap();
     TestAudioSamplesAre16Bit();
