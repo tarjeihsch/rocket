@@ -259,6 +259,38 @@ using ShaderHandle   = AssetHandle<Shader>;
 using LevelHandle    = AssetHandle<Level>;
 using AudioHandle    = AssetHandle<AudioClip>;
 
+// A setting of a config: the variable it names and its value, as the text CVarBase::SetString reads.
+struct ConfigEntry
+{
+    std::string name;
+    std::string value;
+
+    static void Serialize(auto& archive, auto& entry)
+    {
+        archive.Serialize(entry.name);
+        archive.Serialize(entry.value);
+    }
+};
+
+// A configuration file, cooked from a .config.json with the configs it extends folded in.
+// Loading it sets the variables it names, and so does every reload of it.
+struct Config
+{
+    // 'CNFG' read as a little-endian u32.
+    static constexpr u32 AssetMagic = 0x47464E43u;
+    static constexpr u32 AssetVersion = 1;
+    static constexpr std::string_view AssetName = "Config";
+
+    std::vector<ConfigEntry> entries;
+
+    static void Serialize(auto& archive, auto& config)
+    {
+        archive.Serialize(config.entries);
+    }
+
+    static Task<bool> OnLoaded(AssetId id, const Config& config, const BulkReader& bulk);
+};
+
 // Loads the assets of one cooked type, which the manager keeps by the magic in
 // the header of the file. The asset compiler turns source files into the layout
 // the C++ type declares, so AssetLoader<T> is the only implementation. Every

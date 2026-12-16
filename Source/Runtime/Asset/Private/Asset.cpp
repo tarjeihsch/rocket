@@ -699,6 +699,47 @@ void AssetManager::MountCooked(bool package)
     }
 }
 
+// The configs LoadConfig pinned, which the module lets go of as it shuts down.
+static std::vector<AssetId> s_configs;
+
+Task<bool> Config::OnLoaded(AssetId id, const Config& config, const BulkReader& bulk)
+{
+    for (const ConfigEntry& entry : config.entries)
+    {
+        CVarBase* var = CVarBase::Find(entry.name);
+
+        if (var == nullptr)
+        {
+            Log::Warning("[Config] %s: no variable is named %s\n", bulk.path.c_str(), entry.name.c_str());
+        }
+        else if (!var->SetString(entry.value))
+        {
+            Log::Warning("[Config] %s: %s does not take '%s'\n", bulk.path.c_str(), entry.name.c_str(), entry.value.c_str());
+        }
+    }
+
+    CVarBase::ApplyCommandLine();
+
+    co_return true;
+}
+
+bool LoadConfig(std::string_view path)
+{
+    AssetManager& asset_manager = AssetManager::Get();
+    const AssetHandle<Config> config = asset_manager.Load<Config>(path);
+
+    if (!config.IsValid())
+    {
+        Log::Warning("[Config] %.*s did not load\n", static_cast<int>(path.size()), path.data());
+        return false;
+    }
+
+    asset_manager.Pin(config.id);
+    s_configs.push_back(config.id);
+
+    return true;
+}
+
 class AssetModule final : public IModule
 {
 public:
@@ -766,6 +807,8 @@ public:
 
     void Init() override
     {
+        AssetManager::Get().RegisterAsset<Config>();
+
         // After the coroutines of the loads have been pumped, so a reload does not
         // start in the middle of one.
         TickScheduler::Register(TickScheduler::Stage::PreSimulation, 12, "AssetHotReload", TickHotReload);
@@ -785,6 +828,13 @@ public:
 #endif
 
         s_compiler_session.reset();
+
+        for (const AssetId config : s_configs)
+        {
+            AssetManager::Get().Unpin(config);
+        }
+
+        s_configs.clear();
 
         AssetManager::Get().Shutdown();
     }
@@ -829,6 +879,11 @@ extern "C"
     ASSET_API void Asset_MountCooked(bool package)
     {
         AssetManager::Get().MountCooked(package);
+    }
+
+    ASSET_API bool Asset_LoadConfig(const char* path)
+    {
+        return LoadConfig(path);
     }
 
     ASSET_API uint64_t Asset_Find(const char* path)

@@ -7,6 +7,7 @@
 #include <vector>
 #include <Assertion.h>
 #include <CExec.h>
+#include <CommandLine.h>
 #include <Log.h>
 
 namespace
@@ -121,6 +122,17 @@ bool CVarBase::SetFromLine(std::string_view line)
     const size_t value_end = value.find_last_not_of(" \t\r\n");
 
     return var->SetString(value.substr(0, value_end + 1));
+}
+
+void CVarBase::ApplyCommandLine()
+{
+    for (const std::string_view line : CommandLine::GetArgValues("-cvar"))
+    {
+        if (!SetFromLine(line))
+        {
+            Log::Warning("-cvar \"%.*s\": no such variable, or not a value it takes", static_cast<int>(line.size()), line.data());
+        }
+    }
 }
 
 std::span<CVarBase* const> CVarBase::GetAll()

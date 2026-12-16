@@ -362,6 +362,9 @@ extern "C"
     // game is a shared library.
     ASSET_API void Asset_MountCooked(bool package);
 
+    // LoadConfig, for the program, as Asset_MountCooked is.
+    ASSET_API bool Asset_LoadConfig(const char* path);
+
     // 0 (InvalidAssetId) when the manifest does not list the path.
     ASSET_API uint64_t Asset_Find(const char* path);
 
@@ -378,6 +381,13 @@ extern "C"
     ASSET_API void Asset_Retain(uint64_t id);
     ASSET_API void Asset_Release(uint64_t id);
 }
+
+// Loads the config cooked at path, such as "Game/Config/Default.config", which sets the
+// variables it names, then applies the command line's -cvar over them. The config stays
+// loaded until shutdown, so editing its source sets them again. The program calls it once
+// the cooked assets are mounted, before the modules that read the variables in their Init.
+// Returns whether the config loaded.
+bool LoadConfig(std::string_view path);
 
 // Lets go of every pin Asset_Retain still holds. The VM calls it as it shuts down, ahead of
 // the asset manager's own shutdown.
