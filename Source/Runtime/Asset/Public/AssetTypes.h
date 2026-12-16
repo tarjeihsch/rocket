@@ -169,6 +169,32 @@ SaveResult SaveAsset(const std::filesystem::path& path, T& asset, const Links& l
     return SaveFileAtomic(path, data);
 }
 
+// Reads the header and payload of a file SaveAsset wrote, refusing one of another type or
+// version. Returns whether it read the asset.
+template<typename T>
+bool LoadAsset(const std::filesystem::path& path, T& asset)
+{
+    std::vector<u8> data;
+
+    if (!TryLoadFile(path, data))
+    {
+        return false;
+    }
+
+    ArchiveReader reader(data);
+    AssetHeader header;
+    reader >> header;
+
+    if (!reader.Check(header.magic == T::AssetMagic && header.version == T::AssetVersion))
+    {
+        return false;
+    }
+
+    SerializeAssetPayload(reader, asset);
+
+    return !reader.IsError();
+}
+
 // Indexes the cooked files under the directory in Assets.manifest, each with the ID, type,
 // size, hash and links its header gives. Refuses two paths with one ID, a dependency that
 // was not cooked and a dependency cycle, which the runtime would meet as the wrong asset or

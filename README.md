@@ -50,6 +50,12 @@ cooked assets are mounted, the program calls `LoadConfig("Game/Config/Default.co
 before the modules that read the variables. Editing the source while the game runs sets
 the variables again.
 
+The settings the user chooses, such as in an options menu, are a config of their own that
+the program writes: `UserConfig::Load(GetUserDirectory("MyGame") / "User.config")` reads it and
+sets what it holds over the cooked configs, `UserConfig::Set` sets a variable and records it,
+and `UserConfig::Save` writes the file through the same `Serialize` the cooked configs are read
+with. Scripts call `SetUserConfig`, `RemoveUserConfig` and `SaveUserConfig`.
+
 The command line wins over every config: `-cvar "audio_master_volume 0.5"`. A main
 calls `CVarBase::ApplyCommandLine()` once its modules are attached, so `-cvar` also sets the
 variables read before any config loads.
