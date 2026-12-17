@@ -169,32 +169,6 @@ SaveResult SaveAsset(const std::filesystem::path& path, T& asset, const Links& l
     return SaveFileAtomic(path, data);
 }
 
-// Reads the header and payload of a file SaveAsset wrote, refusing one of another type or
-// version. Returns whether it read the asset.
-template<typename T>
-bool LoadAsset(const std::filesystem::path& path, T& asset)
-{
-    std::vector<u8> data;
-
-    if (!TryLoadFile(path, data))
-    {
-        return false;
-    }
-
-    ArchiveReader reader(data);
-    AssetHeader header;
-    reader >> header;
-
-    if (!reader.Check(header.magic == T::AssetMagic && header.version == T::AssetVersion))
-    {
-        return false;
-    }
-
-    SerializeAssetPayload(reader, asset);
-
-    return !reader.IsError();
-}
-
 // Indexes the cooked files under the directory in Assets.manifest, each with the ID, type,
 // size, hash and links its header gives. Refuses two paths with one ID, a dependency that
 // was not cooked and a dependency cycle, which the runtime would meet as the wrong asset or
@@ -284,38 +258,6 @@ using FontHandle     = AssetHandle<Font>;
 using ShaderHandle   = AssetHandle<Shader>;
 using LevelHandle    = AssetHandle<Level>;
 using AudioHandle    = AssetHandle<AudioClip>;
-
-// A setting of a config: the variable it names and its value, as the text CVarBase::SetString reads.
-struct ConfigEntry
-{
-    std::string name;
-    std::string value;
-
-    static void Serialize(auto& archive, auto& entry)
-    {
-        archive.Serialize(entry.name);
-        archive.Serialize(entry.value);
-    }
-};
-
-// A configuration file, cooked from a .config.json with the configs it extends folded in.
-// Loading it sets the variables it names, and so does every reload of it.
-struct Config
-{
-    // 'CNFG' read as a little-endian u32.
-    static constexpr u32 AssetMagic = 0x47464E43u;
-    static constexpr u32 AssetVersion = 1;
-    static constexpr std::string_view AssetName = "Config";
-
-    std::vector<ConfigEntry> entries;
-
-    static void Serialize(auto& archive, auto& config)
-    {
-        archive.Serialize(config.entries);
-    }
-
-    static Task<bool> OnLoaded(AssetId id, const Config& config, const BulkReader& bulk);
-};
 
 // Loads the assets of one cooked type, which the manager keeps by the magic in
 // the header of the file. The asset compiler turns source files into the layout

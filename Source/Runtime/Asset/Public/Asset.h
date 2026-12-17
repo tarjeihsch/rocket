@@ -362,15 +362,6 @@ extern "C"
     // game is a shared library.
     ASSET_API void Asset_MountCooked(bool package);
 
-    // LoadConfig, for the program, as Asset_MountCooked is.
-    ASSET_API bool Asset_LoadConfig(const char* path);
-
-    // UserConfig, for the scripts, such as an options menu, and for the program.
-    ASSET_API void UserConfig_Load(const char* path);
-    ASSET_API bool UserConfig_Set(const char* name, const char* value);
-    ASSET_API void UserConfig_Remove(const char* name);
-    ASSET_API bool UserConfig_Save();
-
     // 0 (InvalidAssetId) when the manifest does not list the path.
     ASSET_API uint64_t Asset_Find(const char* path);
 
@@ -386,32 +377,6 @@ extern "C"
     // is ignored.
     ASSET_API void Asset_Retain(uint64_t id);
     ASSET_API void Asset_Release(uint64_t id);
-}
-
-// Loads the config cooked at path, such as "Game/Config/Default.config", which sets the
-// variables it names, then applies the command line's -cvar over them. The config stays
-// loaded until shutdown, so editing its source sets them again. The program calls it once
-// the cooked assets are mounted, before the modules that read the variables in their Init.
-// Returns whether the config loaded.
-bool LoadConfig(std::string_view path);
-
-// The settings the user chose, such as in an options menu, kept as a Config in a file of their
-// own, which wins over the cooked configs and loses to -cvar. Only what Set records is saved, so
-// the console and -cvar change nothing in the file, and the cooked configs stay free to change.
-namespace UserConfig
-{
-    // Reads the file, if there is one, and sets the variables it names. Save writes it back
-    // there, such as GetUserDirectory("MyGame") / "User.config".
-    void Load(const std::filesystem::path& path);
-
-    // Sets the variable and records the value. Returns false when no variable is named so
-    // or it does not take the value, which records nothing.
-    bool Set(std::string_view name, std::string_view value);
-
-    // Forgets the value, which gives the variable the one the cooked configs set back.
-    void Remove(std::string_view name);
-
-    SaveResult Save();
 }
 
 // Lets go of every pin Asset_Retain still holds. The VM calls it as it shuts down, ahead of

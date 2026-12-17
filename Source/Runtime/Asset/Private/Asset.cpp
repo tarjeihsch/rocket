@@ -699,147 +699,6 @@ void AssetManager::MountCooked(bool package)
     }
 }
 
-// The configs LoadConfig pinned, which the module lets go of as it shuts down.
-static std::vector<AssetId> s_configs;
-
-// The settings UserConfig records, and the file they are read from and saved to.
-static Config s_user_config;
-static std::filesystem::path s_user_config_path;
-
-static void ApplyConfig(const Config& config, std::string_view source)
-{
-    for (const ConfigEntry& entry : config.entries)
-    {
-        CVarBase* var = CVarBase::Find(entry.name);
-
-        if (var == nullptr)
-        {
-            Log::Warning("[Config] %.*s: no variable is named %s\n", static_cast<int>(source.size()), source.data(), entry.name.c_str());
-        }
-        else if (!var->SetString(entry.value))
-        {
-            Log::Warning("[Config] %.*s: %s does not take '%s'\n", static_cast<int>(source.size()), source.data(), entry.name.c_str(), entry.value.c_str());
-        }
-    }
-}
-
-Task<bool> Config::OnLoaded(AssetId id, const Config& config, const BulkReader& bulk)
-{
-    ApplyConfig(config, bulk.path);
-    ApplyConfig(s_user_config, s_user_config_path.string());
-    CVarBase::ApplyCommandLine();
-
-    co_return true;
-}
-
-void UserConfig::Load(const std::filesystem::path& path)
-{
-    std::error_code error;
-
-    s_user_config_path = path;
-    s_user_config.entries.clear();
-
-    if (std::filesystem::exists(path, error) && !LoadAsset(path, s_user_config))
-    {
-        Log::Warning("[Config] %s cannot be read, so the user's settings start over\n", path.string().c_str());
-        s_user_config.entries.clear();
-    }
-
-    ApplyConfig(s_user_config, path.string());
-    CVarBase::ApplyCommandLine();
-}
-
-bool UserConfig::Set(std::string_view name, std::string_view value)
-{
-    CVarBase* var = CVarBase::Find(name);
-
-    if (var == nullptr || !var->SetString(value))
-    {
-        return false;
-    }
-
-    const auto recorded = std::ranges::find_if(s_user_config.entries, [&](const ConfigEntry& entry)
-    {
-        return CVarBase::Find(entry.name) == var;
-    });
-
-    if (recorded != s_user_config.entries.end())
-    {
-        recorded->value = value;
-    }
-    else
-    {
-        s_user_config.entries.push_back({ var->GetName(), std::string(value) });
-    }
-
-    return true;
-}
-
-void UserConfig::Remove(std::string_view name)
-{
-    CVarBase* var = CVarBase::Find(name);
-
-    if (var == nullptr)
-    {
-        return;
-    }
-
-    std::erase_if(s_user_config.entries, [&](const ConfigEntry& entry)
-    {
-        return CVarBase::Find(entry.name) == var;
-    });
-
-    var->Reset();
-
-    for (const AssetId id : s_configs)
-    {
-        const AssetRef<Config> config = AssetManager::Get().Get(AssetHandle<Config>{ id });
-
-        if (!config.IsValid())
-        {
-            continue;
-        }
-
-        for (const ConfigEntry& entry : config->entries)
-        {
-            if (CVarBase::Find(entry.name) == var)
-            {
-                var->SetString(entry.value);
-            }
-        }
-    }
-
-    CVarBase::ApplyCommandLine();
-}
-
-SaveResult UserConfig::Save()
-{
-    if (s_user_config_path.empty())
-    {
-        Log::Warning("[Config] UserConfig::Save needs UserConfig::Load first, which names the file\n");
-        return SaveResult::Failed;
-    }
-
-    return SaveAsset(s_user_config_path, s_user_config);
-}
-
-bool LoadConfig(std::string_view path)
-{
-    AssetManager& asset_manager = AssetManager::Get();
-    const AssetHandle<Config> config = asset_manager.Load<Config>(path);
-
-    if (!config.IsValid())
-    {
-        Log::Warning("[Config] %.*s did not load\n", static_cast<int>(path.size()), path.data());
-        return false;
-    }
-
-    asset_manager.Pin(config.id);
-    s_configs.push_back(config.id);
-
-    return true;
-}
-
 class AssetModule final : public IModule
 {
 public:
@@ -907,8 +766,6 @@ public:
 
     void Init() override
     {
-        AssetManager::Get().RegisterAsset<Config>();
-
         // After the coroutines of the loads have been pumped, so a reload does not
         // start in the middle of one.
         TickScheduler::Register(TickScheduler::Stage::PreSimulation, 12, "AssetHotReload", TickHotReload);
@@ -928,13 +785,6 @@ public:
 #endif
 
         s_compiler_session.reset();
-
-        for (const AssetId config : s_configs)
-        {
-            AssetManager::Get().Unpin(config);
-        }
-
-        s_configs.clear();
 
         AssetManager::Get().Shutdown();
     }
@@ -979,31 +829,6 @@ extern "C"
     ASSET_API void Asset_MountCooked(bool package)
     {
         AssetManager::Get().MountCooked(package);
-    }
-
-    ASSET_API bool Asset_LoadConfig(const char* path)
-    {
-        return LoadConfig(path);
-    }
-
-    ASSET_API void UserConfig_Load(const char* path)
-    {
-        UserConfig::Load(path);
-    }
-
-    ASSET_API bool UserConfig_Set(const char* name, const char* value)
-    {
-        return UserConfig::Set(name, value);
-    }
-
-    ASSET_API void UserConfig_Remove(const char* name)
-    {
-        UserConfig::Remove(name);
-    }
-
-    ASSET_API bool UserConfig_Save()
-    {
-        return UserConfig::Save() != SaveResult::Failed;
     }
 
     ASSET_API uint64_t Asset_Find(const char* path)

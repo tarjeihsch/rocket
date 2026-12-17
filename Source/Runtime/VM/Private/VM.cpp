@@ -189,10 +189,6 @@ void Asset_LoadAsync(uint64_t id);
 void Asset_Retain(uint64_t id);
 void Asset_Release(uint64_t id);
 
-bool UserConfig_Set(const char* name, const char* value);
-void UserConfig_Remove(const char* name);
-bool UserConfig_Save();
-
 typedef struct {
     float volume, pitch, fade;
     uint8_t bus;
@@ -283,24 +279,6 @@ end
 
 function ReleaseAsset(id)
     C.Asset_Release(id)
-end
-
--- Sets a variable to a value the user chose, such as in an options menu, which SaveUserConfig
--- keeps for the next run. Returns whether the variable took the value.
---
---     SetUserConfig("audio_music_volume", 0.5)
---     SaveUserConfig()
-function SetUserConfig(name, value)
-    return C.UserConfig_Set(name, tostring(value))
-end
-
--- Forgets the value the user chose, which gives the variable the one the game ships back.
-function RemoveUserConfig(name)
-    C.UserConfig_Remove(name)
-end
-
-function SaveUserConfig()
-    return C.UserConfig_Save()
 end
 )lua";
 

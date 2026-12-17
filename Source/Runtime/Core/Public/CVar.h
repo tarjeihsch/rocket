@@ -156,11 +156,6 @@ public:
     // knowing about the other.
     static bool SetFromLine(std::string_view line);
 
-    // Sets the variable of each -cvar "name value" on the command line, and warns of the
-    // ones it cannot. A main calls it once its modules are attached, and each config
-    // calls it again after setting its own, so the command line wins over them.
-    static void ApplyCommandLine();
-
     static CVarBase* Find(std::string_view name);
 
     // Registration order, for the config file and the console listing.

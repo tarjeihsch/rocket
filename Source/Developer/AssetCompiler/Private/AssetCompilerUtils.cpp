@@ -126,8 +126,7 @@ namespace AssetCompiler
             { ::Level::AssetName, ".level", ::Level::AssetVersion },
             { ::Script::AssetName, ".script", ::Script::AssetVersion },
             { ::Shader::AssetName, ".shader", ::Shader::AssetVersion },
-            { ::AudioClip::AssetName, ".audio", ::AudioClip::AssetVersion },
-            { ::Config::AssetName, ".config", ::Config::AssetVersion }
+            { ::AudioClip::AssetName, ".audio", ::AudioClip::AssetVersion }
         };
 
         return kinds;
@@ -618,87 +617,6 @@ namespace AssetCompiler
         context.Write(Single(task, ::Script::AssetName)[0], [&](const auto& path, const Links& links, std::string& error)
         {
             return WriteScript(path, script, links, error);
-        });
-    }
-
-    // The names of nested objects join with '_', so { "audio": { "volume": 1 } } sets audio_volume.
-    static void ReadConfigValues(const JsonDocument& document, const JsonNode& node, const std::string& prefix, std::map<std::string, std::string>& values)
-    {
-        for (const auto& [key, value] : GetMembers(RequireObject(document, node)))
-        {
-            const std::string name = prefix.empty() ? std::string(key) : prefix + "_" + std::string(key);
-
-            switch (value->type)
-            {
-            case JsonNode::Type::Object:
-                ReadConfigValues(document, *value, name, values);
-                break;
-            case JsonNode::Type::Boolean:
-                values[name] = value->boolean ? "true" : "false";
-                break;
-            case JsonNode::Type::Integer:
-                values[name] = std::to_string(value->integer);
-                break;
-            case JsonNode::Type::Number:
-                values[name] = std::format("{}", value->number);
-                break;
-            case JsonNode::Type::String:
-                values[name] = value->string;
-                break;
-            default:
-                throw document.Fail("CK2012", "expected an object, true or false, a number or a string", *value);
-            }
-        }
-    }
-
-    // Reads the config it extends first, so its own values win.
-    static void ReadConfig(CompilationContext& context, const std::filesystem::path& path, std::vector<std::filesystem::path>& chain, std::map<std::string, std::string>& values)
-    {
-        const JsonDocument document = ParseJson(context.Read(path), path);
-        const JsonNode& root = RequireObject(document, document.root, { "extends", "values" });
-
-        chain.push_back(path.lexically_normal());
-
-        if (const JsonNode* extends = root.Find("extends"))
-        {
-            if (extends->type != JsonNode::Type::String)
-            {
-                throw document.Fail("CK2012", "expected the path of a config", *extends);
-            }
-
-            const std::filesystem::path base = (path.parent_path() / ToPath(extends->string)).lexically_normal();
-
-            if (std::ranges::find(chain, base) != chain.end())
-            {
-                throw document.Fail("CK2013", std::format("'{}' extends this config", extends->string), *extends);
-            }
-
-            ReadConfig(context, base, chain, values);
-        }
-
-        if (const JsonNode* own = root.Find("values"))
-        {
-            ReadConfigValues(document, *own, "", values);
-        }
-    }
-
-    static void CompileConfig(const CompilationTask& task, CompilationContext& context)
-    {
-        std::vector<std::filesystem::path> chain;
-        std::map<std::string, std::string> values;
-
-        ReadConfig(context, task.source, chain, values);
-
-        ::Config config;
-
-        for (const auto& [name, value] : values)
-        {
-            config.entries.push_back({ name, value });
-        }
-
-        context.Write(Single(task, ::Config::AssetName)[0], [&](const auto& path, const Links& links, std::string& error)
-        {
-            return Save(path, config, links, error);
         });
     }
 
@@ -1351,11 +1269,6 @@ namespace AssetCompiler
         return Single(task, ::Level::AssetName);
     }
 
-    static std::vector<Output> ConfigOutputs(const CompilationTask& task)
-    {
-        return Single(task, ::Config::AssetName);
-    }
-
     static std::vector<Compiler>& GetCompilerList()
     {
         static std::vector<Compiler> compilers =
@@ -1365,7 +1278,6 @@ namespace AssetCompiler
             { "FontCompilationTool", 1, { ".ttf", ".otf" }, {}, "", { "msdf-atlas-gen" }, FontOutputs, CompileFont },
             { "AudioCompilationTool", 1, { ".wav" }, {}, "audio", {}, AudioOutputs, CompileAudio },
             { "LevelCompilationTool", 1, { ".level.json" }, {}, "", {}, LevelOutputs, CompileLevel },
-            { "ConfigCompilationTool", 1, { ".config.json" }, {}, "", {}, ConfigOutputs, CompileConfig },
             { "ShaderCompilationTool", 4, { ".vert.hlsl", ".frag.hlsl", ".comp.hlsl" }, { ".hlsl", ".h" }, "shader", { "slangc" }, ShaderOutputs, CompileShader }
         };
 

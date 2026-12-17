@@ -6,7 +6,6 @@
 #include <filesystem>
 #include <fstream>
 #include <span>
-#include <string_view>
 
 inline std::vector<uint8_t> LoadFile(const char* path)
 {
@@ -41,7 +40,3 @@ SaveResult SaveFileAtomic(const std::filesystem::path& path, std::span<const u8>
 
 // Reads the whole file, and returns false instead of failing when it cannot.
 bool TryLoadFile(const std::filesystem::path& path, std::vector<u8>& data);
-
-// Where the program keeps the files of the user, such as their settings: %LOCALAPPDATA%\<app>
-// on Windows and $XDG_CONFIG_HOME/<app>, or ~/.config/<app>, on Linux. Not created here.
-std::filesystem::path GetUserDirectory(std::string_view app);
