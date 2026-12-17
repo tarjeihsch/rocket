@@ -5,6 +5,8 @@
 #include <array>
 #include <string>
 
+#include <CVar.h>
+
 std::bitset<255> g_current_key_state_data;
 std::bitset<255> g_previous_key_state_data;
 std::bitset<8> g_current_button_state_data;
@@ -20,7 +22,58 @@ std::string g_text_input;
 
 // For each device, the first context that captured it this frame. Game reads
 // last, so a device it holds is hidden from nobody.
-std::array<Input::Context, 2> g_device_captures = { Input::Context::Game, Input::Context::Game };
+std::array<Input::Context, 3> g_device_captures = { Input::Context::Game, Input::Context::Game, Input::Context::Game };
+
+// XInput's deadzones, which suit most gamepads.
+static CVar<float> s_stick_deadzone("gamepad_stick_deadzone", 0.24f, { 0.0f, 0.9f });
+static CVar<float> s_trigger_deadzone("gamepad_trigger_deadzone", 0.12f, { 0.0f, 0.9f });
+
+static constexpr size_t GamepadButtonCount = static_cast<size_t>(GamepadButton::RightStickRight) + 1;
+
+static bool s_gamepad_connected = false;
+static std::bitset<GamepadButtonCount> s_current_gamepad_buttons;
+static std::bitset<GamepadButtonCount> s_previous_gamepad_buttons;
+static std::array<float, static_cast<size_t>(GamepadAxis::RightTrigger) + 1> s_gamepad_axes{};
+
+// The axis each button from LeftTrigger on reads, and the way it is pushed.
+struct GamepadAxisButton
+{
+    GamepadAxis axis;
+    float sign;
+};
+
+static constexpr GamepadAxisButton GamepadAxisButtons[] = {
+    { GamepadAxis::LeftTrigger, 1.0f }, { GamepadAxis::RightTrigger, 1.0f },
+    { GamepadAxis::LeftY, 1.0f }, { GamepadAxis::LeftY, -1.0f }, { GamepadAxis::LeftX, -1.0f }, { GamepadAxis::LeftX, 1.0f },
+    { GamepadAxis::RightY, 1.0f }, { GamepadAxis::RightY, -1.0f }, { GamepadAxis::RightX, -1.0f }, { GamepadAxis::RightX, 1.0f },
+};
+
+static_assert(static_cast<size_t>(GamepadButton::LeftTrigger) + std::size(GamepadAxisButtons) == GamepadButtonCount);
+
+static float GetAxisButtonValue(GamepadButton button)
+{
+    const GamepadAxisButton& axis_button = GamepadAxisButtons[static_cast<size_t>(button) - static_cast<size_t>(GamepadButton::LeftTrigger)];
+    return Math::Max(s_gamepad_axes[static_cast<size_t>(axis_button.axis)] * axis_button.sign, 0.0f);
+}
+
+// Radial, so a stick pushed along a diagonal is not pulled onto an axis.
+static Vector2 ApplyStickDeadzone(Vector2 stick, float deadzone)
+{
+    const float length = stick.Length();
+
+    if (length <= deadzone)
+    {
+        return Vector2();
+    }
+
+    const float scale = Math::Min((length - deadzone) / (1.0f - deadzone), 1.0f) / length;
+    return Vector2(stick.x * scale, stick.y * scale);
+}
+
+static float ApplyTriggerDeadzone(float trigger, float deadzone)
+{
+    return trigger <= deadzone ? 0.0f : Math::Min((trigger - deadzone) / (1.0f - deadzone), 1.0f);
+}
 
 namespace Input::Internal
 {
@@ -68,7 +121,48 @@ namespace Input::Internal
         g_text_input.clear();
         g_previous_key_state_data = g_current_key_state_data;
         g_previous_button_state_data = g_current_button_state_data;
+        s_previous_gamepad_buttons = s_current_gamepad_buttons;
         g_device_captures.fill(Input::Context::Game);
+    }
+
+    void HandleGamepads(std::span<const GamepadState> gamepads)
+    {
+        std::bitset<GamepadButtonCount> buttons;
+        Vector2 sticks[2];
+        float triggers[2] = {};
+
+        for (const GamepadState& gamepad : gamepads)
+        {
+            for (size_t index = 0; index < gamepad.buttons.size(); ++index)
+            {
+                buttons[index + 1] = buttons[index + 1] || gamepad.buttons[index];
+            }
+
+            for (size_t stick = 0; stick < 2; ++stick)
+            {
+                const Vector2 value = ApplyStickDeadzone(Vector2(gamepad.axes[stick * 2], gamepad.axes[stick * 2 + 1]), s_stick_deadzone.Get());
+
+                if (value.LengthSquared() > sticks[stick].LengthSquared())
+                {
+                    sticks[stick] = value;
+                }
+            }
+
+            for (size_t trigger = 0; trigger < 2; ++trigger)
+            {
+                triggers[trigger] = Math::Max(triggers[trigger], ApplyTriggerDeadzone(gamepad.axes[4 + trigger], s_trigger_deadzone.Get()));
+            }
+        }
+
+        s_gamepad_connected = !gamepads.empty();
+        s_gamepad_axes = { sticks[0].x, sticks[0].y, sticks[1].x, sticks[1].y, triggers[0], triggers[1] };
+
+        for (size_t index = static_cast<size_t>(GamepadButton::LeftTrigger); index < GamepadButtonCount; ++index)
+        {
+            buttons[index] = GetAxisButtonValue(static_cast<GamepadButton>(index)) >= Input::GamepadPressPoint;
+        }
+
+        s_current_gamepad_buttons = buttons;
     }
 
     void HandleMoveEvent(Vector2 axis_2d)
@@ -222,4 +316,46 @@ float Input::GetButtonHoldTime(Button button, Context context)
 {
     uint8_t idx = static_cast<uint8_t>(button);
     return CanRead(context, Device::Mouse) && g_current_button_state_data[idx] ? g_button_hold_times[idx] : 0.0f;
+}
+
+bool Input::IsGamepadConnected()
+{
+    return s_gamepad_connected;
+}
+
+float Input::GetGamepadAxis(GamepadAxis axis, Context context)
+{
+    return CanRead(context, Device::Gamepad) ? s_gamepad_axes[static_cast<size_t>(axis)] : 0.0f;
+}
+
+bool Input::IsGamepadButtonDown(GamepadButton button, Context context)
+{
+    return CanRead(context, Device::Gamepad) && s_current_gamepad_buttons[static_cast<size_t>(button)];
+}
+
+bool Input::IsGamepadButtonPressed(GamepadButton button, Context context)
+{
+    const size_t index = static_cast<size_t>(button);
+    return CanRead(context, Device::Gamepad) && s_current_gamepad_buttons[index] && !s_previous_gamepad_buttons[index];
+}
+
+bool Input::IsGamepadButtonReleased(GamepadButton button, Context context)
+{
+    const size_t index = static_cast<size_t>(button);
+    return CanRead(context, Device::Gamepad) && !s_current_gamepad_buttons[index] && s_previous_gamepad_buttons[index];
+}
+
+float Input::GetGamepadButtonValue(GamepadButton button, Context context)
+{
+    if (!CanRead(context, Device::Gamepad) || button == GamepadButton::Unknown)
+    {
+        return 0.0f;
+    }
+
+    if (button >= GamepadButton::LeftTrigger)
+    {
+        return GetAxisButtonValue(button);
+    }
+
+    return s_current_gamepad_buttons[static_cast<size_t>(button)] ? 1.0f : 0.0f;
 }

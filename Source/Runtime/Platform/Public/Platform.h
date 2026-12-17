@@ -26,8 +26,9 @@
 // one of Context, left out for Context.Game. The key functions that take modifiers are
 // the same function with the modifiers after the key: they match those held and no
 // others, and left out or nil they are ignored. The cursor is returned as two numbers.
-// Key, Button, Modifier and Context hold the values of the enums by their names, and
-// modifiers are combined with bit.bor. The VM sets the input up when it starts.
+// Key, Button, GamepadButton, GamepadAxis, Modifier, Context and Device hold the values of
+// the enums by their names, and modifiers are combined with bit.bor. The VM sets the input
+// up when it starts.
 
 // The C bridge of the input module, the functions of Input.hpp that the scripts call. They are
 // defined in Platform.cpp, and a key or a button that is not one of the enum is answered as one
@@ -54,7 +55,15 @@ extern "C"
     PLATFORM_API bool Input_IsButtonHeldFor(uint32_t button, float seconds, uint32_t context);
     PLATFORM_API float Input_GetButtonHoldTime(uint32_t button, uint32_t context);
 
-    // Hides the device (0 the mouse, 1 the keyboard) from the contexts after the context
+    // A gamepad button or axis that is not one of the enum is answered as one at rest.
+    PLATFORM_API bool Input_IsGamepadConnected();
+    PLATFORM_API float Input_GetGamepadAxis(uint32_t axis, uint32_t context);
+    PLATFORM_API bool Input_IsGamepadButtonDown(uint32_t button, uint32_t context);
+    PLATFORM_API bool Input_IsGamepadButtonPressed(uint32_t button, uint32_t context);
+    PLATFORM_API bool Input_IsGamepadButtonReleased(uint32_t button, uint32_t context);
+    PLATFORM_API float Input_GetGamepadButtonValue(uint32_t button, uint32_t context);
+
+    // Hides the device (0 the mouse, 1 the keyboard, 2 the gamepads) from the contexts after the context
     // until the frame ends. A context or a device that is not one of the enum is ignored.
     PLATFORM_API void Input_Capture(uint32_t context, uint32_t device);
 

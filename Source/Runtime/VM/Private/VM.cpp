@@ -93,6 +93,12 @@ bool Input_IsKeyHeldFor(uint32_t key, float seconds, uint32_t context);
 float Input_GetKeyHoldTime(uint32_t key, uint32_t context);
 bool Input_IsButtonHeldFor(uint32_t button, float seconds, uint32_t context);
 float Input_GetButtonHoldTime(uint32_t button, uint32_t context);
+bool Input_IsGamepadConnected();
+float Input_GetGamepadAxis(uint32_t axis, uint32_t context);
+bool Input_IsGamepadButtonDown(uint32_t button, uint32_t context);
+bool Input_IsGamepadButtonPressed(uint32_t button, uint32_t context);
+bool Input_IsGamepadButtonReleased(uint32_t button, uint32_t context);
+float Input_GetGamepadButtonValue(uint32_t button, uint32_t context);
 void Input_Capture(uint32_t context, uint32_t device);
 void Window_CloseMainWindow();
 
@@ -596,10 +602,24 @@ Key = enum({
 
 Button = enum({ "Unknown", "Left", "Middle", "Right", "X1", "X2" })
 
+GamepadButton = enum({
+    "Unknown",
+    "A", "B", "X", "Y",
+    "LeftShoulder", "RightShoulder",
+    "Back", "Start", "Guide",
+    "LeftThumb", "RightThumb",
+    "DpadUp", "DpadRight", "DpadDown", "DpadLeft",
+    "LeftTrigger", "RightTrigger",
+    "LeftStickUp", "LeftStickDown", "LeftStickLeft", "LeftStickRight",
+    "RightStickUp", "RightStickDown", "RightStickLeft", "RightStickRight",
+})
+
+GamepadAxis = enum({ "LeftX", "LeftY", "RightX", "RightY", "LeftTrigger", "RightTrigger" })
+
 -- The modifiers are flags, which a set of them is made of with bit.bor.
 Modifier = { None = 0, Ctrl = 1, Shift = 2, Alt = 4 }
 Context = { Console = 0, UI = 1, Game = 2 }
-Device = { Mouse = 0, Keyboard = 1 }
+Device = { Mouse = 0, Keyboard = 1, Gamepad = 2 }
 
 local Game = Context.Game
 local axis = ffi.new("float[2]")
@@ -682,6 +702,30 @@ end
 
 function GetButtonHoldTime(button, context)
     return C.Input_GetButtonHoldTime(button, context or Game)
+end
+
+function IsGamepadConnected()
+    return C.Input_IsGamepadConnected()
+end
+
+function GetGamepadAxis(axis, context)
+    return C.Input_GetGamepadAxis(axis, context or Game)
+end
+
+function IsGamepadButtonDown(button, context)
+    return C.Input_IsGamepadButtonDown(button, context or Game)
+end
+
+function IsGamepadButtonPressed(button, context)
+    return C.Input_IsGamepadButtonPressed(button, context or Game)
+end
+
+function IsGamepadButtonReleased(button, context)
+    return C.Input_IsGamepadButtonReleased(button, context or Game)
+end
+
+function GetGamepadButtonValue(button, context)
+    return C.Input_GetGamepadButtonValue(button, context or Game)
 end
 
 -- Hides the device from the contexts after the context until the frame ends, so the game does not

@@ -1,5 +1,8 @@
 #pragma once
 
+#include <array>
+#include <span>
+
 #include <CoreTypes.h>
 #include <Math/Vector.h>
 #include <Event.h>
@@ -21,7 +24,11 @@ namespace Input
     {
         Mouse,
         Keyboard,
+        Gamepad,
     };
+
+    // How far a trigger or the direction of a stick is pushed before it is down as a button.
+    constexpr float GamepadPressPoint = 0.5f;
 
     // The keys that change what another key means. Each stands for the left and
     // the right key of its name, and a set of them is made with |.
@@ -79,9 +86,37 @@ namespace Input
     bool IsButtonHeldFor(Button button, float time_in_seconds, Context context = Context::Game);
     float GetButtonHoldTime(Button button, Context context = Context::Game);
 
+    // The gamepads read as one, as a single player holds whichever is at hand: a button is down
+    // while it is down on any of them, and each stick and trigger reads from the gamepad pushing it
+    // furthest. A stick or a trigger within its deadzone, which gamepad_stick_deadzone and
+    // gamepad_trigger_deadzone set, is at rest, and past it the value is rescaled to start from 0.
+    bool IsGamepadConnected();
+    float GetGamepadAxis(GamepadAxis axis, Context context = Context::Game);
+
+    bool IsGamepadButtonDown(GamepadButton button, Context context = Context::Game);
+    bool IsGamepadButtonPressed(GamepadButton button, Context context = Context::Game);
+    bool IsGamepadButtonReleased(GamepadButton button, Context context = Context::Game);
+
+    // From 0 to 1: how far a trigger or the direction of a stick is pushed, and all or nothing for
+    // the other buttons.
+    float GetGamepadButtonValue(GamepadButton button, Context context = Context::Game);
+
     namespace Internal
     {
+        // A gamepad as the platform reads it, before any deadzone.
+        struct GamepadState
+        {
+            // By GamepadButton, from A to DpadLeft.
+            std::array<bool, static_cast<size_t>(GamepadButton::DpadLeft)> buttons{};
+
+            // By GamepadAxis.
+            std::array<float, static_cast<size_t>(GamepadAxis::RightTrigger) + 1> axes{};
+        };
+
         void PostUpdate(float delta_time);
+
+        // Every gamepad connected, read with each pump of the messages.
+        void HandleGamepads(std::span<const GamepadState> gamepads);
 
         void HandleKeyDown(Key key, bool repeat);
         void HandleKeyUp(Key key);

@@ -161,6 +161,32 @@ enum class Key : uint8_t
     Grave
 };
 
+// The buttons of a gamepad in the standard layout, named by where they sit: A is the bottom face
+// button and Back the left of the middle ones. After DpadLeft come the triggers and the directions
+// of the sticks, which are down while pushed past Input::GamepadPressPoint.
+enum class GamepadButton : uint8_t
+{
+    Unknown = 0,
+
+    A, B, X, Y,
+    LeftShoulder, RightShoulder,
+    Back, Start, Guide,
+    LeftThumb, RightThumb,
+    DpadUp, DpadRight, DpadDown, DpadLeft,
+
+    LeftTrigger, RightTrigger,
+    LeftStickUp, LeftStickDown, LeftStickLeft, LeftStickRight,
+    RightStickUp, RightStickDown, RightStickLeft, RightStickRight
+};
+
+// The sticks run from -1 to 1 with +Y up, and the triggers from 0 to 1.
+enum class GamepadAxis : uint8_t
+{
+    LeftX, LeftY,
+    RightX, RightY,
+    LeftTrigger, RightTrigger
+};
+
 struct Modifier
 {
     uint8_t isShiftDown = false;

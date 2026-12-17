@@ -6,6 +6,7 @@
 #include "Window.h"
 #include "EventSink.h"
 
+#include <array>
 #include <mutex>
 #include <deque>
 #include <GLFW/glfw3.h>
@@ -46,6 +47,41 @@ private:
 };
 
 static EventQueue eventQueue;
+
+// GLFW reads gamepads when asked instead of sending events, so they are read with each pump. It
+// has +Y down on the sticks, and the triggers at rest at -1.
+static void PollGamepads()
+{
+    static_assert(GLFW_GAMEPAD_BUTTON_LAST + 1 == std::tuple_size_v<decltype(Input::Internal::GamepadState::buttons)>);
+
+    std::array<Input::Internal::GamepadState, GLFW_JOYSTICK_LAST + 1> gamepads;
+    size_t count = 0;
+
+    for (int joystick = GLFW_JOYSTICK_1; joystick <= GLFW_JOYSTICK_LAST; ++joystick)
+    {
+        GLFWgamepadstate state;
+
+        if (glfwGetGamepadState(joystick, &state) != GLFW_TRUE)
+        {
+            continue;
+        }
+
+        Input::Internal::GamepadState& gamepad = gamepads[count++];
+
+        for (int button = 0; button <= GLFW_GAMEPAD_BUTTON_LAST; ++button)
+        {
+            gamepad.buttons[button] = state.buttons[button] == GLFW_PRESS;
+        }
+
+        gamepad.axes = {
+            state.axes[GLFW_GAMEPAD_AXIS_LEFT_X], -state.axes[GLFW_GAMEPAD_AXIS_LEFT_Y],
+            state.axes[GLFW_GAMEPAD_AXIS_RIGHT_X], -state.axes[GLFW_GAMEPAD_AXIS_RIGHT_Y],
+            (state.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER] + 1.0f) * 0.5f, (state.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] + 1.0f) * 0.5f,
+        };
+    }
+
+    Input::Internal::HandleGamepads(std::span(gamepads.data(), count));
+}
 
 Application::Application()
 {
@@ -106,6 +142,8 @@ void Application::PumpMessageQueue()
     {
         ProcessDeferredEvent(event);
     }
+
+    PollGamepads();
 }
 
 void Application::EnqueueEvent(const Event& event)

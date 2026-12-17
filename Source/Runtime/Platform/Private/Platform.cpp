@@ -31,6 +31,10 @@ static_assert(u8(Key::F1) == 60 && u8(Key::F12) == 71 && u8(Key::Grave) == 72);
 static_assert(u8(Button::Unknown) == 0 && u8(Button::Left) == 1 && u8(Button::Middle) == 2 && u8(Button::Right) == 3 && u8(Button::X1) == 4 && u8(Button::X2) == 5);
 static_assert(u8(Input::ModifierKey::None) == 0 && u8(Input::ModifierKey::Ctrl) == 1 && u8(Input::ModifierKey::Shift) == 2 && u8(Input::ModifierKey::Alt) == 4);
 static_assert(u8(Input::Context::Console) == 0 && u8(Input::Context::UI) == 1 && u8(Input::Context::Game) == 2);
+static_assert(u8(Input::Device::Mouse) == 0 && u8(Input::Device::Keyboard) == 1 && u8(Input::Device::Gamepad) == 2);
+static_assert(u8(GamepadButton::Unknown) == 0 && u8(GamepadButton::A) == 1 && u8(GamepadButton::DpadLeft) == 15 && u8(GamepadButton::LeftTrigger) == 16);
+static_assert(u8(GamepadButton::LeftStickUp) == 18 && u8(GamepadButton::RightStickUp) == 22 && u8(GamepadButton::RightStickRight) == 25);
+static_assert(u8(GamepadAxis::LeftX) == 0 && u8(GamepadAxis::RightX) == 2 && u8(GamepadAxis::LeftTrigger) == 4 && u8(GamepadAxis::RightTrigger) == 5);
 
 // A script names a key or a button by its number, which has to be one of the enum, the
 // last of which these name, or the arrays that hold their state would be read past the end.
@@ -42,6 +46,16 @@ static bool IsKey(uint32_t key)
 static bool IsButton(uint32_t button)
 {
     return button <= static_cast<uint32_t>(Button::X2);
+}
+
+static bool IsGamepadButton(uint32_t button)
+{
+    return button <= static_cast<uint32_t>(GamepadButton::RightStickRight);
+}
+
+static bool IsGamepadAxis(uint32_t axis)
+{
+    return axis <= static_cast<uint32_t>(GamepadAxis::RightTrigger);
 }
 
 static Input::Context ToContext(uint32_t context)
@@ -151,9 +165,39 @@ PLATFORM_API bool Input_IsButtonHeldFor(uint32_t button, float seconds, uint32_t
     return IsButton(button) && Input::IsButtonHeldFor(static_cast<Button>(button), seconds, ToContext(context));
 }
 
+PLATFORM_API bool Input_IsGamepadConnected()
+{
+    return Input::IsGamepadConnected();
+}
+
+PLATFORM_API float Input_GetGamepadAxis(uint32_t axis, uint32_t context)
+{
+    return IsGamepadAxis(axis) ? Input::GetGamepadAxis(static_cast<GamepadAxis>(axis), ToContext(context)) : 0.0f;
+}
+
+PLATFORM_API bool Input_IsGamepadButtonDown(uint32_t button, uint32_t context)
+{
+    return IsGamepadButton(button) && Input::IsGamepadButtonDown(static_cast<GamepadButton>(button), ToContext(context));
+}
+
+PLATFORM_API bool Input_IsGamepadButtonPressed(uint32_t button, uint32_t context)
+{
+    return IsGamepadButton(button) && Input::IsGamepadButtonPressed(static_cast<GamepadButton>(button), ToContext(context));
+}
+
+PLATFORM_API bool Input_IsGamepadButtonReleased(uint32_t button, uint32_t context)
+{
+    return IsGamepadButton(button) && Input::IsGamepadButtonReleased(static_cast<GamepadButton>(button), ToContext(context));
+}
+
+PLATFORM_API float Input_GetGamepadButtonValue(uint32_t button, uint32_t context)
+{
+    return IsGamepadButton(button) ? Input::GetGamepadButtonValue(static_cast<GamepadButton>(button), ToContext(context)) : 0.0f;
+}
+
 PLATFORM_API void Input_Capture(uint32_t context, uint32_t device)
 {
-    if (context <= static_cast<uint32_t>(Input::Context::Game) && device <= static_cast<uint32_t>(Input::Device::Keyboard))
+    if (context <= static_cast<uint32_t>(Input::Context::Game) && device <= static_cast<uint32_t>(Input::Device::Gamepad))
     {
         Input::Capture(ToContext(context), static_cast<Input::Device>(device));
     }
