@@ -83,10 +83,16 @@ namespace AssetCompiler
     inline constexpr Target Targets[] =
     {
         { "Windows-Vulkan-Development", "spirv", true },
-        { "Windows-Vulkan-Shipping", "spirv", false }
+        { "Windows-Vulkan-Shipping", "spirv", false },
+        { "Linux-Vulkan-Development", "spirv", true },
+        { "Linux-Vulkan-Shipping", "spirv", false }
     };
 
+#if RK_PLATFORM_WINDOWS
     inline constexpr std::string_view DefaultTarget = "Windows-Vulkan-Development";
+#elif RK_PLATFORM_LINUX
+    inline constexpr std::string_view DefaultTarget = "Linux-Vulkan-Development";
+#endif
 
     // Why a source was compiled again, in the order the cache key is compared in.
     enum class Reason : u8

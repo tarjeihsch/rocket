@@ -55,11 +55,20 @@ set(RK_PATH_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
 set(RK_PATH_BINARIES "${CMAKE_CURRENT_SOURCE_DIR}/Binaries")
 set(RK_PATH_ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/Assets")
 
+if(RK_PLATFORM_WINDOWS)
+    set(RK_PATH_TOOLS "${RK_PATH_BINARIES}/ThirdParty/Windows")
+elseif(RK_PLATFORM_LINUX)
+    set(RK_PATH_TOOLS "${RK_PATH_BINARIES}/ThirdParty/Linux/bin")
+endif()
+
+set(RK_SLANGC "${RK_PATH_TOOLS}/slangc${CMAKE_EXECUTABLE_SUFFIX}")
+
 add_compile_definitions(
     "RK_PATH_ROOT=\"${RK_PATH_ROOT}\""
     "RK_PATH_SOURCE=\"${RK_PATH_SOURCE}\""
     "RK_PATH_BINARIES=\"${RK_PATH_BINARIES}\""
     "RK_PATH_ASSETS=\"${RK_PATH_ASSETS}\""
+    "RK_PATH_TOOLS=\"${RK_PATH_TOOLS}\""
 )
 
 option(RK_RHI_VULKAN "Build the Vulkan RHI backend" ON)

@@ -10,7 +10,7 @@ set_property(TARGET GraphicsTest PROPERTY LINK_LIBRARY_OVERRIDE "WHOLE_ARCHIVE,C
 add_test(NAME GraphicsBoundary COMMAND ${CMAKE_COMMAND} "-DROOTS=${RK_PATH_SOURCE}/Runtime/UI" -P ${CMAKE_CURRENT_SOURCE_DIR}/Boundary.cmake)
 
 if(RK_RHI_VULKAN)
-    set(graphics_slangc ${RK_PATH_BINARIES}/ThirdParty/slangc.exe)
+    set(graphics_slangc ${RK_SLANGC})
     set(graphics_shader_common -target spirv -profile spirv_1_5 -fvk-use-entrypoint-name -I ${RK_PATH_ASSETS}/Shaders -fvk-t-shift 0 0 -fvk-u-shift 1 0 -fvk-s-shift 2 0)
 
     set(ui_vert_shader ${CMAKE_CURRENT_BINARY_DIR}/UIVert.spv)

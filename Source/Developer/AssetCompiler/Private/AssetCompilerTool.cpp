@@ -21,7 +21,8 @@ static constexpr const char* Usage =
     "  --output   cooked root\n"
     "  --cache    cache and report directory\n"
     "  --package  package file the cooked root is packed into\n"
-    "  --target   Windows-Vulkan-Development (the default) or Windows-Vulkan-Shipping\n"
+    "  --target   Windows-Vulkan-Development, Windows-Vulkan-Shipping, Linux-Vulkan-Development or\n"
+    "             Linux-Vulkan-Shipping, by default the platform's Development\n"
     "  --schema   component schema the game exported, which levels are compiled against\n"
     "  --jobs     parallel compilations, one per hardware thread by default\n"
     "  --force    recompile everything\n"
@@ -48,7 +49,7 @@ int AssetCompiler::Run(int argc, char** argv)
     settings.cache = AssetCompiler::ToPath(CommandLine::GetArgValue("--cache"));
     settings.package = AssetCompiler::ToPath(CommandLine::GetArgValue("--package"));
     settings.schema = AssetCompiler::ToPath(CommandLine::GetArgValue("--schema"));
-    settings.tools = std::filesystem::path(RK_PATH_BINARIES) / "ThirdParty";
+    settings.tools = std::filesystem::path(RK_PATH_TOOLS);
     settings.force = CommandLine::HasArg("--force");
 
     for (const std::string_view mount : CommandLine::GetArgValues("--mount"))

@@ -243,9 +243,9 @@ namespace AssetCompiler
         static std::mutex mutex;
         static std::map<std::filesystem::path, ExternalTool> tools;
 
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
         const std::filesystem::path executable = directory / ToPath(std::string(name) + ".exe");
-#else
+#elif RK_PLATFORM_LINUX
         const std::filesystem::path executable = directory / ToPath(name);
 #endif
         const std::lock_guard lock(mutex);
@@ -258,21 +258,55 @@ namespace AssetCompiler
         // slangc loads the compiler from libraries beside it, which change its output as
         // much as the program does.
         const bool slang = name == "slangc";
-        std::vector<std::string_view> files = { name };
+        std::vector<std::filesystem::path> files = { executable };
         std::vector<u8> data;
 
         if (slang)
         {
-            files.insert(files.end(), { "slang-compiler.dll", "slang-glslang.dll" });
+#if RK_PLATFORM_WINDOWS
+            const std::filesystem::path lib_dir = directory;
+            const auto is_slang_lib = [](std::string_view file)
+            {
+                return file.starts_with("slang-") && file.ends_with(".dll");
+            };
+#elif RK_PLATFORM_LINUX
+            const std::filesystem::path lib_dir = directory.parent_path() / "lib";
+            const auto is_slang_lib = [](std::string_view file)
+            {
+                return file.starts_with("libslang") && file.find(".so") != std::string_view::npos;
+            };
+#endif
+            std::vector<std::filesystem::path> libraries;
+            std::error_code error;
+
+            for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(lib_dir, error))
+            {
+                std::error_code entry_error;
+                const std::string filename = ToUtf8(entry.path().filename());
+
+                if (!entry.is_symlink(entry_error) && entry.is_regular_file(entry_error) && is_slang_lib(filename))
+                {
+                    libraries.push_back(entry.path());
+                }
+            }
+
+            std::ranges::sort(libraries);
+
+            if (libraries.empty())
+            {
+                throw Fail("CK3002", std::format("the external tool {} is missing its libraries in {}", name, ToUtf8(lib_dir)));
+            }
+
+            files.insert(files.end(), libraries.begin(), libraries.end());
         }
 
-        for (const std::string_view file : files)
+        for (const std::filesystem::path& file : files)
         {
             std::vector<u8> bytes;
 
-            if (!TryLoadFile(file == name ? executable : directory / ToPath(file), bytes))
+            if (!TryLoadFile(file, bytes))
             {
-                throw Fail("CK3002", std::format("the external tool {} is missing, expected at {}", name, ToUtf8(file == name ? executable : directory / ToPath(file))));
+                throw Fail("CK3002", std::format("the external tool {} is missing, expected at {}", name, ToUtf8(file)));
             }
 
             data.insert(data.end(), bytes.begin(), bytes.end());

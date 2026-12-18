@@ -27,7 +27,11 @@ function(rocket_compile_assets)
     set(PACKAGE "$<CONFIG:Dist>")
 
     if(NOT ARG_PLATFORM)
-        set(ARG_PLATFORM "$<IF:${PACKAGE},Windows-Vulkan-Shipping,Windows-Vulkan-Development>")
+        if(RK_PLATFORM_WINDOWS)
+            set(ARG_PLATFORM "$<IF:${PACKAGE},Windows-Vulkan-Shipping,Windows-Vulkan-Development>")
+        elseif(RK_PLATFORM_LINUX)
+            set(ARG_PLATFORM "$<IF:${PACKAGE},Linux-Vulkan-Shipping,Linux-Vulkan-Development>")
+        endif()
     endif()
 
     foreach(PROGRAM IN LISTS ARG_PROGRAM)

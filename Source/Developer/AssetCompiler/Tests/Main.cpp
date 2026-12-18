@@ -558,7 +558,7 @@ struct CookTest
         settings.mounts = { { "Game", game } };
         settings.output = root / "Output";
         settings.cache = root / "Cache";
-        settings.tools = std::filesystem::path(RK_PATH_BINARIES) / "ThirdParty";
+        settings.tools = std::filesystem::path(RK_PATH_TOOLS);
 
         const u8 pixels[] = { 10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255 };
         assert(SaveFileAtomic(game / "Image.png", MakePng(3, 2, pixels)) == SaveResult::Written);
