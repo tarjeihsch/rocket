@@ -49,6 +49,12 @@ target_link_libraries(VM
 
 set_target_properties(VM PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# The scripts find the C bridge in ffi.C, which on Linux sees only the symbols the program
+# exports. On Windows the *_API macros export them.
+if(RK_PLATFORM_LINUX)
+    target_link_options(VM INTERFACE "LINKER:--export-dynamic")
+endif()
+
 if(ROCKET_BUILD_TESTS)
     add_subdirectory(Tests)
 endif()
