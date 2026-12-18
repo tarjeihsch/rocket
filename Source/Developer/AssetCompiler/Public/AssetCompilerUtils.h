@@ -144,8 +144,8 @@ namespace AssetCompiler
         std::vector<u8> data;
     };
 
-    // Compresses the image with texconv, through a TGA it reads and the DX10 DDS it writes, so
-    // the compiler declares the texconv tool.
+    // Compresses the image into BC5 or BC7 blocks with texcomp, with its mips down to 1x1 when
+    // asked, so the compiler declares the texcomp tool.
     Dds Compress(CompilationContext& context, const Image& image, BitmapFormat format, bool mips);
 
     SaveResult WriteImageBitmap(const std::filesystem::path& path, u32 width, u32 height, BitmapFormat format, u32 mip_count, std::span<const u8> texels,

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -657,49 +658,49 @@ namespace AssetCompiler
 
     Dds Compress(CompilationContext& context, const Image& image, BitmapFormat format, bool mips)
     {
-        constexpr size_t DdsData = 4 + 124 + 20;
+        if (image.width == 0 || image.height == 0)
+        {
+            return {};
+        }
+
+        if (format != BitmapFormat::BC5 && format != BitmapFormat::BC7)
+        {
+            throw Fail("CK3001", "texcomp only compresses BC5 and BC7 bitmaps");
+        }
+
         const std::filesystem::path& directory = context.GetTemporaryDirectory();
-        std::vector<u8> tga(18 + image.pixels.size());
+        const std::filesystem::path input = directory / "image.rgba";
+        const std::filesystem::path output = directory / "image.bin";
 
-        tga[2] = 2;
-        tga[12] = static_cast<u8>(image.width);
-        tga[13] = static_cast<u8>(image.width >> 8);
-        tga[14] = static_cast<u8>(image.height);
-        tga[15] = static_cast<u8>(image.height >> 8);
-        tga[16] = 32;
-
-        // Eight bits of alpha, and the rows top first.
-        tga[17] = 0x28;
-
-        for (size_t pixel = 0; pixel < image.pixels.size(); pixel += 4)
+        if (SaveFileAtomic(input, image.pixels) == SaveResult::Failed)
         {
-            const u8 bgra[] = { image.pixels[pixel + 2], image.pixels[pixel + 1], image.pixels[pixel], image.pixels[pixel + 3] };
-            std::memcpy(tga.data() + 18 + pixel, bgra, 4);
+            throw Fail("CK3001", "the image for texcomp cannot be written");
         }
 
-        if (SaveFileAtomic(directory / "image.tga", tga) == SaveResult::Failed)
+        context.Run("texcomp", {
+            "--format", format == BitmapFormat::BC5 ? "bc5" : "bc7",
+            "--width", std::to_string(image.width),
+            "--height", std::to_string(image.height),
+            "--mips", mips ? "1" : "0",
+            "--input", ToUtf8(input),
+            "--output", ToUtf8(output)
+        });
+
+        const u32 mip_count = mips ? static_cast<u32>(std::bit_width(Math::Max(image.width, image.height))) : 1u;
+        std::vector<u8> data = ReadSource(output);
+
+        Bitmap expected;
+        expected.width = image.width;
+        expected.height = image.height;
+        expected.format = format;
+        expected.mip_count = mip_count;
+
+        if (data.size() != GetBitmapMipOffset(expected, mip_count))
         {
-            throw Fail("CK3001", "the image for texconv cannot be written");
+            throw Fail("CK3001", "texcomp wrote an unexpected number of bytes");
         }
 
-        context.Run("texconv", { "-nologo", "-y", "-dx10", "-m", mips ? "0" : "1", "-if", "BOX", "-f", format == BitmapFormat::BC5 ? "BC5_UNORM" : "BC7_UNORM",
-                                 "-o", ToUtf8(directory), ToUtf8(directory / "image.tga") });
-
-        std::vector<u8> data = ReadSource(directory / "image.dds");
-
-        if (data.size() <= DdsData || std::memcmp(data.data(), "DDS ", 4) != 0 || std::memcmp(data.data() + 84, "DX10", 4) != 0)
-        {
-            throw Fail("CK3001", "texconv wrote a file that is not a DX10 DDS");
-        }
-
-        const auto read = [&](size_t offset)
-        {
-            u32 value;
-            std::memcpy(&value, data.data() + offset, 4);
-            return value;
-        };
-
-        return { read(16), read(12), read(28), std::vector<u8>(data.begin() + DdsData, data.end()) };
+        return { image.width, image.height, mip_count, std::move(data) };
     }
 
     SaveResult WriteImageBitmap(const std::filesystem::path& path, u32 width, u32 height, BitmapFormat format, u32 mip_count, std::span<const u8> texels, BitmapFlags flags, const Links& links, std::string& error)
@@ -1363,7 +1364,7 @@ namespace AssetCompiler
         static std::vector<Compiler> compilers =
         {
             { "ScriptCompilationTool", 1, { ".lua" }, {}, "", {}, ScriptOutputs, CompileScript },
-            { "TextureCompilationTool", 1, { ".png", ".jpg", ".jpeg" }, {}, "texture", { "texconv" }, TextureOutputs, CompileTexture },
+            { "TextureCompilationTool", 2, { ".png", ".jpg", ".jpeg" }, {}, "texture", { "texcomp" }, TextureOutputs, CompileTexture },
             { "FontCompilationTool", 1, { ".ttf", ".otf" }, {}, "", { "msdf-atlas-gen" }, FontOutputs, CompileFont },
             { "SpriteSheetCompilationTool", 1, { ".sprites.json" }, {}, "", {}, SpriteSheetOutputs, CompileSpriteSheet },
             { "AudioCompilationTool", 1, { ".wav" }, {}, "audio", {}, AudioOutputs, CompileAudio },

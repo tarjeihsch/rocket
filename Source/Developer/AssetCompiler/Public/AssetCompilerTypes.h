@@ -268,7 +268,7 @@ namespace AssetCompiler
         // The component schema the game exported, which levels are compiled against.
         std::filesystem::path schema;
 
-        // Where texconv, slangc and msdf-atlas-gen are.
+        // Where texcomp, slangc and msdf-atlas-gen are.
         std::filesystem::path tools;
 
         std::string target = std::string(DefaultTarget);

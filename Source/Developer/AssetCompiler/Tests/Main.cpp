@@ -728,6 +728,53 @@ static void TestTextureSettingsReachTheBitmap()
     assert(!test.Cook().first);
 }
 
+static void TestTextureCompression()
+{
+    CookTest test;
+
+    // 5x3 odd dimensions (mips: 5x3 -> 2x1 -> 1x1, 3 mips, 4 blocks total = 64 bytes)
+    // and 8x8 even dimensions (mips: 8x8 -> 4x4 -> 2x2 -> 1x1, 4 mips, 7 blocks total = 112 bytes).
+    std::vector<u8> odd_pixels(5 * 3 * 4);
+    for (size_t i = 0; i < odd_pixels.size(); ++i)
+    {
+        odd_pixels[i] = static_cast<u8>((i * 37 + 13) & 0xFF);
+    }
+
+    std::vector<u8> square_pixels(8 * 8 * 4);
+    for (size_t i = 0; i < square_pixels.size(); ++i)
+    {
+        square_pixels[i] = static_cast<u8>((i * 53 + 7) & 0xFF);
+    }
+
+    assert(SaveFileAtomic(test.game / "OddBc7.png", MakePng(5, 3, odd_pixels)) == SaveResult::Written);
+    assert(SaveFileAtomic(test.game / "OddBc5.png", MakePng(5, 3, odd_pixels)) == SaveResult::Written);
+    assert(SaveFileAtomic(test.game / "SquareBc7NoMip.png", MakePng(8, 8, square_pixels)) == SaveResult::Written);
+    assert(SaveFileAtomic(test.game / "SquareBc5Mip.png", MakePng(8, 8, square_pixels)) == SaveResult::Written);
+
+    WriteText(test.game / "AssetRules.json", R"({"rules": [
+        {"match": "**", "texture": {"compression": "none", "mips": false, "bleed": false}},
+        {"match": "OddBc7.png", "texture": {"compression": "bc7", "mips": true, "bleed": false}},
+        {"match": "OddBc5.png", "texture": {"compression": "bc5", "mips": true, "bleed": false}},
+        {"match": "SquareBc7NoMip.png", "texture": {"compression": "bc7", "mips": false, "bleed": false}},
+        {"match": "SquareBc5Mip.png", "texture": {"compression": "bc5", "mips": true, "bleed": false}}
+    ]})");
+    assert(test.Cook().first);
+
+    auto check = [&](const char* name, u32 width, u32 height, BitmapFormat format, u32 mip_count)
+    {
+        AssetHeader header;
+        Bitmap bitmap;
+        const std::vector<u8> texels = ReadAsset(test.settings.output / "Game" / name, header, bitmap);
+        assert(bitmap.width == width && bitmap.height == height && bitmap.format == format && bitmap.mip_count == mip_count);
+        assert(texels.size() == GetBitmapMipOffset(bitmap, mip_count));
+    };
+
+    check("OddBc7.bitmap", 5, 3, BitmapFormat::BC7, 3);
+    check("OddBc5.bitmap", 5, 3, BitmapFormat::BC5, 3);
+    check("SquareBc7NoMip.bitmap", 8, 8, BitmapFormat::BC7, 1);
+    check("SquareBc5Mip.bitmap", 8, 8, BitmapFormat::BC5, 4);
+}
+
 // A sheet names its atlas as a dependency and keeps its sprites sorted by name.
 static void TestSpriteSheets()
 {
@@ -864,6 +911,7 @@ int main()
     TestLevelArrays();
     TestPackageIndexesTheManifestFirst();
     TestTextureSettingsReachTheBitmap();
+    TestTextureCompression();
     TestSpriteSheets();
     TestAudioSamplesAre16Bit();
     TestProjectCompiler();
