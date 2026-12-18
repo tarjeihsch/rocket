@@ -1,8 +1,8 @@
+#if RK_PLATFORM_WINDOWS
+
 #include "Utils/Process.h"
 
 #include <Log.h>
-
-#if defined(_WIN32)
 
 #include <cwchar>
 #include <map>
@@ -246,33 +246,6 @@ void Process::ReadOutput(std::string& output)
             return;
         }
     }
-}
-
-#else
-
-struct Process::State
-{
-};
-
-Process::Process(const ProcessDesc& desc)
-    : state(std::make_unique<State>())
-{
-}
-
-Process::~Process() = default;
-
-bool Process::IsRunning() const
-{
-    return false;
-}
-
-i32 Process::GetExitCode() const
-{
-    return -1;
-}
-
-void Process::ReadOutput(std::string& output)
-{
 }
 
 #endif

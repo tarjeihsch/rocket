@@ -8,8 +8,10 @@
 #include <coroutine>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -34,10 +36,12 @@
 #include "Jobs/ParallelFor.h"
 #include "Jobs/Task.h"
 #include "Jobs/WhenAll.h"
+#include "Log.h"
 #include "Module.h"
 #include "Stats.h"
 #include "TickScheduler.h"
 #include "Utils/BlockAllocator.h"
+#include "Utils/Process.h"
 
 static void TestColor()
 {
@@ -1800,12 +1804,82 @@ static void TestRunCommandLine()
     assert(CExec::RunCommandLine() == 0);
 }
 
-int main()
+static void TestProcess(const std::filesystem::path& executable)
 {
+    assert(!executable.empty());
+
+    // Captures both stdout and stderr, passes environment variables, and reports the exit code.
+    {
+        Process process({ executable, { "--process-helper", "output" }, { { "RK_TEST_VAR", "rocket" } } });
+        std::string output;
+
+        while (process.IsRunning())
+        {
+            process.ReadOutput(output);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        process.ReadOutput(output);
+
+        assert(process.GetExitCode() == 7);
+        assert(output.find("out-line") != std::string::npos);
+        assert(output.find("err-line") != std::string::npos);
+        assert(output.find("env=rocket") != std::string::npos);
+    }
+
+    // A missing executable never runs and reports -1.
+    {
+        Log::SetSink([](Log::Level, const char*) {});
+        Process missing({ executable.parent_path() / "rocket_no_such_executable", {}, {} });
+        Log::SetSink(nullptr);
+
+        assert(!missing.IsRunning());
+        assert(missing.GetExitCode() == -1);
+    }
+
+    // Destroying a live Process terminates its child immediately.
+    {
+        const auto started = std::chrono::steady_clock::now();
+        {
+            Process sleeper({ executable, { "--process-helper", "sleep" }, {} });
+            assert(sleeper.IsRunning());
+        }
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        assert(elapsed < std::chrono::seconds(2));
+    }
+}
+
+int main(int argc, const char* const* argv)
+{
+    if (argc >= 3 && std::string_view(argv[1]) == "--process-helper")
+    {
+        const std::string_view mode(argv[2]);
+
+        if (mode == "output")
+        {
+            const char* value = std::getenv("RK_TEST_VAR");
+            std::fprintf(stdout, "out-line\nenv=%s\n", value != nullptr ? value : "");
+            std::fflush(stdout);
+            std::fprintf(stderr, "err-line\n");
+            std::fflush(stderr);
+            return 7;
+        }
+
+        if (mode == "sleep")
+        {
+            std::this_thread::sleep_for(std::chrono::seconds(10));
+            return 0;
+        }
+    }
+
+    CommandLine::Init(argc, argv);
+    const std::filesystem::path executable = CommandLine::GetProgramPath();
+
     g_main_id = std::this_thread::get_id();
 
     TestColor();
     TestRunCommandLine();
+    TestProcess(executable);
 
     TestDelegate();
     TestMulticastDelegate();
