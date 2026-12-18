@@ -728,6 +728,47 @@ static void TestTextureSettingsReachTheBitmap()
     assert(!test.Cook().first);
 }
 
+// A sheet names its atlas as a dependency and keeps its sprites sorted by name.
+static void TestSpriteSheets()
+{
+    CookTest test;
+    const std::filesystem::path source = test.game / "Icons.sprites.json";
+    WriteText(source, R"({"atlas": "Game/Image.bitmap", "sprites": {
+        "b": {"x": 1, "y": 0, "width": 2, "height": 2},
+        "a": {"x": 0, "y": 0, "width": 1, "height": 1}}})");
+    assert(test.Cook().first);
+
+    AssetHeader header;
+    SpriteSheet sheet;
+    ReadAsset(test.settings.output / "Game/Icons.sprites", header, sheet);
+    assert(sheet.atlas == HashName("Game/Image.bitmap") && header.dependencies == std::vector<AssetId>{ sheet.atlas });
+    assert(sheet.sprites.size() == 2 && sheet.sprites[0].name == "a" && sheet.sprites[1].name == "b");
+    assert(sheet.sprites[1].x == 1 && sheet.sprites[1].y == 0 && sheet.sprites[1].width == 2 && sheet.sprites[1].height == 2);
+
+    const char* invalid[] = {
+        R"({"atlas": "Game/Missing.bitmap", "sprites": {}})",
+        R"({"atlas": "Game/Alpha.script", "sprites": {}})",
+        R"({"atlas": "Game/Image.bitmap", "sprites": {"a": {"x": 0, "y": 0, "width": 0, "height": 1}}})",
+        R"({"atlas": "Game/Image.bitmap", "sprites": {"a": {"x": -1, "y": 0, "width": 1, "height": 1}}})",
+        R"({"atlas": "Game/Image.bitmap", "sprites": {"a": {"x": 0.5, "y": 0, "width": 1, "height": 1}}})",
+        R"({"atlas": "Game/Image.bitmap", "sprites": {"a": {"x": 0, "y": 0, "width": 1}}})",
+        R"({"atlas": "Game/Image.bitmap", "sprites": {"a": {"x": 0, "y": 0, "w": 1, "width": 1, "height": 1}}})",
+        R"({"atlas": "Game/Image.bitmap"})",
+    };
+
+    for (const char* text : invalid)
+    {
+        WriteText(source, text);
+        assert(!test.Cook().first);
+    }
+
+    SpriteSheet unsorted;
+    unsorted.atlas = 1;
+    unsorted.sprites = { { "b", 0, 0, 1, 1 }, { "a", 0, 0, 1, 1 } };
+    std::string error;
+    assert(WriteSpriteSheet(test.root / "Unsorted.sprites", unsorted, {}, error) == SaveResult::Failed);
+}
+
 static void TestAudioSamplesAre16Bit()
 {
     CookTest test;
@@ -823,6 +864,7 @@ int main()
     TestLevelArrays();
     TestPackageIndexesTheManifestFirst();
     TestTextureSettingsReachTheBitmap();
+    TestSpriteSheets();
     TestAudioSamplesAre16Bit();
     TestProjectCompiler();
 

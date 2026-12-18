@@ -735,7 +735,43 @@ void UI::Image(u64 image, Vector2 size)
     UINode& node = DeclareElement(GetPositionalID("#image"), layout, false);
     node.has_image = true;
     node.image_id = image;
+    node.image_uv = Vector4(0.0f, 0.0f, 1.0f, 1.0f);
     node.image_tint = Vector4(1.0f, 1.0f, 1.0f, 1.0f);
+}
+
+bool UI::Sprite(u64 sheet, std::string_view name, Vector2 size)
+{
+    const std::optional<Graphics::Sprite> sprite = Graphics::FindSprite(sheet, name);
+
+    if (!sprite)
+    {
+        return false;
+    }
+
+    if (size.x <= 0.0f && size.y <= 0.0f)
+    {
+        size = sprite->size;
+    }
+    else if (size.x <= 0.0f)
+    {
+        size.x = size.y * sprite->size.x / sprite->size.y;
+    }
+    else if (size.y <= 0.0f)
+    {
+        size.y = size.x * sprite->size.y / sprite->size.x;
+    }
+
+    UILayout layout;
+    layout.width = { UISizing::Fixed, size.x };
+    layout.height = { UISizing::Fixed, size.y };
+    TakeNextSize(layout);
+
+    UINode& node = DeclareElement(GetPositionalID("#sprite"), layout, false);
+    node.has_image = true;
+    node.image_id = sprite->atlas;
+    node.image_uv = sprite->uv_rect;
+    node.image_tint = Vector4(1.0f, 1.0f, 1.0f, 1.0f);
+    return true;
 }
 
 void UI::ProgressBar(float fraction, const char* overlay)
@@ -1633,6 +1669,11 @@ UI_API void UI_SetWindowPosition(const float* value, float* previous)
 UI_API void UI_Image(uint64_t image, float width, float height)
 {
     UI::Image(image, Vector2(width, height));
+}
+
+UI_API bool UI_Sprite(uint64_t sheet, const char* name, float width, float height)
+{
+    return UI::Sprite(sheet, name, Vector2(width, height));
 }
 
 UI_API void UI_ProgressBar(float fraction, const char* overlay)

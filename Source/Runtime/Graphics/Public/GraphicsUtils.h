@@ -1,6 +1,8 @@
 #pragma once
 
+#include <optional>
 #include <span>
+#include <string_view>
 
 #include "GraphicsTypes.h"
 
@@ -30,7 +32,13 @@ namespace Graphics
 
     RHI::GPUFormat GetBitmapFormat(BitmapFormat format);
     ImageDesc MakeImageDesc(const Bitmap& bitmap, const char* name = nullptr);
+
+    // The sprite of the name, or none when the sheet has no such sprite or it lies outside the atlas.
+    std::optional<Sprite> FindSprite(const SpriteSheet& sheet, std::string_view name, const Bitmap& atlas);
 }
+
+// Whether the sprites are sorted by name, each once, and none is empty.
+bool AreSpritesValid(std::span<const SpriteRect> sprites);
 
 bool HasBitmapFlags(BitmapFlags flags, BitmapFlags wanted);
 u64 GetBitmapMipSize(const Bitmap& bitmap, u32 mip);

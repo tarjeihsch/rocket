@@ -2,6 +2,7 @@
 
 #include <span>
 #include <string>
+#include <string_view>
 
 #include <Math/Matrix.h>
 #include <Math/Vector.h>
@@ -94,6 +95,11 @@ namespace UI
     // The image of a loaded bitmap, by the ID of its asset, size pixels large.
     void Image(u64 image, Vector2 size);
 
+    // The sprite of the name in a loaded sprite sheet, by the ID of its asset. A size of 0 on
+    // one axis keeps the sprite's shape, and on both its size in pixels. Returns false, and
+    // draws nothing, while the sheet is not loaded or has no such sprite.
+    bool Sprite(u64 sheet, std::string_view name, Vector2 size);
+
     // A bar filled by fraction, showing overlay or the percentage.
     void ProgressBar(float fraction, const char* overlay = nullptr);
 
@@ -179,6 +185,7 @@ extern "C"
     UI_API void UI_SetFramePadding(const float* value, float* previous);
     UI_API void UI_SetWindowPosition(const float* value, float* previous);
     UI_API void UI_Image(uint64_t image, float width, float height);
+    UI_API bool UI_Sprite(uint64_t sheet, const char* name, float width, float height);
     UI_API void UI_ProgressBar(float fraction, const char* overlay);
 
     // The spans are count pairs of floats, each a start and an end.

@@ -123,6 +123,7 @@ namespace AssetCompiler
         {
             { ::Bitmap::AssetName, ".bitmap", ::Bitmap::AssetVersion },
             { ::Font::AssetName, ".font", ::Font::AssetVersion },
+            { ::SpriteSheet::AssetName, ".sprites", ::SpriteSheet::AssetVersion },
             { ::Level::AssetName, ".level", ::Level::AssetVersion },
             { ::Script::AssetName, ".script", ::Script::AssetVersion },
             { ::Shader::AssetName, ".shader", ::Shader::AssetVersion },
@@ -813,6 +814,60 @@ namespace AssetCompiler
         });
     }
 
+    static std::vector<Output> SpriteSheetOutputs(const CompilationTask& task)
+    {
+        return Single(task, ::SpriteSheet::AssetName);
+    }
+
+    // The atlas, by the cooked path of its bitmap as a material names its maps, and the rectangle
+    // of each sprite in pixels from the atlas's top left:
+    // { "atlas": "Game/UI/Icons.bitmap", "sprites": { "close": { "x": 0, "y": 0, "width": 32, "height": 32 } } }
+    static void CompileSpriteSheet(const CompilationTask& task, CompilationContext& context)
+    {
+        const JsonDocument document = ParseJson(context.Read(task.source), task.source);
+        const JsonNode& root = RequireObject(document, document.root, { "atlas", "sprites" });
+        const JsonNode& atlas = GetMember(root, "atlas", document.path);
+        const JsonNode& sprites = RequireObject(document, GetMember(root, "sprites", document.path));
+
+        if (atlas.type != JsonNode::Type::String)
+        {
+            throw document.Fail("CK2012", "expected the path of a bitmap", atlas);
+        }
+
+        const auto pixels = [&](const JsonNode& rect, std::string_view key)
+        {
+            const JsonNode& node = GetMember(rect, key, document.path);
+
+            if (node.type != JsonNode::Type::Integer || node.integer < 0 || node.integer > (std::numeric_limits<u32>::max)())
+            {
+                throw document.Fail("CK2012", "expected a whole number of pixels", node);
+            }
+
+            return static_cast<u32>(node.integer);
+        };
+
+        SpriteSheet sheet;
+        sheet.atlas = context.Reference(atlas.string, ::Bitmap::AssetName, document.Locate(atlas));
+
+        for (const auto& [name, node] : GetMembers(sprites))
+        {
+            const JsonNode& rect = RequireObject(document, *node, { "x", "y", "width", "height" });
+            const SpriteRect& sprite = sheet.sprites.emplace_back(SpriteRect{ std::string(name), pixels(rect, "x"), pixels(rect, "y"), pixels(rect, "width"), pixels(rect, "height") });
+
+            if (sprite.width == 0 || sprite.height == 0)
+            {
+                throw document.Fail("CK2012", std::format("the sprite '{}' is empty", name), rect);
+            }
+        }
+
+        std::ranges::sort(sheet.sprites, std::less<>(), &SpriteRect::name);
+
+        context.Write(SpriteSheetOutputs(task)[0], [&](const auto& path, const Links& links, std::string& error)
+        {
+            return WriteSpriteSheet(path, sheet, links, error);
+        });
+    }
+
     static void CompileAudio(const CompilationTask& task, CompilationContext& context)
     {
         std::string compression = "qoa";
@@ -1276,6 +1331,7 @@ namespace AssetCompiler
             { "ScriptCompilationTool", 1, { ".lua" }, {}, "", {}, ScriptOutputs, CompileScript },
             { "TextureCompilationTool", 1, { ".png", ".jpg", ".jpeg" }, {}, "texture", { "texconv" }, TextureOutputs, CompileTexture },
             { "FontCompilationTool", 1, { ".ttf", ".otf" }, {}, "", { "msdf-atlas-gen" }, FontOutputs, CompileFont },
+            { "SpriteSheetCompilationTool", 1, { ".sprites.json" }, {}, "", {}, SpriteSheetOutputs, CompileSpriteSheet },
             { "AudioCompilationTool", 1, { ".wav" }, {}, "audio", {}, AudioOutputs, CompileAudio },
             { "LevelCompilationTool", 1, { ".level.json" }, {}, "", {}, LevelOutputs, CompileLevel },
             { "ShaderCompilationTool", 4, { ".vert.hlsl", ".frag.hlsl", ".comp.hlsl" }, { ".hlsl", ".h" }, "shader", { "slangc" }, ShaderOutputs, CompileShader }

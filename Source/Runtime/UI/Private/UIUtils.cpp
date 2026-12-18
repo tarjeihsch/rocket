@@ -59,7 +59,7 @@ void AddImageQuad(std::vector<UIQuadData>& quads, const Vector4& rect, const UIN
 
     UIQuadData quad = {};
     quad.rect = rect;
-    quad.uv_rect = Vector4(0.0f, 0.0f, 1.0f, 1.0f);
+    quad.uv_rect = node.image_uv;
     quad.color = node.image_tint;
     quad.texture = bitmap->image.GetReference();
     quad.kind = UIQuadKind::Image;

@@ -28,6 +28,7 @@ namespace AssetCompiler
     // returns Unchanged when the file already holds the same bytes.
     SaveResult WriteBitmap(const std::filesystem::path& path, Bitmap& bitmap, std::span<const u8> texels, const Links& links, std::string& error);
     SaveResult WriteFont(const std::filesystem::path& path, Font& font, const Links& links, std::string& error);
+    SaveResult WriteSpriteSheet(const std::filesystem::path& path, SpriteSheet& sheet, const Links& links, std::string& error);
     SaveResult WriteShader(const std::filesystem::path& path, Shader& shader, const Links& links, std::string& error);
     SaveResult WriteAudioClip(const std::filesystem::path& path, const AudioClipDesc& clip, const Links& links, std::string& error);
     SaveResult WriteScript(const std::filesystem::path& path, Script& script, const Links& links, std::string& error);

@@ -3335,3 +3335,17 @@ void Bitmap::OnUnloaded(u64 id)
         g_state.bitmaps.erase(iterator);
     }
 }
+
+std::optional<Graphics::Sprite> Graphics::FindSprite(u64 sheet, std::string_view name)
+{
+    AssetManager& assets = AssetManager::Get();
+    const AssetRef<SpriteSheet> found = assets.Get<SpriteSheet>({ sheet });
+
+    if (!found.IsValid())
+    {
+        return std::nullopt;
+    }
+
+    const AssetRef<::Bitmap> atlas = assets.Get<::Bitmap>({ found->atlas });
+    return atlas.IsValid() ? FindSprite(*found, name, *atlas) : std::nullopt;
+}

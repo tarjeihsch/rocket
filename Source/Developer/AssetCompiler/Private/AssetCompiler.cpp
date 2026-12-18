@@ -180,6 +180,17 @@ namespace AssetCompiler
         return Save(path, asset, links, error);
     }
 
+    SaveResult WriteSpriteSheet(const std::filesystem::path& path, SpriteSheet& sheet, const Links& links, std::string& error)
+    {
+        if (sheet.atlas == InvalidAssetId || !AreSpritesValid(sheet.sprites))
+        {
+            error = "a sprite sheet needs an atlas, and sprites sorted by name, each once and none empty";
+            return SaveResult::Failed;
+        }
+
+        return Save(path, sheet, links, error);
+    }
+
     SaveResult WriteShader(const std::filesystem::path& path, Shader& shader, const Links& links, std::string& error)
     {
         if (shader.stage > ShaderStage::Compute || shader.format != ShaderFormat::SPIRV || shader.bytecode.empty())

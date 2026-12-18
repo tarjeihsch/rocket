@@ -317,6 +317,7 @@ struct UINode
     float border_width = 0.0f;
 
     u64 image_id = 0;
+    Vector4 image_uv;
     Vector4 image_tint;
 
     u64 font = 0;

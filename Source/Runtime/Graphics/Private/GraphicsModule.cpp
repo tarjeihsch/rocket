@@ -30,6 +30,7 @@ void GraphicsModule::Init()
     AssetManager& assets = AssetManager::Get();
     assets.RegisterAsset<Bitmap>();
     assets.RegisterAsset<Shader>();
+    assets.RegisterAsset<SpriteSheet>();
 
     TickScheduler::Register(TickScheduler::Stage::Render, 0, "TickGraphics", TickGraphics);
 }

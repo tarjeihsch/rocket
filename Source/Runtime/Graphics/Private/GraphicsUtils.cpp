@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 
 #include <Math/MathUtils.h>
 
@@ -10,6 +11,31 @@ static_assert(sizeof(ShaderTextureReference) == 8);
 u64 Bitmap::GetMemorySize(const Bitmap& bitmap)
 {
     return sizeof(Bitmap) + bitmap.texels.size + bitmap.cpu_texels.size();
+}
+
+u64 SpriteSheet::GetMemorySize(const SpriteSheet& sheet)
+{
+    u64 size = sizeof(SpriteSheet) + sheet.sprites.capacity() * sizeof(SpriteRect);
+
+    for (const SpriteRect& sprite : sheet.sprites)
+    {
+        size += sprite.name.capacity();
+    }
+
+    return size;
+}
+
+bool AreSpritesValid(std::span<const SpriteRect> sprites)
+{
+    for (size_t index = 0; index < sprites.size(); ++index)
+    {
+        if (sprites[index].width == 0 || sprites[index].height == 0 || (index > 0 && sprites[index - 1].name >= sprites[index].name))
+        {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 u64 Shader::GetMemorySize(const Shader& shader)
@@ -62,6 +88,32 @@ namespace Graphics
         desc.usage = ImageUsage::Sampled;
         desc.name = name;
         return desc;
+    }
+    std::optional<Sprite> FindSprite(const SpriteSheet& sheet, std::string_view name, const Bitmap& atlas)
+    {
+        const auto found = std::ranges::lower_bound(sheet.sprites, name, std::less<>(), &SpriteRect::name);
+
+        if (found == sheet.sprites.end() || found->name != name || atlas.width == 0 || atlas.height == 0)
+        {
+            return std::nullopt;
+        }
+
+        const u64 right = static_cast<u64>(found->x) + found->width;
+        const u64 bottom = static_cast<u64>(found->y) + found->height;
+
+        if (right > atlas.width || bottom > atlas.height)
+        {
+            return std::nullopt;
+        }
+
+        const float width = static_cast<float>(atlas.width);
+        const float height = static_cast<float>(atlas.height);
+
+        Sprite sprite;
+        sprite.atlas = sheet.atlas;
+        sprite.uv_rect = Vector4(found->x / width, found->y / height, found->width / width, found->height / height);
+        sprite.size = Vector2(static_cast<float>(found->width), static_cast<float>(found->height));
+        return sprite;
     }
 }
 

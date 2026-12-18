@@ -4,6 +4,7 @@
 #include <array>
 #include <initializer_list>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -188,6 +189,18 @@ namespace Graphics
         {
             return { texture_index, static_cast<u32>(sampler) };
         }
+    };
+
+    // A rectangle of an atlas bitmap, which the UI draws as an image.
+    struct Sprite
+    {
+        u64 atlas = 0;
+
+        // Left, top, width and height as fractions of the atlas, from its top left.
+        Vector4 uv_rect;
+
+        // In pixels of the atlas.
+        Vector2 size;
     };
 
     struct ImageDesc
@@ -388,6 +401,45 @@ enum class ShaderStage : u8
 enum class ShaderFormat : u8
 {
     SPIRV
+};
+
+// A named rectangle of a sprite sheet's atlas, in pixels from its top left.
+struct SpriteRect
+{
+    std::string name;
+    u32 x = 0;
+    u32 y = 0;
+    u32 width = 0;
+    u32 height = 0;
+
+    static void Serialize(auto& archive, auto& rect)
+    {
+        archive.Serialize(rect.name);
+        archive.Serialize(rect.x);
+        archive.Serialize(rect.y);
+        archive.Serialize(rect.width);
+        archive.Serialize(rect.height);
+    }
+};
+
+// Named sprites cut from one atlas bitmap, as a font's glyphs are cut from its atlas. The atlas
+// is a dependency, so it is loaded before the sheet. The sprites are sorted by name.
+struct SpriteSheet
+{
+    static constexpr u32 AssetMagic = 0x54525053u;
+    static constexpr u32 AssetVersion = 1;
+    static constexpr std::string_view AssetName = "SpriteSheet";
+
+    u64 atlas = 0;
+    std::vector<SpriteRect> sprites;
+
+    static void Serialize(auto& archive, auto& sheet)
+    {
+        archive.Serialize(sheet.atlas);
+        archive.Serialize(sheet.sprites);
+    }
+
+    static u64 GetMemorySize(const SpriteSheet& sheet);
 };
 
 struct Shader

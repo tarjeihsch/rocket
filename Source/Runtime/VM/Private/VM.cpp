@@ -182,6 +182,7 @@ void UI_SetWindowPadding(const float* value, float* previous);
 void UI_SetFramePadding(const float* value, float* previous);
 void UI_SetWindowPosition(const float* value, float* previous);
 void UI_Image(uint64_t image, float width, float height);
+bool UI_Sprite(uint64_t sheet, const char* name, float width, float height);
 void UI_ProgressBar(float fraction, const char* overlay);
 void UI_Timeline(const char* label, const float* spans, uint32_t count, float length);
 void UI_PushID(const char* id);
@@ -1229,6 +1230,13 @@ end
 
 function Image(image, width, height)
     C.UI_Image(image, width, height)
+end
+
+-- The sprite of the name in the sheet of the ID FindAsset gives. A size left out or 0 keeps the
+-- sprite's shape, and both its size in pixels. Returns false, and draws nothing, while the sheet
+-- is not loaded or has no such sprite.
+function Sprite(sheet, name, width, height)
+    return C.UI_Sprite(sheet, name, width or 0, height or 0)
 end
 
 function ProgressBar(fraction, overlay)

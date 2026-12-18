@@ -265,6 +265,33 @@ namespace
         list.Dispatch<TestScaleShader>("Scale", { { input }, { output }, count, scale, bias }, GetGroupCount(count, 64));
     }
 
+    // A sprite is found by name and measured against its atlas, from the atlas's top left.
+    void TestSprites()
+    {
+        SpriteSheet sheet;
+        sheet.atlas = 7;
+        sheet.sprites = { { "a", 0, 0, 16, 16 }, { "b", 16, 8, 32, 8 }, { "outside", 60, 0, 8, 8 } };
+        assert(AreSpritesValid(sheet.sprites));
+
+        Bitmap atlas;
+        atlas.width = 64;
+        atlas.height = 32;
+
+        const std::optional<Sprite> b = FindSprite(sheet, "b", atlas);
+        assert(b && b->atlas == 7 && b->size.x == 32.0f && b->size.y == 8.0f);
+        assert(b->uv_rect.x == 0.25f && b->uv_rect.y == 0.25f && b->uv_rect.z == 0.5f && b->uv_rect.w == 0.25f);
+
+        assert(FindSprite(sheet, "a", atlas) && !FindSprite(sheet, "c", atlas) && !FindSprite(sheet, "", atlas));
+        assert(!FindSprite(sheet, "outside", atlas));
+
+        const SpriteRect unsorted[] = { { "b", 0, 0, 1, 1 }, { "a", 0, 0, 1, 1 } };
+        const SpriteRect repeated[] = { { "a", 0, 0, 1, 1 }, { "a", 0, 0, 1, 1 } };
+        const SpriteRect empty[] = { { "a", 0, 0, 0, 1 } };
+        assert(!AreSpritesValid(unsorted) && !AreSpritesValid(repeated) && !AreSpritesValid(empty));
+
+        assert(!FindSprite(12345, "a"));
+    }
+
     void TestArrays(Device& device)
     {
         Array<u32> device_local = Malloc<u32>(device, 16);
@@ -1041,6 +1068,7 @@ int main(int argc, char** argv)
 
     Device device;
 
+    TestSprites();
     TestArrays(device);
     TestDeferredRelease(device);
     TestCompute(device);

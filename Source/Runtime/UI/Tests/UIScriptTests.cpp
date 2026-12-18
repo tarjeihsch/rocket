@@ -198,6 +198,9 @@ static void CheckWidgets()
 
             Image(0, 16, 24)
 
+            -- A sheet that is not loaded draws nothing.
+            assert(Sprite(0, 'missing', 16) == false and Sprite(0, 'missing') == false)
+
             -- The same label names two widgets in two scopes.
             PushID('a')
             UIButton('same')

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <span>
 #include <string_view>
 #include <type_traits>
@@ -242,4 +243,8 @@ namespace Graphics
     {
         UploadBytes(device, array.handle, { reinterpret_cast<const u8*>(values.data()), values.size_bytes() }, first * sizeof(T));
     }
+
+    // The sprite of the name in the sprite sheet of the asset ID, or none while the sheet is not
+    // loaded or has no such sprite.
+    std::optional<Sprite> FindSprite(u64 sheet, std::string_view name);
 }
