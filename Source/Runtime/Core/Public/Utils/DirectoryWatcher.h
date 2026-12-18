@@ -7,7 +7,7 @@
 
 // Reports the files that change under a directory. A thread of its own waits on the
 // operating system and collects the paths, so watching costs a frame nothing until it
-// asks for them. Only Windows is implemented, and elsewhere nothing is ever reported.
+// asks for them: ReadDirectoryChangesW on Windows, and inotify on Linux.
 class DirectoryWatcher
 {
 public:

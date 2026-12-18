@@ -12,6 +12,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -41,6 +42,7 @@
 #include "Stats.h"
 #include "TickScheduler.h"
 #include "Utils/BlockAllocator.h"
+#include "Utils/DirectoryWatcher.h"
 #include "Utils/Process.h"
 
 static void TestColor()
@@ -1849,6 +1851,84 @@ static void TestProcess(const std::filesystem::path& executable)
     }
 }
 
+static void TestDirectoryWatcher()
+{
+    const auto stamp = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / ("rocket_watcher_test_" + std::to_string(stamp));
+    const std::filesystem::path watched = root / "watched";
+    const std::filesystem::path outside = root / "outside";
+
+    std::error_code cleanup_error;
+    std::filesystem::remove_all(root, cleanup_error);
+    std::filesystem::create_directories(watched);
+    std::filesystem::create_directories(outside);
+
+    auto write_file = [](const std::filesystem::path& path, std::string_view text)
+    {
+        std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+        assert(stream.is_open());
+        stream.write(text.data(), static_cast<std::streamsize>(text.size()));
+    };
+
+    auto wait_for = [](DirectoryWatcher& watcher, bool changes, std::string_view expected)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            const std::vector<std::string> paths = changes ? watcher.TakeChanges() : watcher.TakeRemovals();
+
+            if (std::ranges::find(paths, expected) != paths.end())
+            {
+                return true;
+            }
+
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+
+        return false;
+    };
+
+    {
+        DirectoryWatcher watcher(watched);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        // Create and write.
+        write_file(watched / "a.txt", "first");
+        assert(wait_for(watcher, true, "a.txt"));
+
+        write_file(watched / "a.txt", "second");
+        assert(wait_for(watcher, true, "a.txt"));
+
+        // Rename reports old name removed and new name changed.
+        std::filesystem::rename(watched / "a.txt", watched / "b.txt");
+        assert(wait_for(watcher, true, "b.txt"));
+        assert(wait_for(watcher, false, "a.txt"));
+
+        // Delete reports removal.
+        std::filesystem::remove(watched / "b.txt");
+        assert(wait_for(watcher, false, "b.txt"));
+
+        // Nested subfolder created while watching, then a file written inside it.
+        std::filesystem::create_directories(watched / "sub" / "deep");
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        write_file(watched / "sub" / "deep" / "c.txt", "nested");
+        assert(wait_for(watcher, true, "sub/deep/c.txt"));
+
+        // Moving the subfolder outside drops its watches, so edits there are not reported.
+        std::filesystem::rename(watched / "sub", outside / "sub");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        (void)watcher.TakeChanges();
+        (void)watcher.TakeRemovals();
+
+        write_file(outside / "sub" / "deep" / "c.txt", "moved");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        assert(watcher.TakeChanges().empty());
+    }
+
+    std::filesystem::remove_all(root, cleanup_error);
+}
+
 int main(int argc, const char* const* argv)
 {
     if (argc >= 3 && std::string_view(argv[1]) == "--process-helper")
@@ -1880,6 +1960,7 @@ int main(int argc, const char* const* argv)
     TestColor();
     TestRunCommandLine();
     TestProcess(executable);
+    TestDirectoryWatcher();
 
     TestDelegate();
     TestMulticastDelegate();

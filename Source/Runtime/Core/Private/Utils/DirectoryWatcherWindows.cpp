@@ -1,13 +1,12 @@
+#if RK_PLATFORM_WINDOWS
+
 #include "Utils/DirectoryWatcher.h"
 
 #include <functional>
-#include <mutex>
-#include <set>
 #include <thread>
 
 #include "Utils/Thread.h"
-
-#if defined(_WIN32)
+#include "WatchedPaths.h"
 
 #include <Windows.h>
 
@@ -23,10 +22,7 @@ struct DirectoryWatcher::State
     HANDLE stop = nullptr;
 
     std::thread thread;
-
-    std::mutex mutex;
-    std::set<std::string> changes;
-    std::set<std::string> removals;
+    WatchedPaths paths;
 };
 
 static void AddChanges(DirectoryWatcher::State& state, const std::vector<char>& received)
@@ -47,20 +43,7 @@ static void AddChanges(DirectoryWatcher::State& state, const std::vector<char>& 
         {
             const std::filesystem::path path(std::wstring(information.FileName, information.FileNameLength / sizeof(WCHAR)));
             const std::u8string u8_name = path.generic_u8string();
-            const std::string name(u8_name.begin(), u8_name.end());
-
-            std::lock_guard lock(state.mutex);
-
-            if (changed)
-            {
-                state.removals.erase(name);
-                state.changes.insert(name);
-            }
-            else
-            {
-                state.changes.erase(name);
-                state.removals.insert(name);
-            }
+            state.paths.Add(std::string(u8_name.begin(), u8_name.end()), changed);
         }
 
         if (information.NextEntryOffset == 0)
@@ -146,44 +129,12 @@ DirectoryWatcher::~DirectoryWatcher()
 
 std::vector<std::string> DirectoryWatcher::TakeChanges()
 {
-    std::lock_guard lock(state->mutex);
-
-    std::vector<std::string> changes(state->changes.begin(), state->changes.end());
-    state->changes.clear();
-
-    return changes;
+    return state->paths.TakeChanges();
 }
 
 std::vector<std::string> DirectoryWatcher::TakeRemovals()
 {
-    std::lock_guard lock(state->mutex);
-
-    std::vector<std::string> removals(state->removals.begin(), state->removals.end());
-    state->removals.clear();
-
-    return removals;
-}
-
-#else
-
-struct DirectoryWatcher::State
-{
-};
-
-DirectoryWatcher::DirectoryWatcher(const std::filesystem::path& directory)
-{
-}
-
-DirectoryWatcher::~DirectoryWatcher() = default;
-
-std::vector<std::string> DirectoryWatcher::TakeChanges()
-{
-    return {};
-}
-
-std::vector<std::string> DirectoryWatcher::TakeRemovals()
-{
-    return {};
+    return state->paths.TakeRemovals();
 }
 
 #endif
