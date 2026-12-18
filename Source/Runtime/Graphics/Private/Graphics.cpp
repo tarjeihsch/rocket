@@ -838,7 +838,7 @@ namespace
             desc.backbuffer_height = static_cast<u32>(Math::Max(1, extent.y));
             desc.present_mode = RHI::GetPresentMode(state.window->GetVSyncMode());
 #if RK_PLATFORM_WINDOWS
-            desc.window_platform.hwnd = static_cast<HWND>(state.window->GetNativeWindowHandle());
+            desc.window_platform.hwnd = state.window->GetNativeWindowHandle();
 #elif RK_PLATFORM_LINUX
             desc.window_platform.display = state.window->GetNativeWindowSystemHandle();
             desc.window_platform.window = reinterpret_cast<uint64_t>(state.window->GetNativeWindowHandle());

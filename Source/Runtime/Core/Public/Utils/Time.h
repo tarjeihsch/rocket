@@ -5,10 +5,6 @@
 #include <cstdint>
 #include <time.h>
 
-#ifdef _WIN32
-	#include <Windows.h>
-#endif
-
 static constexpr uint64_t TICK_NS	= 1ULL;
 static constexpr uint64_t TICK_US	= 1000ULL * TICK_NS;
 static constexpr uint64_t TICK_MS	= 1000ULL * TICK_US;
@@ -80,7 +76,7 @@ struct TimeDate
 	static TimeDate Now()
 	{
 		timespec Time_Now;
-		int result = timespec_get(&Time_Now, TIME_UTC);
+		timespec_get(&Time_Now, TIME_UTC);
 		return TimeDate(static_cast<uint64_t>(Time_Now.tv_sec) * TICK_S + static_cast<uint64_t>(Time_Now.tv_nsec));
 	}
 
@@ -96,143 +92,8 @@ struct Clock
 
 	static Timespan GetDelta(uint64_t P_Start, uint64_t P_End)
 	{
-		uint64_t Ticks_Elapsed = P_End - P_Start;
-		return Timespan((Ticks_Elapsed * TICK_S) / GetFrequency());
+		const uint64_t Ticks_Elapsed = P_End - P_Start;
+		const uint64_t Frequency = GetFrequency();
+		return Timespan((Ticks_Elapsed / Frequency) * TICK_S + ((Ticks_Elapsed % Frequency) * TICK_S) / Frequency);
 	}
 };
-
-inline TimeDate TimeDate::FromDate(int P_Year, int P_Month, int P_Day, int P_Hour, int P_Minute, int P_Second)
-{
-#ifdef _WIN32
-	static constexpr uint64_t EPOCH_OFFSET = 116444736000000000ULL;
-
-	SYSTEMTIME System_Time = {};
-	System_Time.wYear = static_cast<WORD>(P_Year);
-	System_Time.wMonth  = static_cast<WORD>(P_Month);
-	System_Time.wDay = static_cast<WORD>(P_Day);
-	System_Time.wHour = static_cast<WORD>(P_Hour);
-	System_Time.wMinute = static_cast<WORD>(P_Minute);
-	System_Time.wSecond = static_cast<WORD>(P_Second);
-
-	FILETIME File_Time;
-	if (!SystemTimeToFileTime(&System_Time, &File_Time))
-	{
-		return TimeDate(0);
-	}
-
-	uint64_t Ticks = (static_cast<uint64_t>(File_Time.dwHighDateTime) << 32) | File_Time.dwLowDateTime;
-
-	if (Ticks < EPOCH_OFFSET)
-	{
-		// Underflow
-		return TimeDate(0);
-	}
-
-	return TimeDate((Ticks - EPOCH_OFFSET) * 100ULL);
-#endif
-
-#ifdef __linux__
-	tm Time_Epoch = {};
-	Time_Epoch.tm_year = P_Year - 1900;
-	Time_Epoch.tm_mon  = P_Month - 1;
-	Time_Epoch.tm_mday = P_Day;
-	Time_Epoch.tm_hour = P_Hour;
-	Time_Epoch.tm_min  = P_Minute;
-	Time_Epoch.tm_sec  = P_Second;
-
-	time_t Time_Since_Epoch = timegm(&Time_Epoch);
-
-	if (Time_Since_Epoch == (time_t)(-1))
-	{
-		return TimeDate(0);
-	}
-
-	if (Time_Since_Epoch < 0)
-	{
-		return TimeDate(0);
-	}
-
-	return TimeDate(static_cast<uint64_t>(Time_Since_Epoch) * TICK_S);
-#endif
-}
-
-inline void TimeDate::ToDate(int& P_Year, int& P_Month, int& P_Day, int& P_Hour, int& P_Minute, int& P_Second) const
-{
-#ifdef _WIN32
-	static constexpr uint64_t EPOCH_OFFSET = 116444736000000000ULL;
-	uint64_t Ticks_100ns = (M_Ticks / 100ULL) + EPOCH_OFFSET;
-
-	FILETIME File_Time;
-	File_Time.dwLowDateTime  = static_cast<DWORD>(Ticks_100ns);
-	File_Time.dwHighDateTime = static_cast<DWORD>(Ticks_100ns >> 32);
-
-	SYSTEMTIME System_Time;
-	if (!FileTimeToSystemTime(&File_Time, &System_Time))
-	{
-		P_Year = P_Month = P_Day = P_Hour = P_Minute = P_Second = 0;
-		return;
-	}
-
-	P_Year   = System_Time.wYear;
-	P_Month  = System_Time.wMonth;
-	P_Day    = System_Time.wDay;
-	P_Hour   = System_Time.wHour;
-	P_Minute = System_Time.wMinute;
-	P_Second = System_Time.wSecond;
-#endif
-
-#ifdef __linux__
-	time_t Epoch = static_cast<time_t>(M_Ticks / TICK_S);
-	tm Time_Result = {};
-
-	if (!gmtime_r(&Epoch, &Time_Result))
-	{
-		P_Year = P_Month = P_Day = P_Hour = P_Minute = P_Second = 0;
-		return;
-	}
-
-	P_Year   = Time_Result.tm_year + 1900;
-	P_Month  = Time_Result.tm_mon + 1;
-	P_Day    = Time_Result.tm_mday;
-	P_Hour   = Time_Result.tm_hour;
-	P_Minute = Time_Result.tm_min;
-	P_Second = Time_Result.tm_sec;
-
-#endif
-}
-
-#ifdef _WIN32
-
-inline uint64_t Clock::GetTicks()
-{
-	LARGE_INTEGER Ticks;
-	QueryPerformanceCounter(&Ticks);
-	return static_cast<uint64_t>(Ticks.QuadPart);
-}
-
-inline uint64_t Clock::GetFrequency()
-{
-	LARGE_INTEGER Frequency;
-	QueryPerformanceFrequency(&Frequency);
-	return static_cast<uint64_t>(Frequency.QuadPart);
-}
-
-#endif
-
-#ifdef __linux__
-
-#include <time.h>
-
-inline uint64_t Clock::GetTicks()
-{
-	timespec Ticks;
-	clock_gettime(CLOCK_MONOTONIC, &Ticks);
-	return static_cast<uint64_t>(Ticks.tv_sec) * TICK_S + Ticks.tv_nsec;
-}
-
-inline uint64_t Clock::GetFrequency()
-{
-	return TICK_S;
-}
-
-#endif

@@ -2,16 +2,6 @@
 
 #include <cstdint>
 
-#if RK_PLATFORM_WINDOWS
-    #ifndef NOMINMAX
-        #define NOMINMAX
-    #endif
-    #ifndef WIN32_LEAN_AND_MEAN
-        #define WIN32_LEAN_AND_MEAN
-    #endif
-    #include <wtypes.h>
-#endif
-
 namespace RHI
 {
     struct GPUBuffer;
@@ -334,7 +324,7 @@ namespace RHI
 #if RK_PLATFORM_WINDOWS
     struct GPUWindowPlatform
     {
-        HWND hwnd = nullptr;
+        void* hwnd = nullptr;
     };
 #elif RK_PLATFORM_LINUX
     struct GPUWindowPlatform

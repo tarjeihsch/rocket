@@ -44,6 +44,7 @@
 #include "Utils/BlockAllocator.h"
 #include "Utils/DirectoryWatcher.h"
 #include "Utils/Process.h"
+#include "Utils/Time.h"
 
 static void TestColor()
 {
@@ -1929,6 +1930,37 @@ static void TestDirectoryWatcher()
     std::filesystem::remove_all(root, cleanup_error);
 }
 
+static void TestTime()
+{
+    auto check_round_trip = [](int year, int month, int day, int hour, int minute, int second)
+    {
+        const TimeDate date = TimeDate::FromDate(year, month, day, hour, minute, second);
+        int y = 0, m = 0, d = 0, h = 0, min = 0, s = 0;
+        date.ToDate(y, m, d, h, min, s);
+        assert(y == year && m == month && d == day && h == hour && min == minute && s == second);
+    };
+
+    check_round_trip(1970, 1, 1, 0, 0, 0);
+    check_round_trip(2024, 2, 29, 12, 34, 56);
+    check_round_trip(2026, 12, 18, 23, 59, 59);
+    assert(TimeDate::FromDate(1969, 12, 31, 23, 59, 59).M_Ticks == 0);
+
+    const uint64_t frequency = Clock::GetFrequency();
+    assert(frequency > 0);
+
+    const uint64_t t0 = Clock::GetTicks();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const uint64_t t1 = Clock::GetTicks();
+    assert(t1 >= t0);
+    assert(Clock::GetDelta(t0, t1).M_Ticks > 0);
+
+    // Exceeds 18.4 s (Linux ns overflow threshold) and 30.7 min (Windows 10 MHz QPC threshold).
+    constexpr uint64_t LargeSeconds = 10000ULL;
+    const uint64_t base = 12345ULL;
+    assert(Clock::GetDelta(base, base + LargeSeconds * frequency) == Timespan::FromSeconds(LargeSeconds));
+    assert(Clock::GetDelta(base, base + LargeSeconds * frequency + frequency / 2) == Timespan(LargeSeconds * TICK_S + TICK_S / 2));
+}
+
 int main(int argc, const char* const* argv)
 {
     if (argc >= 3 && std::string_view(argv[1]) == "--process-helper")
@@ -1959,6 +1991,7 @@ int main(int argc, const char* const* argv)
 
     TestColor();
     TestRunCommandLine();
+    TestTime();
     TestProcess(executable);
     TestDirectoryWatcher();
 

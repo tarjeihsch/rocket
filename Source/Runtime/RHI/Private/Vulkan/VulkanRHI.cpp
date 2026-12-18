@@ -6,6 +6,7 @@
 #include "Common/RHI.h"
 #include "VulkanRHITypes.h"
 #include "VulkanRHIModule.h"
+#include "VulkanSurface.h"
 
 #include <algorithm>
 #include <cstring>
@@ -16,22 +17,6 @@
 #include <Assertion.h>
 #include <CommandLine.h>
 #include <Log.h>
-
-#if defined(_WIN32)
-    #ifndef NOMINMAX
-        #define NOMINMAX
-    #endif
-    #ifndef WIN32_LEAN_AND_MEAN
-        #define WIN32_LEAN_AND_MEAN
-    #endif
-    #include <windows.h>
-    #include <vulkan/vulkan_win32.h>
-#endif
-
-#if defined(__linux__)
-    #include <X11/Xlib.h>
-    #include <vulkan/vulkan_xlib.h>
-#endif
 
 #ifndef VULKAN_VALIDATION_LAYER
 #define VULKAN_VALIDATION_LAYER 0
@@ -48,32 +33,6 @@ RHI::IRHI* CreateVulkanRHI()
 
 namespace RHI
 {
-#if defined(_WIN32)
-    static VkResult CreateSurfaceWin32(VkInstance instance, VkSurfaceKHR* surface, HWND hwnd, HINSTANCE window)
-    {
-        VkWin32SurfaceCreateInfoKHR surface_info = {};
-        surface_info.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
-        surface_info.hwnd = hwnd;
-        surface_info.hinstance = window != nullptr ? window : GetModuleHandle(nullptr);
-
-        auto fun = reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(vkGetInstanceProcAddr(instance, "vkCreateWin32SurfaceKHR"));
-        return fun(instance, &surface_info, nullptr, surface);
-    }
-#endif
-
-#if defined(__linux__)
-    static VkResult CreateSurfaceX11(VkInstance instance, VkSurfaceKHR* surface, void* display, void* window)
-    {
-        VkXlibSurfaceCreateInfoKHR info = {};
-        info.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
-        info.dpy = reinterpret_cast<Display*>(display);
-        info.window = reinterpret_cast<Window>(window);
-
-        auto fun = reinterpret_cast<PFN_vkCreateXlibSurfaceKHR>(vkGetInstanceProcAddr(instance, "vkCreateXlibSurfaceKHR"));
-        return fun(instance, &info, nullptr, surface);
-    }
-#endif
-
     static constexpr uint32_t MAX_SHADER_BINDINGS = 4U;
     static constexpr uint32_t MAX_SHADER_RESOURCE_ACCELERATION_STRUCTURES = 8U;
 
@@ -1539,11 +1498,7 @@ namespace RHI
         {
             VK_KHR_SURFACE_EXTENSION_NAME,
             VK_EXT_DEBUG_UTILS_EXTENSION_NAME,
-#if defined(_WIN32)
-            VK_KHR_WIN32_SURFACE_EXTENSION_NAME
-#elif defined(__linux__)
-            VK_KHR_XLIB_SURFACE_EXTENSION_NAME
-#endif
+            GetSurfaceExtensionName()
         };
 
 #if VULKAN_VALIDATION_LAYER
@@ -1606,6 +1561,7 @@ namespace RHI
         std::vector<VkPhysicalDevice> discrete_devices;
         std::vector<VkPhysicalDevice> integrated_devices;
         std::vector<VkPhysicalDevice> virtual_devices;
+        std::vector<VkPhysicalDevice> cpu_devices;
 
         for (VkPhysicalDevice physical_device : physical_devices)
         {
@@ -1615,12 +1571,14 @@ namespace RHI
             if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)        discrete_devices.push_back(physical_device);
             else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) integrated_devices.push_back(physical_device);
             else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU)    virtual_devices.push_back(physical_device);
+            else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)            cpu_devices.push_back(physical_device);
         }
 
         std::vector<VkPhysicalDevice> sorted_devices;
         sorted_devices.insert(sorted_devices.end(), discrete_devices.begin(), discrete_devices.end());
         sorted_devices.insert(sorted_devices.end(), integrated_devices.begin(), integrated_devices.end());
         sorted_devices.insert(sorted_devices.end(), virtual_devices.begin(), virtual_devices.end());
+        sorted_devices.insert(sorted_devices.end(), cpu_devices.begin(), cpu_devices.end());
 
         bool has_raytracing_extensions = false;
         for (VkPhysicalDevice physical_device : sorted_devices)
@@ -2238,13 +2196,7 @@ namespace RHI
         swapchain->format = desc.backbuffer_format;
         swapchain->max_frames_in_flight = Math::Max(1u, desc.max_frames_in_flight);
 
-#if defined(_WIN32)
-        const bool has_window = desc.window_platform.hwnd != nullptr;
-#elif defined(__linux__)
-        const bool has_window = desc.window_platform.window != 0;
-#else
-        const bool has_window = false;
-#endif
+        const bool has_window = HasWindow(desc.window_platform);
 
         const uint32_t desired_image_count = Math::Max(1u, desc.backbuffer_count);
 
@@ -2268,13 +2220,8 @@ namespace RHI
             return swapchain;
         }
 
-#if defined(_WIN32)
-        VkResult surface_result = CreateSurfaceWin32(g_instance, &swapchain->surface, desc.window_platform.hwnd, GetModuleHandle(nullptr));
+        const VkResult surface_result = CreateSurface(g_instance, desc.window_platform, &swapchain->surface);
         ensure(surface_result == VK_SUCCESS);
-#elif defined(__linux__)
-        VkResult surface_result = CreateSurfaceX11(g_instance, &swapchain->surface, desc.window_platform.display, reinterpret_cast<void*>(static_cast<uintptr_t>(desc.window_platform.window)));
-        ensure(surface_result == VK_SUCCESS);
-#endif
 
         uint32_t presentation_supported = 0U;
         RHI::vkGetPhysicalDeviceSurfaceSupportKHR(g_physical_device, g_graphics_family, swapchain->surface, &presentation_supported);
