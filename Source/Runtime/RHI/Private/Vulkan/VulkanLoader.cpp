@@ -6,11 +6,9 @@
 
 #include "VulkanLoader.h"
 
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
     #include <windows.h>
-#endif
-
-#if defined(__linux__)
+#elif RK_PLATFORM_LINUX
     #include <dlfcn.h>
 #endif
 
@@ -153,14 +151,20 @@ namespace RHI
 
     void LoadVulkanLibrary()
     {
-#if defined(_WIN32)
-        g_dynamic_library = ::LoadLibraryA("vulkan-1.dll");
-        vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(::GetProcAddress(static_cast<HMODULE>(g_dynamic_library), "vkGetInstanceProcAddr"));
-#endif
+        vkGetInstanceProcAddr = nullptr;
 
-#if defined(__linux__)
+#if RK_PLATFORM_WINDOWS
+        g_dynamic_library = ::LoadLibraryA("vulkan-1.dll");
+        if (g_dynamic_library != nullptr)
+        {
+            vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(::GetProcAddress(static_cast<HMODULE>(g_dynamic_library), "vkGetInstanceProcAddr"));
+        }
+#elif RK_PLATFORM_LINUX
         g_dynamic_library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
-        vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(g_dynamic_library, "vkGetInstanceProcAddr"));
+        if (g_dynamic_library != nullptr)
+        {
+            vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(g_dynamic_library, "vkGetInstanceProcAddr"));
+        }
 #endif
     }
 
@@ -170,10 +174,9 @@ namespace RHI
         {
             return;
         }
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
         ::FreeLibrary(static_cast<HMODULE>(g_dynamic_library));
-#endif
-#if defined(__linux__)
+#elif RK_PLATFORM_LINUX
         dlclose(g_dynamic_library);
 #endif
         g_dynamic_library = nullptr;

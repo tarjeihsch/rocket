@@ -114,11 +114,7 @@ namespace UI
 // Marks a function of the C bridge as exported from the executable, so that the FFI of
 // a script finds it by name in ffi.C.
 #ifndef UI_API
-#if defined(_WIN32)
-#define UI_API __declspec(dllexport)
-#else
-#define UI_API __attribute__((visibility("default")))
-#endif
+#define UI_API RK_EXPORT
 #endif
 
 // The C bridge of the ui module, the functions the scripts call through ffi.C. They are

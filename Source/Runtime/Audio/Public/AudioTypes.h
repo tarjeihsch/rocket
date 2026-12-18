@@ -11,11 +11,7 @@
 // Marks a function of the audio module as exported from the program or library that holds
 // it: a function of the C bridge, so that the FFI of a script finds it by name in ffi.C.
 #ifndef AUDIO_API
-#if defined(_WIN32)
-#define AUDIO_API __declspec(dllexport)
-#else
-#define AUDIO_API __attribute__((visibility("default")))
-#endif
+#define AUDIO_API RK_EXPORT
 #endif
 
 // A clip has one channel, or two as left and right.

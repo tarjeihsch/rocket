@@ -28,13 +28,20 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 set(BUILD_SHARED_LIBS OFF)
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_compile_definitions(RK_PLATFORM_LINUX)
+# The platform, as a variable the CMake files branch on, and as a definition of 0 or 1 that
+# Rocket::Core gives everything that links it.
+if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    set(RK_PLATFORM_WINDOWS ON CACHE INTERNAL "")
+    set(RK_PLATFORM_LINUX OFF CACHE INTERNAL "")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(RK_PLATFORM_WINDOWS OFF CACHE INTERNAL "")
+    set(RK_PLATFORM_LINUX ON CACHE INTERNAL "")
+else()
+    message(FATAL_ERROR "Rocket builds for Windows and Linux, not ${CMAKE_SYSTEM_NAME}")
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
-	add_compile_options(/MP)
-    add_compile_definitions(RK_PLATFORM_WINDOWS)
+if(MSVC)
+    add_compile_options(/MP)
 endif()
 
 add_compile_definitions($<$<CONFIG:Debug>:RK_DEBUG=1>)

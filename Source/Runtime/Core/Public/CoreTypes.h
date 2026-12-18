@@ -2,6 +2,16 @@
 
 #include <cstdint>
 
+#if RK_PLATFORM_WINDOWS == RK_PLATFORM_LINUX
+#error "Exactly one of RK_PLATFORM_WINDOWS and RK_PLATFORM_LINUX is 1, which linking Rocket::Core sets"
+#endif
+
+#if RK_PLATFORM_WINDOWS
+#define RK_EXPORT __declspec(dllexport)
+#elif RK_PLATFORM_LINUX
+#define RK_EXPORT __attribute__((visibility("default")))
+#endif
+
 using i8  = int8_t;
 using i16 = int16_t;
 using i32 = int32_t;
@@ -34,9 +44,5 @@ constexpr static int32_t INTEGER_MAX  = 0x7FFFFFFF;
 // it: a function of the C bridge, so that the FFI of a script finds it by name in ffi.C,
 // or a function that a host of the game library calls.
 #ifndef CORE_API
-#if defined(_WIN32)
-#define CORE_API __declspec(dllexport)
-#else
-#define CORE_API __attribute__((visibility("default")))
-#endif
+#define CORE_API RK_EXPORT
 #endif

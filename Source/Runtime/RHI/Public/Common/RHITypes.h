@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-#ifdef _WIN32
+#if RK_PLATFORM_WINDOWS
     #ifndef NOMINMAX
         #define NOMINMAX
     #endif
@@ -331,12 +331,12 @@ namespace RHI
         static GPUClearValue Depth(float depth = 0.0f, uint32_t stencil = 0);
     };
 
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
     struct GPUWindowPlatform
     {
         HWND hwnd = nullptr;
     };
-#elif defined(__linux__)
+#elif RK_PLATFORM_LINUX
     struct GPUWindowPlatform
     {
         void* display = nullptr;

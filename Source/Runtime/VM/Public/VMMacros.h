@@ -1,13 +1,11 @@
 #pragma once
 
+#include <CoreTypes.h>
+
 // Marks a function of the C bridge as exported from the executable, so that the FFI of
 // a script finds it by name in ffi.C.
 #ifndef VM_API
-#if defined(_WIN32)
-#define VM_API __declspec(dllexport)
-#else
-#define VM_API __attribute__((visibility("default")))
-#endif
+#define VM_API RK_EXPORT
 #endif
 
 // The most memory the scripts can hold at once, in bytes. An allocation past it

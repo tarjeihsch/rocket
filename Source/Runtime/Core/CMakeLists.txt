@@ -36,6 +36,12 @@ target_include_directories(Core
         ${CMAKE_CURRENT_SOURCE_DIR}/Private
 )
 
+target_compile_definitions(Core
+    PUBLIC
+        RK_PLATFORM_WINDOWS=$<BOOL:${RK_PLATFORM_WINDOWS}>
+        RK_PLATFORM_LINUX=$<BOOL:${RK_PLATFORM_LINUX}>
+)
+
 set_target_properties(Core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(ROCKET_BUILD_TESTS)

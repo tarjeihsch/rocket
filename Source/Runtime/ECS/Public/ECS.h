@@ -14,11 +14,7 @@
 // it: a function of the C bridge, so that the FFI of a script finds it by name in ffi.C,
 // or a function that a host of the game library calls.
 #ifndef ECS_API
-#if defined(_WIN32)
-#define ECS_API __declspec(dllexport)
-#else
-#define ECS_API __attribute__((visibility("default")))
-#endif
+#define ECS_API RK_EXPORT
 #endif
 
 // The actors of the game and their components. An actor is an ID, and a component is a

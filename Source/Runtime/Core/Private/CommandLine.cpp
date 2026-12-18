@@ -4,9 +4,9 @@
 #include <string>
 #include <vector>
 
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
 #include <Windows.h>
-#elif defined(__linux__)
+#elif RK_PLATFORM_LINUX
 #include <system_error>
 #endif
 
@@ -21,7 +21,7 @@ void CommandLine::Init(int argc, const char* const* argv)
 // found on PATH or started through a link.
 static std::filesystem::path GetExecutablePath()
 {
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
     std::wstring path(MAX_PATH, L'\0');
 
     for (;;)
@@ -41,13 +41,11 @@ static std::filesystem::path GetExecutablePath()
 
         path.resize(path.size() * 2);
     }
-#elif defined(__linux__)
+#elif RK_PLATFORM_LINUX
     std::error_code error;
     std::filesystem::path path = std::filesystem::read_symlink("/proc/self/exe", error);
 
     return error ? std::filesystem::path() : path;
-#else
-    return {};
 #endif
 }
 

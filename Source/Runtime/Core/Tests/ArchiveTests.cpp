@@ -17,11 +17,11 @@
 
 #include "Archive.h"
 
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
-#else
+#elif RK_PLATFORM_LINUX
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -1589,14 +1589,14 @@ namespace
     public:
         FencedMemory()
         {
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
             SYSTEM_INFO info;
             GetSystemInfo(&info);
             page = info.dwPageSize;
             base = static_cast<u8*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
             DWORD previous = 0;
             assert(base != nullptr && VirtualProtect(base + page, page, PAGE_NOACCESS, &previous));
-#else
+#elif RK_PLATFORM_LINUX
             page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
             base = static_cast<u8*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
             assert(base != MAP_FAILED && mprotect(base + page, page, PROT_NONE) == 0);
@@ -1605,9 +1605,9 @@ namespace
 
         ~FencedMemory()
         {
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
             VirtualFree(base, 0, MEM_RELEASE);
-#else
+#elif RK_PLATFORM_LINUX
             munmap(base, page * 2);
 #endif
         }

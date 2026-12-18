@@ -344,11 +344,7 @@ struct AssetFuture
 // Marks a function of the C bridge as exported from the program or library that holds it,
 // so that the FFI of a script finds it by name in ffi.C, or a host of the game library calls it.
 #ifndef ASSET_API
-#if defined(_WIN32)
-#define ASSET_API __declspec(dllexport)
-#else
-#define ASSET_API __attribute__((visibility("default")))
-#endif
+#define ASSET_API RK_EXPORT
 #endif
 
 // The C bridge of the asset module, the functions the scripts call through ffi.C. They are

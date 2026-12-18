@@ -1,4 +1,4 @@
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <winsock2.h>
@@ -9,7 +9,7 @@
 #ifndef SIO_UDP_CONNRESET
 #define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
 #endif
-#else
+#elif RK_PLATFORM_LINUX
 #include <arpa/inet.h>
 #include <cerrno>
 #include <fcntl.h>
@@ -36,7 +36,7 @@ DECLARE_COUNTER_STAT(DatagramsDropped, "Datagrams Dropped", Net);
 DECLARE_COUNTER_STAT(BytesSent, "Bytes Sent", Net);
 DECLARE_COUNTER_STAT(BytesReceived, "Bytes Received", Net);
 
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
 using SocketHandle = SOCKET;
 static constexpr SocketHandle NoSocket = INVALID_SOCKET;
 
@@ -49,7 +49,7 @@ static void CloseSocket(SocketHandle socket)
 {
     closesocket(socket);
 }
-#else
+#elif RK_PLATFORM_LINUX
 using SocketHandle = int;
 static constexpr SocketHandle NoSocket = -1;
 
@@ -293,7 +293,11 @@ std::string NetAddress::ToString() const
 static SocketHandle OpenSocket(NetFamily family, const Net::SocketSettings& settings, int& error)
 {
     const int domain = family == NetFamily::IPv6 ? AF_INET6 : AF_INET;
+#if RK_PLATFORM_WINDOWS
     const SocketHandle handle = socket(domain, SOCK_DGRAM, IPPROTO_UDP);
+#elif RK_PLATFORM_LINUX
+    const SocketHandle handle = socket(domain, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
+#endif
 
     if (handle == NoSocket)
     {
@@ -309,7 +313,7 @@ static SocketHandle OpenSocket(NetFamily family, const Net::SocketSettings& sett
         ok = setsockopt(handle, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6_only), sizeof(v6_only)) == 0;
     }
 
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
     u_long non_blocking = 1;
     ok = ok && ioctlsocket(handle, FIONBIO, &non_blocking) == 0;
 
@@ -317,7 +321,7 @@ static SocketHandle OpenSocket(NetFamily family, const Net::SocketSettings& sett
     BOOL report_reset = FALSE;
     DWORD returned = 0;
     WSAIoctl(handle, SIO_UDP_CONNRESET, &report_reset, sizeof(report_reset), nullptr, 0, &returned, nullptr, nullptr);
-#else
+#elif RK_PLATFORM_LINUX
     const int flags = fcntl(handle, F_GETFL, 0);
     ok = ok && flags != -1 && fcntl(handle, F_SETFL, flags | O_NONBLOCK) == 0;
 #endif
@@ -452,7 +456,7 @@ u32 Net::Socket::Receive(NetAddress& from, std::span<u8> buffer)
         sockaddr_storage address{};
         socklen_t length = sizeof(address);
 
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
         const int received = recvfrom(socket, reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()), 0, reinterpret_cast<sockaddr*>(&address), &length);
 
         if (received == SOCKET_ERROR)
@@ -467,7 +471,7 @@ u32 Net::Socket::Receive(NetAddress& from, std::span<u8> buffer)
 
             return 0;
         }
-#else
+#elif RK_PLATFORM_LINUX
         const ssize_t received = recvfrom(socket, buffer.data(), buffer.size(), MSG_TRUNC, reinterpret_cast<sockaddr*>(&address), &length);
 
         if (received < 0)

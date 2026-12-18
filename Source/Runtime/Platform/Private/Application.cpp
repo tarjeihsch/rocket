@@ -101,11 +101,9 @@ bool Application::Initialize()
         return true;
     }
 
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
     glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_WIN32);
-#endif
-
-#if defined(__linux__)
+#elif RK_PLATFORM_LINUX
     glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);
 #endif
 

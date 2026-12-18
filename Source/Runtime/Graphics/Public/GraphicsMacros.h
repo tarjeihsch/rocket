@@ -1,11 +1,9 @@
 #pragma once
 
+#include <CoreTypes.h>
+
 #ifndef GRAPHICS_API
-    #if defined(_WIN32)
-        #define GRAPHICS_API __declspec(dllexport)
-    #else
-        #define GRAPHICS_API __attribute__((visibility("default")))
-    #endif
+    #define GRAPHICS_API RK_EXPORT
 #endif
 
 #ifndef GRAPHICS_FRAMES_IN_FLIGHT

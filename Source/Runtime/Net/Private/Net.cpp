@@ -1,6 +1,6 @@
 #include <Net.h>
 
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <winsock2.h>
@@ -38,7 +38,7 @@ public:
 
     void Init() override
     {
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
         WSADATA data;
         const int result = WSAStartup(MAKEWORD(2, 2), &data);
 
@@ -53,7 +53,7 @@ public:
 
     void Shutdown() override
     {
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
         if (started)
         {
             WSACleanup();

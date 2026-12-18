@@ -24,12 +24,13 @@
 
 #include "AssetCompilerUtils.h"
 
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #define NOGDI
 #include <Windows.h>
-#else
+#elif RK_PLATFORM_LINUX
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -384,7 +385,7 @@ namespace AssetCompiler
             std::filesystem::create_directories(directory);
             const std::filesystem::path path = directory / "AssetCompiler.lock";
 
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
             handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
             OVERLAPPED overlapped = {};
 
@@ -392,26 +393,28 @@ namespace AssetCompiler
             {
                 LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &overlapped);
             }
-#else
-            handle = open(path.c_str(), O_RDWR | O_CREAT, 0644);
+#elif RK_PLATFORM_LINUX
+            handle = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
 
             if (handle >= 0)
             {
-                flock(handle, LOCK_EX);
+                while (flock(handle, LOCK_EX) < 0 && errno == EINTR)
+                {
+                }
             }
 #endif
         }
 
         ~CacheLock()
         {
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
             if (handle != INVALID_HANDLE_VALUE)
             {
                 OVERLAPPED overlapped = {};
                 UnlockFileEx(handle, 0, 1, 0, &overlapped);
                 CloseHandle(handle);
             }
-#else
+#elif RK_PLATFORM_LINUX
             if (handle >= 0)
             {
                 flock(handle, LOCK_UN);
@@ -424,9 +427,9 @@ namespace AssetCompiler
         CacheLock& operator=(const CacheLock&) = delete;
 
     private:
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
         HANDLE handle = INVALID_HANDLE_VALUE;
-#else
+#elif RK_PLATFORM_LINUX
         int handle = -1;
 #endif
     };

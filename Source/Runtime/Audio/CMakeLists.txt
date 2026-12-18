@@ -43,9 +43,9 @@ target_link_libraries(Audio
 )
 
 # The output device: WASAPI on Windows and ALSA on Linux.
-if(WIN32)
+if(RK_PLATFORM_WINDOWS)
     target_link_libraries(Audio PRIVATE ole32 avrt)
-elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+elseif(RK_PLATFORM_LINUX)
     find_package(ALSA REQUIRED)
     target_link_libraries(Audio PRIVATE ALSA::ALSA)
 endif()

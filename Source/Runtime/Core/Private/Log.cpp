@@ -12,11 +12,11 @@
 #include <Math/MathTypes.h>
 #include <Utils/Time.h>
 
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
     #include <io.h>
     #define IsTerminal _isatty
     #define FileDescriptor _fileno
-#else
+#elif RK_PLATFORM_LINUX
     #include <unistd.h>
     #define IsTerminal isatty
     #define FileDescriptor fileno

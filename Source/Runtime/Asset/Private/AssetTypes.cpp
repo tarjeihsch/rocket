@@ -15,9 +15,9 @@ static constexpr const char* RegistryFile = "Assets.manifest";
 
 static int Seek(std::FILE* file, u64 offset)
 {
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
     return _fseeki64(file, static_cast<i64>(offset), SEEK_SET);
-#else
+#elif RK_PLATFORM_LINUX
     return fseeko(file, static_cast<off_t>(offset), SEEK_SET);
 #endif
 }

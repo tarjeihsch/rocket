@@ -38,7 +38,7 @@ target_link_libraries(Net
         Rocket::Core
 )
 
-if(WIN32)
+if(RK_PLATFORM_WINDOWS)
     target_link_libraries(Net PRIVATE ws2_32)
 endif()
 
