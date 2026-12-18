@@ -2,12 +2,10 @@
 
 #include <GLFW/glfw3.h>
 
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
     #define GLFW_EXPOSE_NATIVE_WIN32
-#elif defined(__linux__)
+#elif RK_PLATFORM_LINUX
     #define GLFW_EXPOSE_NATIVE_X11
-#elif defined(__APPLE__)
-    #define GLFW_EXPOSE_NATIVE_COCOA
 #endif
 
 #include <GLFW/glfw3native.h>
@@ -75,18 +73,14 @@ bool OSWindow::Create(const WindowCreateInfo& createInfo)
     WindowedSize = Vector2i(createInfo.width, createInfo.height);
     VSyncMode = createInfo.vsync;
 
-#if defined(_WIN32)
+#if RK_PLATFORM_WINDOWS
     NativeBackend = ENativePlatformBackend::Win32;
     NativeWindowHandle = (void*)glfwGetWin32Window(static_cast<GLFWwindow*>(WindowHandle));
     NativeWindowSystemHandle = (void*)GetModuleHandle(nullptr);
-#elif defined(__linux__)
+#elif RK_PLATFORM_LINUX
     NativeBackend = ENativePlatformBackend::X11;
-    NativeWindowHandle = (void*)glfwGetX11Display();
-    NativeWindowSystemHandle = (void*)(uintptr_t)glfwGetX11Window(static_cast<GLFWwindow*>(WindowHandle));;
-#elif defined(__APPLE__)
-    NativeBackend = WindowServerType::Cocoa;
-    windowInfo.display = (void*)glfwGetCocoaWindow(WindowHandle);
-    windowInfo.instance = nullptr;
+    NativeWindowHandle = (void*)(uintptr_t)glfwGetX11Window(static_cast<GLFWwindow*>(WindowHandle));
+    NativeWindowSystemHandle = (void*)glfwGetX11Display();
 #endif
 
     std::printf("[Platform] Spawn Window\n");

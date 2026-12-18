@@ -4,14 +4,6 @@
 #include <vector>
 #include <string>
 
-#if defined(_WIN32)
-    #include <Windows.h>
-#elif defined(__APPLE__)
-    #include <pthread.h>
-#elif defined(__linux__)
-    #include <pthread.h>
-#endif
-
 #include "Application.h"
 
 // The platform module gives the scripts the input, which reads the input of the frame as

@@ -2,10 +2,15 @@
 
 #include <string_view>
 
+#if RK_PLATFORM_WINDOWS
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <Windows.h>
+#endif
+
 #include <Input/Input.hpp>
 #include <Module.h>
 #include <TickScheduler.h>
-#include "Platform.h"
 #include "Window.h"
 
 static void TickPumpMessages(float delta_time)
