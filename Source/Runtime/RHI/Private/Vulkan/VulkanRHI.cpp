@@ -1718,6 +1718,7 @@ namespace RHI
         }
 
         VkPhysicalDeviceFeatures request_features = {};
+        request_features.independentBlend = VK_TRUE;
         request_features.shaderInt64 = VK_TRUE;
         request_features.samplerAnisotropy = VK_TRUE;
         request_features.textureCompressionBC = VK_TRUE;
