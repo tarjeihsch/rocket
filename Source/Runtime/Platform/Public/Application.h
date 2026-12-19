@@ -1,8 +1,9 @@
 #pragma once
 
+#include <cfloat>
+#include <cstdint>
 #include <memory>
 #include <vector>
-#include <cstdint>
 
 #include "PlatformTypes.h"
 

@@ -45,6 +45,9 @@ target_link_libraries(Platform
         glfw
 )
 
+# Rocket renders through Vulkan, so GLFW does not include OpenGL headers.
+target_compile_definitions(Platform PRIVATE GLFW_INCLUDE_NONE)
+
 set_target_properties(Platform PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(ROCKET_BUILD_TESTS)

@@ -46,7 +46,11 @@ elseif(RK_PLATFORM_LINUX)
     # unwinder, as on Windows. Scoped to C so Clang does not warn when assembling lj_vm.S.
     set(CMAKE_C_FLAGS_DEBUG "-g -O2")
     add_compile_definitions(_FILE_OFFSET_BITS=64 _LARGEFILE_SOURCE LUAJIT_UNWIND_EXTERNAL)
-    add_compile_options($<$<COMPILE_LANGUAGE:C>:-U_FORTIFY_SOURCE -fno-stack-protector -funwind-tables>)
+    add_compile_options(
+        $<$<COMPILE_LANGUAGE:C>:-U_FORTIFY_SOURCE>
+        $<$<COMPILE_LANGUAGE:C>:-fno-stack-protector>
+        $<$<COMPILE_LANGUAGE:C>:-funwind-tables>
+    )
 endif()
 
 file(WRITE ${LUAJIT_GEN}/luajit_relver.txt "${LUAJIT_RELVER}\n")

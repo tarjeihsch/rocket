@@ -815,7 +815,7 @@ static void TestStrings()
     {
         std::vector<u8> buffer(64);
         ArchiveWriter writer{ std::span<u8>(buffer) };
-        writer.Serialize(1000ull, Encoding::VarUInt{});
+        writer.Serialize(u64(1000), Encoding::VarUInt{});
 
         ArchiveReader reader(writer.Finish());
         std::string read;
@@ -831,7 +831,7 @@ static void TestStrings()
     {
         std::vector<u8> buffer(16);
         ArchiveWriter writer{ std::span<u8>(buffer) };
-        writer.Serialize(40ull, Encoding::VarUInt{});
+        writer.Serialize(u64(40), Encoding::VarUInt{});
         writer.Align();
         writer.WriteBits(0x41414141, 32);
 
@@ -879,7 +879,7 @@ static void TestArrays()
     {
         std::vector<u8> buffer(64);
         ArchiveWriter writer{ std::span<u8>(buffer) };
-        writer.Serialize(100000ull, Encoding::VarUInt{});
+        writer.Serialize(u64(100000), Encoding::VarUInt{});
 
         ArchiveReader reader(writer.Finish());
         std::vector<u16> read;
@@ -892,7 +892,7 @@ static void TestArrays()
     {
         std::vector<u8> buffer(64);
         ArchiveWriter writer{ std::span<u8>(buffer) };
-        writer.Serialize(3ull, Encoding::VarUInt{});
+        writer.Serialize(u64(3), Encoding::VarUInt{});
         writer.WriteBits(0xFFFF, 16);
 
         ArchiveReader reader(writer.Finish());
@@ -1761,7 +1761,7 @@ namespace
         }
         case 17:
         {
-            const Quaternion value = FuzzRead<Quaternion>(reader, Quaternion(0.0f, 0.0f, 0.0f, 0.0f), Encoding::UnitQuat{ random() % 15 + 2 });
+            const Quaternion value = FuzzRead<Quaternion>(reader, Quaternion(0.0f, 0.0f, 0.0f, 0.0f), Encoding::UnitQuat{ static_cast<u32>(random() % 15 + 2) });
             assert(IsUnit(value));
             assert(!was_error || (value.w == 1.0f && value.wi == 0.0f && value.wj == 0.0f && value.wk == 0.0f));
             break;

@@ -42,6 +42,13 @@ target_compile_definitions(Core
         RK_PLATFORM_LINUX=$<BOOL:${RK_PLATFORM_LINUX}>
 )
 
+# GCC only enables sibling-call optimization at -O2; C++20 coroutine symmetric transfer
+# relies on it at lower optimization levels to avoid overflowing the stack on deep chains.
+target_compile_options(Core
+    PUBLIC
+        $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:-foptimize-sibling-calls>
+)
+
 set_target_properties(Core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(ROCKET_BUILD_TESTS)

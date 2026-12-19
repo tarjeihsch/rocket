@@ -13,6 +13,7 @@
 #include <numeric>
 #include <thread>
 
+#include <GraphicsUtils.h>
 #include <Hash.h>
 #include <Math/Quaternion.h>
 #include <Utils/Process.h>
