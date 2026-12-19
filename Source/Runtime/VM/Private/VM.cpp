@@ -144,6 +144,7 @@ void UI_EndPanel();
 void UI_BeginOverlay(const char* id, const UILayout* layout);
 void UI_ClearActive();
 void UI_BeginWorldPanel(const char* id, const float* transform, const UILayout* layout);
+void UI_SetWorldView(const float* view_projection);
 float UI_BeginScrollView(const char* id, float height);
 void UI_EndScrollView();
 float UI_GetViewportWidth();
@@ -1061,6 +1062,11 @@ end
 -- The transform is the 16 numbers of a Matrix4x4f, in the order they lie in memory.
 function BeginWorldPanel(id, transform, fields)
     C.UI_BeginWorldPanel(id, ffi.new("float[16]", transform), getLayout(fields))
+end
+
+-- Sets the view-projection matrix that draws this frame's world panels.
+function SetWorldView(view_projection)
+    C.UI_SetWorldView(ffi.new("float[16]", view_projection))
 end
 
 function BeginScrollView(id, height)

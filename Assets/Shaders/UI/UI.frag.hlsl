@@ -23,7 +23,7 @@ float4 PSMain(UIVaryings input) : SV_Target0
     UIQuadData quad = parameters.quads[input.quad];
 
     // The quads of a draw differ in kind, so the derivatives are taken before the branches on it.
-    float2 uv_width = fwidth(input.uv);
+    float2 uv_width = max(fwidth(input.uv), 1e-6);
 
     float2 half_size = abs(quad.rect.zw) * 0.5;
     float radius = min(quad.border_radius, min(half_size.x, half_size.y));

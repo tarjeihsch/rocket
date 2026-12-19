@@ -387,6 +387,11 @@ struct UIContext
     // screen, so draw_order, which the mouse hits, does not hold their elements.
     std::vector<UIWorldRoot> world_roots;
 
+    // The view and optional depth buffer the world UI pass draws world_roots against this frame.
+    bool has_world_view = false;
+    Matrix4x4f world_view_projection;
+    Graphics::Image world_depth;
+
     // The draw list of the last layout, which the UI passes draw: the quads of the
     // elements of draw_order, divided by scissor into the batches of the screen UI
     // pass, and the quads of every world root, which the world UI pass draws.

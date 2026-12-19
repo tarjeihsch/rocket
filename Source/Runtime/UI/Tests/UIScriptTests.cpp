@@ -255,11 +255,22 @@ static void CheckWorldPanel()
         }, { width = { sizing = Sizing.Fixed, value = 10 } })
         Text('in the level')
         EndPanel()
+
+        SetWorldView({
+            1, 0, 0, 0,
+            0, 2, 0, 0,
+            0, 0, 3, 0,
+            4, 5, 6, 1,
+        })
     )", "=world"));
 
     CheckBalanced();
 
     assert(g_ui_context.world_roots.size() == 1 && g_ui_context.roots.empty());
+    assert(g_ui_context.has_world_view && !g_ui_context.world_depth.IsValid());
+    assert(g_ui_context.world_view_projection.Data[0][0] == 1.0f && g_ui_context.world_view_projection.Data[1][1] == 2.0f
+        && g_ui_context.world_view_projection.Data[2][2] == 3.0f && g_ui_context.world_view_projection.Data[3][0] == 4.0f
+        && g_ui_context.world_view_projection.Data[3][1] == 5.0f && g_ui_context.world_view_projection.Data[3][2] == 6.0f);
 
     const Matrix4x4f& transform = g_ui_context.world_roots[0].transform;
 

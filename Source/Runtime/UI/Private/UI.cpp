@@ -27,16 +27,29 @@
 #include "UIGlobals.h"
 #include "UIUtils.h"
 
-// The quads of a batch, from its first, and one over the extent of the target in pixels.
+// The quads of a batch or a world root, from its first, and layout pixels to clip space.
 BEGIN_SHADER(UIShader)
     SHADER_VERTEX("Rocket/Shaders/UI/UI.vert.shader")
     SHADER_FRAGMENT("Rocket/Shaders/UI/UI.frag.shader")
     SHADER_BLEND(Alpha)
     BEGIN_SHADER_PARAMETERS()
         SHADER_ARRAY(UIQuadData, quads)
-        SHADER_VALUE(Vector2, inverse_extent)
+        SHADER_VALUE(Matrix4x4, transform)
     END_SHADER_PARAMETERS()
 END_SHADER(UIShader)
+
+// World-space UI depth tested against the level (reversed-Z), without depth writes so
+// alpha edges and layered quads of one panel blend cleanly.
+BEGIN_SHADER(UIWorldShader)
+    SHADER_VERTEX("Rocket/Shaders/UI/UI.vert.shader")
+    SHADER_FRAGMENT("Rocket/Shaders/UI/UI.frag.shader")
+    SHADER_BLEND(Alpha)
+    SHADER_DEPTH(true, false, GreaterOrEqual)
+    BEGIN_SHADER_PARAMETERS()
+        SHADER_ARRAY(UIQuadData, quads)
+        SHADER_VALUE(Matrix4x4, transform)
+    END_SHADER_PARAMETERS()
+END_SHADER(UIWorldShader)
 
 static Vector2i GetScreenExtent()
 {
@@ -441,6 +454,8 @@ void UI::ClearActive()
 void UI::BeginWorldPanel(const char* id, const Matrix4x4f& transform, const UILayout& layout)
 {
     UIContext& context = g_ui_context;
+
+    ensure(context.parent_stack.Size() == 0);
 
     BeginPanel(id, layout);
 
@@ -1140,6 +1155,8 @@ static void TickUINewFrame(float delta_time)
     ++context.frame;
     context.roots.clear();
     context.world_roots.clear();
+    context.has_world_view = false;
+    context.world_depth = {};
     context.id_stack.Clear();
 
     // The seed of the IDs declared outside any scope.
@@ -1341,8 +1358,9 @@ static void TickUIEndFrame(float delta_time)
         {
             const UINode* node = context.draw_order[index];
 
-            // An element clipped out of sight draws nothing.
-            if (node->clip.size.x > 0.0f && node->clip.size.y > 0.0f)
+            // An element wholly outside its clip rect draws nothing.
+            const UIRect visible = IntersectRects(node->rect, node->clip);
+            if (visible.size.x > 0.0f && visible.size.y > 0.0f)
             {
                 AddNodeQuads(context.quads, *node);
             }
@@ -1449,6 +1467,14 @@ UI_API void UI_BeginWorldPanel(const char* id, const float* transform, const UIL
     std::memcpy(&matrix, transform, sizeof(matrix));
 
     UI::BeginWorldPanel(id, matrix, *layout);
+}
+
+UI_API void UI_SetWorldView(const float* view_projection)
+{
+    Matrix4x4f matrix;
+    std::memcpy(&matrix, view_projection, sizeof(matrix));
+
+    UI::SetWorldView(matrix);
 }
 
 UI_API float UI_BeginScrollView(const char* id, float height)
@@ -1712,49 +1738,111 @@ static Vector4i ClampScissor(const Vector4i& scissor, const Vector2i& extent)
     return Vector4i(left, top, right - left, bottom - top);
 }
 
-static void TickUIRender(float)
+void UI::SetWorldView(const Matrix4x4f& view_projection, const Graphics::Image& depth)
 {
-    if (!Module::IsRegistered("GraphicsModule"))
+    UIContext& context = g_ui_context;
+    context.has_world_view = true;
+    context.world_view_projection = view_projection;
+    context.world_depth = depth;
+}
+
+// Maps screen pixels from the top left to clip space (with the flipped viewport, y points up).
+static Matrix4x4f MakeScreenTransform(const Vector2i& extent)
+{
+    Matrix4x4f transform = Matrix4x4f::Identity();
+    transform.Data[0][0] = 2.0f / static_cast<float>(extent.x);
+    transform.Data[1][1] = -2.0f / static_cast<float>(extent.y);
+    transform.Data[3][0] = -1.0f;
+    transform.Data[3][1] = 1.0f;
+    return transform;
+}
+
+static void AddWorldPass(Graphics::CommandList& list, const Graphics::Image& backbuffer, const Graphics::Array<UIQuadData>& quads, const UIContext& context)
+{
+    struct WorldDraw
+    {
+        Matrix4x4f transform;
+        u32 first_quad;
+        u32 quad_count;
+        float depth;
+    };
+
+    std::vector<WorldDraw> draws;
+    draws.reserve(context.world_roots.size());
+
+    for (const UIWorldRoot& root : context.world_roots)
+    {
+        if (root.quad_count == 0)
+        {
+            continue;
+        }
+
+        const Matrix4x4f mvp = context.world_view_projection * root.transform;
+        const Vector2 center = root.node != nullptr
+            ? Vector2(root.node->rect.position.x + root.node->rect.size.x * 0.5f, root.node->rect.position.y + root.node->rect.size.y * 0.5f)
+            : Vector2();
+        const Vector4 clip = mvp * Vector4(center.x, center.y, 0.0f, 1.0f);
+        const float sort_depth = clip.w > 1e-5f ? clip.z / clip.w : FLT_MAX;
+
+        draws.push_back({ mvp, root.first_quad, root.quad_count, sort_depth });
+    }
+
+    if (draws.empty())
     {
         return;
     }
 
-    const UIContext& context = g_ui_context;
-
-    if (context.batches.empty())
+    // Back to front (reversed-Z: smaller depth is farther) so overlapping panels blend in order.
+    std::stable_sort(draws.begin(), draws.end(), [](const WorldDraw& a, const WorldDraw& b)
     {
-        return;
+        return a.depth < b.depth;
+    });
+
+    const Graphics::Image& depth = context.world_depth;
+    const Graphics::ColorAttachment color = { backbuffer, Graphics::LoadOp::Load };
+    const Graphics::DepthAttachment depth_attachment = { depth, Graphics::LoadOp::Load, Graphics::StoreOp::Store };
+
+    Graphics::RasterPassDesc pass_desc;
+    pass_desc.color_attachments = { &color, 1 };
+    if (depth.IsValid())
+    {
+        pass_desc.depth_attachment = &depth_attachment;
     }
 
-    const UIDrawBatch& last = context.batches.back();
-    const u32 quad_count = last.first_quad + last.quad_count;
-
-    if (quad_count == 0)
+    list.AddRasterPass("WorldUI", pass_desc, [&](Graphics::RasterPass& pass)
     {
-        return;
-    }
+        for (const WorldDraw& draw : draws)
+        {
+            if (depth.IsValid())
+            {
+                UIWorldShader::Parameters parameters;
+                parameters.quads = { quads, draw.first_quad };
+                parameters.transform = draw.transform;
+                pass.Draw<UIWorldShader>(parameters, 6, draw.quad_count);
+            }
+            else
+            {
+                UIShader::Parameters parameters;
+                parameters.quads = { quads, draw.first_quad };
+                parameters.transform = draw.transform;
+                pass.Draw<UIShader>(parameters, 6, draw.quad_count);
+            }
+        }
+    });
+}
 
-    Graphics::Device device;
-    const Graphics::Image backbuffer = device.Backbuffer();
-
-    const Graphics::Array<UIQuadData> quads = Graphics::Malloc<UIQuadData>(device, quad_count, Graphics::MemoryUsage::Frame);
-    if (!quads.IsValid())
-    {
-        return;
-    }
-    std::copy_n(context.quads.data(), quad_count, quads.host);
-
+static void AddScreenPass(Graphics::CommandList& list, const Graphics::Image& backbuffer, const Graphics::Array<UIQuadData>& quads, const UIContext& context)
+{
     const Vector2i extent(static_cast<i32>(backbuffer.width), static_cast<i32>(backbuffer.height));
     const Graphics::ColorAttachment target = { backbuffer, Graphics::LoadOp::Load };
 
     Graphics::RasterPassDesc pass_desc;
     pass_desc.color_attachments = { &target, 1 };
 
-    Graphics::CommandList list = device.CreateCommandList();
     list.AddRasterPass("UI", pass_desc, [&](Graphics::RasterPass& pass)
     {
         UIShader::Parameters parameters;
-        parameters.inverse_extent = Vector2(1.0f / static_cast<float>(extent.x), 1.0f / static_cast<float>(extent.y));
+        parameters.transform = MakeScreenTransform(extent);
 
         for (const UIDrawBatch& batch : context.batches)
         {
@@ -1771,7 +1859,54 @@ static void TickUIRender(float)
             pass.Draw<UIShader>(parameters, 6, batch.quad_count);
         }
     });
+}
 
+static void TickUIRender(float)
+{
+    if (!Module::IsRegistered("GraphicsModule"))
+    {
+        return;
+    }
+
+    const UIContext& context = g_ui_context;
+
+    const u32 screen_quad_count = !context.batches.empty()
+        ? context.batches.back().first_quad + context.batches.back().quad_count
+        : 0;
+    const bool has_screen = screen_quad_count > 0;
+    const bool has_world = context.has_world_view && !context.world_roots.empty()
+        && context.world_roots.front().first_quad < context.quads.size();
+
+    if (!has_screen && !has_world)
+    {
+        return;
+    }
+
+    const u32 quad_count = has_world ? static_cast<u32>(context.quads.size()) : screen_quad_count;
+
+    Graphics::Device device;
+    const Graphics::Image backbuffer = device.Backbuffer();
+    if (!backbuffer.IsValid() || backbuffer.width == 0 || backbuffer.height == 0)
+    {
+        return;
+    }
+
+    const Graphics::Array<UIQuadData> quads = Graphics::Malloc<UIQuadData>(device, quad_count, Graphics::MemoryUsage::Frame);
+    if (!quads.IsValid())
+    {
+        return;
+    }
+    std::copy_n(context.quads.data(), quad_count, quads.host);
+
+    Graphics::CommandList list = device.CreateCommandList();
+    if (has_world)
+    {
+        AddWorldPass(list, backbuffer, quads, context);
+    }
+    if (has_screen)
+    {
+        AddScreenPass(list, backbuffer, quads, context);
+    }
     device.Submit({ &list, 1 });
 }
 
@@ -1804,8 +1939,8 @@ static void RunEngineScripts()
     }
 }
 
-// Begins and ends the frames of the UI around the Simulation stage, and draws the screen UI
-// over what the modules registered before it drew.
+// Begins and ends the frames of the UI around the Simulation stage, and draws the world and
+// screen UI over what the modules registered before it drew.
 class UIModule final : public IModule
 {
 public:
@@ -1825,6 +1960,9 @@ public:
 
     void Shutdown() override
     {
+        g_ui_context.has_world_view = false;
+        g_ui_context.world_depth = {};
+
         TickScheduler::Unregister("UIRender");
 
         TickScheduler::Unregister("UIEndFrame");

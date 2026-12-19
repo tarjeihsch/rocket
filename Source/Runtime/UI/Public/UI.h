@@ -62,6 +62,12 @@ namespace UI
     // any other element.
     void BeginWorldPanel(const char* id, const Matrix4x4f& transform, const UILayout& layout);
 
+    // Sets the view-projection matrix and optional depth buffer that the UI module draws
+    // this frame's world panels against, before the screen UI pass. Cleared at the start
+    // of each frame. When depth is valid, panels are depth tested against it with
+    // reversed-Z (GreaterOrEqual, as Math::PerspectiveInfinity produces).
+    void SetWorldView(const Matrix4x4f& view_projection, const Graphics::Image& depth = {});
+
     // A region height pixels high that the mouse wheel scrolls. Returns how far its
     // content is scrolled, as the last layout left it, so a long list can declare only
     // the children that show.
@@ -133,6 +139,7 @@ extern "C"
     UI_API void UI_BeginOverlay(const char* id, const UILayout* layout);
     UI_API void UI_ClearActive();
     UI_API void UI_BeginWorldPanel(const char* id, const float* transform, const UILayout* layout);
+    UI_API void UI_SetWorldView(const float* view_projection);
     UI_API float UI_BeginScrollView(const char* id, float height);
     UI_API void UI_EndScrollView();
     UI_API float UI_GetViewportWidth();

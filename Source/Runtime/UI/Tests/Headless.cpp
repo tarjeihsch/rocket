@@ -8,6 +8,7 @@
 #include <Graphics.h>
 #include <GraphicsModule.h>
 #include <GraphicsUtils.h>
+#include <Math/MathUtils.h>
 #include <Module.h>
 #include <TickScheduler.h>
 #include <UI.h>
@@ -107,21 +108,81 @@ namespace
     }
 
     Graphics::Array<u8> g_readback;
+    Graphics::Image g_world_depth;
+    bool g_render_world = false;
+    bool g_world_use_depth = true;
+
+    // World panels tested against a reversed-Z depth buffer cleared to 0.5 (z = 2.0 with near = 1.0):
+    // - Two overlapping centered panels at z = 1.2 (translucent blue, declared first) and z = 1.6 (opaque red, declared second), verifying back-to-front sorting.
+    // - A column on the left at z = 1.5 with a green top and blue bottom, verifying Y-up orientation.
+    // - A green panel on the right at z = 3.0 (ndc.z = 1/3 < 0.5), verifying depth occlusion.
+    void DeclareWorldUI(float)
+    {
+        constexpr float Scale = 0.01f;
+        const Vector3 scale(Scale, Scale, Scale);
+
+        UILayout centered;
+        centered.pivot = Vector2(0.5f, 0.5f);
+        centered.width = { UISizing::Fixed, 60.0f };
+        centered.height = { UISizing::Fixed, 60.0f };
+
+        g_ui_theme.window_color = Vector4(0.0f, 0.0f, Half, 0.5f);
+        UI::BeginWorldPanel("NearBlue", Math::TRS(Vector3(0.0f, 0.0f, 1.2f), Quaternion(), scale), centered);
+        UI::EndPanel();
+
+        g_ui_theme.window_color = Vector4(Half, 0.0f, 0.0f, 1.0f);
+        UI::BeginWorldPanel("FarRed", Math::TRS(Vector3(0.0f, 0.0f, 1.6f), Quaternion(), scale), centered);
+        UI::EndPanel();
+
+        UILayout stack;
+        stack.pivot = Vector2(0.5f, 0.5f);
+        stack.direction = UIDirection::Column;
+        g_ui_theme.window_color = Transparent;
+        UI::BeginWorldPanel("Orientation", Math::TRS(Vector3(-0.9f, 0.0f, 1.5f), Quaternion(), scale), stack);
+
+        UILayout half_box;
+        half_box.width = { UISizing::Fixed, 40.0f };
+        half_box.height = { UISizing::Fixed, 40.0f };
+        g_ui_theme.window_color = Vector4(0.0f, Half, 0.0f, 1.0f);
+        UI::BeginPanel("TopGreen", half_box);
+        UI::EndPanel();
+
+        g_ui_theme.window_color = Vector4(0.0f, 0.0f, Half, 1.0f);
+        UI::BeginPanel("BottomBlue", half_box);
+        UI::EndPanel();
+        UI::EndPanel();
+
+        g_ui_theme.window_color = Vector4(0.0f, Half, 0.0f, 1.0f);
+        UI::BeginWorldPanel("OccludedRight", Math::TRS(Vector3(1.8f, 0.0f, 3.0f), Quaternion(), scale), centered);
+        UI::EndPanel();
+    }
 
     // Before the UI draws.
     void ClearBackBuffer(float)
     {
         Graphics::Device device;
-        const Graphics::ColorAttachment target = { device.Backbuffer(), Graphics::LoadOp::Clear };
+        const Graphics::Image backbuffer = device.Backbuffer();
+        const Graphics::ColorAttachment target = { backbuffer, Graphics::LoadOp::Clear };
+        const Graphics::DepthAttachment depth = { g_world_depth, Graphics::LoadOp::Clear, Graphics::StoreOp::Store, 0.5f };
 
         Graphics::RasterPassDesc desc;
         desc.color_attachments = { &target, 1 };
+        if (g_render_world && g_world_depth.IsValid())
+        {
+            desc.depth_attachment = &depth;
+        }
 
         Graphics::CommandList list = device.CreateCommandList();
         list.AddRasterPass("Clear", desc, [](Graphics::RasterPass&)
         {
         });
         device.Submit({ &list, 1 });
+
+        if (g_render_world)
+        {
+            const Matrix4x4f projection = Math::PerspectiveInfinity(1.5707963f, 1.0f, 1.0f);
+            UI::SetWorldView(projection, g_world_use_depth ? g_world_depth : Graphics::Image{});
+        }
     }
 
     // After the UI draws, before the frame is presented.
@@ -196,6 +257,13 @@ int main()
 
     Graphics::Device device;
     g_readback = Graphics::Malloc<u8>(device, static_cast<u64>(Width) * Height * 4, Graphics::MemoryUsage::HostReadback, "UIReadback");
+    Graphics::ImageDesc depth_desc;
+    depth_desc.width = Width;
+    depth_desc.height = Height;
+    depth_desc.format = RHI::GPUFormat::D32_FLOAT;
+    depth_desc.usage = Graphics::ImageUsage::DepthTarget;
+    depth_desc.name = "UIWorldDepth";
+    g_world_depth = Graphics::Malloc(device, depth_desc);
     TickScheduler::Register(TickScheduler::Stage::Render, -20, "UIHeadlessClear", ClearBackBuffer);
     TickScheduler::Register(TickScheduler::Stage::Render, -5, "UIHeadlessCopy", CopyBackBuffer);
     Module::Register(Module::GetModule("UIModule"));
@@ -238,12 +306,50 @@ int main()
     const Pixel window = image.At(56, 56);
     assert(!IsBlack(window) && !IsOverlayColor(window));
 
+    // World-space 3D panels: back-to-front blending, Y-up layout, and reversed-Z depth occlusion.
+    TickScheduler::Unregister("UIHeadlessDeclare");
+    g_render_world = true;
+    TickScheduler::Register(TickScheduler::Stage::Simulation, 0, "UIHeadlessDeclare", DeclareWorldUI);
+
+    for (u32 attempt = 0; attempt < MaxFrames; ++attempt)
+    {
+        image = ReadBack();
+        const Pixel center = image.At(Width / 2, Height / 2);
+        if (center.r > 0 && center.b > 0)
+        {
+            break;
+        }
+    }
+
+    const Pixel center = image.At(Width / 2, Height / 2);
+    assert(center.r > 100 && center.g == 0 && center.b > 100);
+
+    // Panel at (-0.9, 0, 1.5) projects to ndc.x = -0.6 -> screen x = 25; top is green, bottom is blue.
+    const Pixel top_half = image.At(25, Height / 2 - 8);
+    const Pixel bottom_half = image.At(25, Height / 2 + 8);
+    assert(top_half.r == 0 && IsNear(top_half.g, HalfEncoded) && top_half.b == 0);
+    assert(bottom_half.r == 0 && bottom_half.g == 0 && IsNear(bottom_half.b, HalfEncoded));
+
+    // Panel at (1.8, 0, 3.0) projects to ndc.x = +0.6 -> screen x = 102, but ndc.z = 1/3 < 0.5 so depth hides it.
+    assert(IsBlack(image.At(102, Height / 2)));
+
+    // Without a depth target (the Lua / depthless path), the panel at z = 3.0 is no longer occluded.
+    g_world_use_depth = false;
+    for (u32 attempt = 0; attempt < MaxFrames && IsBlack(image.At(102, Height / 2)); ++attempt)
+    {
+        image = ReadBack();
+    }
+    const Pixel unoccluded = image.At(102, Height / 2);
+    assert(unoccluded.r == 0 && IsNear(unoccluded.g, HalfEncoded) && unoccluded.b == 0);
+
+    g_render_world = false;
     TickScheduler::Unregister("UIHeadlessDeclare");
     AssetManager::Get().Unpin(font);
 
     Module::Unregister(Module::GetModule("UIModule"));
     TickScheduler::Unregister("UIHeadlessCopy");
     TickScheduler::Unregister("UIHeadlessClear");
+    Graphics::Free(device, g_world_depth);
     Graphics::Free(device, g_readback);
 
     Module::Unregister(Module::GetModule("AssetModule"));

@@ -34,14 +34,14 @@ struct UIQuadData
     uint padding;
 };
 
-// Mirrors the parameters of UIShader in UI.cpp.
+// Mirrors the parameters of UIShader and the world UI shaders in UI.cpp.
 struct UIParameters
 {
-    // The quads of a batch, from its first.
+    // The quads of a batch or a world root, from its first.
     UIQuadData* quads;
 
-    // One over the extent of the target in pixels.
-    float2 inverse_extent;
+    // Layout pixels to clip space.
+    float4x4 transform;
 };
 
 [[vk::push_constant]] UIParameters parameters;
