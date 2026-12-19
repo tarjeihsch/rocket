@@ -4,6 +4,8 @@
 #include <memory>
 #include <span>
 
+#include "Delegate.h"
+
 // A job is a function and one pointer of data. Keeping it a plain pair means
 // scheduling never allocates, and a coroutine resume fits the same shape: Data
 // is the coroutine handle's address and Function resumes it.
@@ -43,6 +45,11 @@ public:
     bool RunOne(JobLane P_Lane);
     void WaitForIdle();
     void HelpUntil(bool (*P_Done)(const void* P_Context), const void* P_Context);
+
+    // Broadcast on the main thread when HelpUntil runs out of queued jobs, so systems
+    // whose asynchronous completions live outside the job queues (such as GPU uploads)
+    // can submit and retire pending work during blocking waits.
+    MulticastDelegate<void()>& OnWait();
 
     void TaskStarted();
     void TaskFinished();

@@ -92,6 +92,7 @@ struct Context
 
     std::atomic<bool>                       Initialized{false};
     std::unique_ptr<ThreadPool<JobWorker>>  Pool;
+    MulticastDelegate<void()>               OnWait;
 };
 
 JobSystem& JobSystem::Get()
@@ -283,6 +284,17 @@ void JobSystem::HelpUntil(bool (*P_Done)(const void* P_Context), const void* P_C
             continue;
         }
 
+        if (T_Track == 0 && M_Context->OnWait.IsBound())
+        {
+            M_Context->OnWait.Broadcast();
+
+            if (RunOne(JobLane::Main))
+            {
+                Idle = false;
+                continue;
+            }
+        }
+
         const u64 Now = Clock::GetTicks();
 
         if (!Idle)
@@ -305,6 +317,11 @@ void JobSystem::HelpUntil(bool (*P_Done)(const void* P_Context), const void* P_C
 void JobSystem::TaskStarted()
 {
     M_Context->Tasks.fetch_add(1, std::memory_order_relaxed);
+}
+
+MulticastDelegate<void()>& JobSystem::OnWait()
+{
+    return M_Context->OnWait;
 }
 
 void JobSystem::TaskFinished()

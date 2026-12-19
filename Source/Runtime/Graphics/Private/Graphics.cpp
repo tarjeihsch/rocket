@@ -3254,6 +3254,19 @@ namespace Graphics
         state = DeviceState();
     }
 
+    void FlushUploads()
+    {
+        DeviceState& state = g_state;
+        if (!state.initialized || state.upload.waiters.empty())
+        {
+            return;
+        }
+
+        CloseUploads(state.upload);
+        SubmitQueuedUploads(state, 0, true);
+        AcquireUploads(state);
+    }
+
     void RequestBackbufferExtent(u32 width, u32 height)
     {
         const Vector2i extent(static_cast<i32>(width), static_cast<i32>(height));
